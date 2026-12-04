@@ -1168,4 +1168,94 @@ describe.skipIf(!DATABASE_URL)('OpenPO v2 Live PostgreSQL Integration Suite', ()
     expect(issueBody.result.content[0]?.text).toContain('FORBIDDEN_SCOPE_REQUIRED');
     expect(issueBody.result.content[0]?.text).toContain('po:issue');
   });
+
+  it('provisions a self-serve free workspace with starter budget, admin key, MCP key, and respects signup toggle (Pass 12)', async () => {
+    const wormStorage = createWormStorageAdapter({
+      provider: 'local_fs',
+      bucket: 'local',
+      region: 'local',
+      localDir: wormDir,
+    });
+    const app = createOpenPoApp({
+      db,
+      wormStorage,
+      leasePrivateKeyPem: keypair.privateKey,
+      masterKeyHex: masterKey,
+      eeStatus: { mode: 'community_agpl', features: [] },
+      appBaseUrl: 'https://openpo.dev',
+    });
+
+    const signupRes = await app.request('/api/v1/public/workspaces', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        companyName: 'Nordlicht Mittelstand GmbH',
+        baseCurrency: 'EUR',
+        timezone: 'Europe/Berlin',
+        seedStarterData: true,
+      }),
+    });
+    expect(signupRes.status).toBe(201);
+    const created = (await signupRes.json()) as {
+      workspace: { id: string; planTier: string; timezone: string };
+      starterBudgetId: string | null;
+      credentials: { adminApiKey: string; agentApiKey: string };
+    };
+    expect(created.workspace.planTier).toBe('free');
+    expect(created.workspace.timezone).toBe('Europe/Berlin');
+    expect(created.starterBudgetId).toBeTruthy();
+    expect(created.credentials.adminApiKey.startsWith('opo_admin_')).toBe(true);
+    expect(created.credentials.agentApiKey.startsWith('opo_live_')).toBe(true);
+
+    // Admin key immediately unlocks finance overview + billing usage
+    const overviewRes = await app.request('/api/v1/finance/overview', {
+      headers: { authorization: `Bearer ${created.credentials.adminApiKey}` },
+    });
+    expect(overviewRes.status).toBe(200);
+    const overview = (await overviewRes.json()) as {
+      budgets: Array<{ costCenterCode: string; availableMinor: string }>;
+      agentPolicies: Array<{ agentId: string }>;
+    };
+    expect(overview.budgets.some((b) => b.costCenterCode === 'GENERAL' && b.availableMinor === '1000000')).toBe(
+      true
+    );
+    expect(overview.agentPolicies.some((p) => p.agentId === 'agent-primary')).toBe(true);
+
+    // Starter MCP key immediately works on /v1/mcp
+    const mcpRes = await app.request('/v1/mcp', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${created.credentials.agentApiKey}`,
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {
+          name: 'budget_check_availability',
+          arguments: { cost_center_code: 'GENERAL', amount_minor: '5000', currency: 'EUR' },
+        },
+      }),
+    });
+    expect(mcpRes.status).toBe(200);
+    const mcpBody = (await mcpRes.json()) as { result: { isError?: boolean } };
+    expect(mcpBody.result.isError).toBeFalsy();
+
+    // Respects OPENPO_ALLOW_PUBLIC_SIGNUP=false kill-switch
+    const prevFlag = process.env.OPENPO_ALLOW_PUBLIC_SIGNUP;
+    process.env.OPENPO_ALLOW_PUBLIC_SIGNUP = 'false';
+    try {
+      const blocked = await app.request('/api/v1/public/workspaces', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ companyName: 'Blocked Co' }),
+      });
+      expect(blocked.status).toBe(403);
+    } finally {
+      if (prevFlag === undefined) delete process.env.OPENPO_ALLOW_PUBLIC_SIGNUP;
+      else process.env.OPENPO_ALLOW_PUBLIC_SIGNUP = prevFlag;
+    }
+  });
 });

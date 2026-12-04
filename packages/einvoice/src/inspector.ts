@@ -1,3 +1,4 @@
+import { PDFDocument, StandardFonts } from 'pdf-lib';
 import {
   parseEn16931Document,
   sha256Iban,
@@ -530,3 +531,120 @@ export const DEMO_EN16931_SAMPLES = {
 </rsm:CrossIndustryInvoice>`,
   },
 } as const;
+
+export const DEMO_ZUGFERD_SAMPLE_META = {
+  id: 'zugferd-pdf',
+  label: 'ZUGFeRD 2.4 PDF/A-3 Hybrid (Pass)',
+  expectedIban: 'DE89370400440532013000',
+  expectedPoNumber: 'PO-2027-00077',
+  expectedNetEur: '2000.00',
+  filename: '04-zugferd-2.4-hybrid.pdf',
+  mimeType: 'application/pdf',
+} as const;
+
+const DEMO_ZUGFERD_CII_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<rsm:CrossIndustryInvoice xmlns:rsm="urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100"
+  xmlns:ram="urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100"
+  xmlns:udt="urn:un:unece:uncefact:data:standard:UnqualifiedDataType:100">
+  <rsm:ExchangedDocumentContext>
+    <ram:GuidelineSpecifiedDocumentContextParameter>
+      <ram:ID>urn:cen.eu:en16931:2017#conformant#urn:factur-x.eu:1p0:extended</ram:ID>
+    </ram:GuidelineSpecifiedDocumentContextParameter>
+  </rsm:ExchangedDocumentContext>
+  <rsm:ExchangedDocument>
+    <ram:ID>ZF-2027-4401</ram:ID>
+    <ram:TypeCode>380</ram:TypeCode>
+    <ram:IssueDateTime><udt:DateTimeString format="102">20270114</udt:DateTimeString></ram:IssueDateTime>
+  </rsm:ExchangedDocument>
+  <rsm:SupplyChainTradeTransaction>
+    <ram:IncludedSupplyChainTradeLineItem>
+      <ram:AssociatedDocumentLineDocument><ram:LineID>1</ram:LineID></ram:AssociatedDocumentLineDocument>
+      <ram:SpecifiedTradeProduct>
+        <ram:SellerAssignedID>SRV-EU-NVME</ram:SellerAssignedID>
+        <ram:Name>Managed EU Bare-Metal Node Cluster (10x)</ram:Name>
+      </ram:SpecifiedTradeProduct>
+      <ram:SpecifiedLineTradeAgreement>
+        <ram:BuyerOrderReferencedDocument><ram:LineID>1</ram:LineID></ram:BuyerOrderReferencedDocument>
+        <ram:NetPriceProductTradePrice><ram:ChargeAmount>199.00</ram:ChargeAmount></ram:NetPriceProductTradePrice>
+      </ram:SpecifiedLineTradeAgreement>
+      <ram:SpecifiedLineTradeDelivery><ram:BilledQuantity unitCode="C62">10</ram:BilledQuantity></ram:SpecifiedLineTradeDelivery>
+      <ram:SpecifiedLineTradeSettlement>
+        <ram:SpecifiedTradeSettlementLineMonetarySummation><ram:LineTotalAmount>1990.00</ram:LineTotalAmount></ram:SpecifiedTradeSettlementLineMonetarySummation>
+      </ram:SpecifiedLineTradeSettlement>
+    </ram:IncludedSupplyChainTradeLineItem>
+    <ram:ApplicableHeaderTradeAgreement>
+      <ram:BuyerReference>991-00077-42</ram:BuyerReference>
+      <ram:SellerTradeParty>
+        <ram:Name>NordCloud Rechenzentrum GmbH</ram:Name>
+        <ram:SpecifiedTaxRegistration><ram:ID schemeID="VA">DE298765432</ram:ID></ram:SpecifiedTaxRegistration>
+      </ram:SellerTradeParty>
+      <ram:BuyerOrderReferencedDocument><ram:IssuerAssignedID>PO-2027-00077</ram:IssuerAssignedID></ram:BuyerOrderReferencedDocument>
+    </ram:ApplicableHeaderTradeAgreement>
+    <ram:ApplicableHeaderTradeSettlement>
+      <ram:InvoiceCurrencyCode>EUR</ram:InvoiceCurrencyCode>
+      <ram:SpecifiedTradeSettlementPaymentMeans>
+        <ram:PayeePartyCreditorFinancialAccount><ram:IBANID>DE89370400440532013000</ram:IBANID></ram:PayeePartyCreditorFinancialAccount>
+      </ram:SpecifiedTradeSettlementPaymentMeans>
+      <ram:SpecifiedTradeSettlementHeaderMonetarySummation>
+        <ram:TaxBasisTotalAmount>1990.00</ram:TaxBasisTotalAmount>
+        <ram:TaxTotalAmount currencyID="EUR">378.10</ram:TaxTotalAmount>
+        <ram:GrandTotalAmount>2368.10</ram:GrandTotalAmount>
+      </ram:SpecifiedTradeSettlementHeaderMonetarySummation>
+    </ram:ApplicableHeaderTradeSettlement>
+  </rsm:SupplyChainTradeTransaction>
+</rsm:CrossIndustryInvoice>`;
+
+/** Builds a real ZUGFeRD 2.4 / Factur-X PDF/A-3 sample with embedded factur-x.xml on the fly. */
+export async function buildDemoZugferdPdfBytes(): Promise<Uint8Array> {
+  const pdf = await PDFDocument.create();
+  const page = pdf.addPage([595, 842]);
+  const fontBold = await pdf.embedFont(StandardFonts.HelveticaBold);
+  const font = await pdf.embedFont(StandardFonts.Helvetica);
+
+  page.drawText('ZUGFeRD 2.4 / Factur-X Sample Invoice (openpo.dev)', {
+    x: 48,
+    y: 780,
+    size: 15,
+    font: fontBold,
+  });
+  page.drawText('Invoice #: ZF-2027-4401   |   Date: 2027-01-14   |   PO Ref: PO-2027-00077', {
+    x: 48,
+    y: 750,
+    size: 10,
+    font,
+  });
+  page.drawText('Seller: NordCloud Rechenzentrum GmbH (VAT DE298765432)', {
+    x: 48,
+    y: 730,
+    size: 10,
+    font,
+  });
+  page.drawText('10x Managed EU Bare-Metal Node Cluster @ 199.00 EUR = 1,990.00 EUR Net', {
+    x: 48,
+    y: 695,
+    size: 11,
+    font,
+  });
+  page.drawText('VAT 19%: 378.10 EUR   |   Gross Payable: 2,368.10 EUR', {
+    x: 48,
+    y: 675,
+    size: 11,
+    font: fontBold,
+  });
+  page.drawText('Embedded structured EN 16931 XML attachment: factur-x.xml', {
+    x: 48,
+    y: 635,
+    size: 9,
+    font,
+  });
+
+  await pdf.attach(Buffer.from(DEMO_ZUGFERD_CII_XML, 'utf8'), 'factur-x.xml', {
+    mimeType: 'text/xml',
+    description: 'Factur-X / ZUGFeRD 2.4 EN 16931 CII XML',
+    creationDate: new Date('2027-01-14T08:00:00Z'),
+    modificationDate: new Date('2027-01-14T08:00:00Z'),
+  });
+
+  return pdf.save();
+}
+

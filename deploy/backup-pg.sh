@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# OpenPO v2 — Daily Compressed PostgreSQL 16 Backup (14-day retention)
+set -euo pipefail
+
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BACKUP_DIR="${OPENPO_BACKUP_DIR:-/var/backups/openpo}"
+RETENTION_DAYS="${OPENPO_BACKUP_RETENTION_DAYS:-14}"
+STAMP=$(date -u +%Y%m%d-%H%M%SZ)
+
+mkdir -p "$BACKUP_DIR"
+chmod 700 "$BACKUP_DIR"
+
+OUT_FILE="${BACKUP_DIR}/openpo-pg-${STAMP}.sql.gz"
+
+# Load POSTGRES_USER / POSTGRES_DB safely from .env if present
+PG_USER="openpo"
+PG_DB="openpo"
+if [ -f "${REPO_DIR}/.env" ]; then
+  PG_USER=$(grep -E '^POSTGRES_USER=' "${REPO_DIR}/.env" | tail -n1 | cut -d= -f2- | tr -d '"' || echo "openpo")
+  PG_DB=$(grep -E '^POSTGRES_DB=' "${REPO_DIR}/.env" | tail -n1 | cut -d= -f2- | tr -d '"' || echo "openpo")
+fi
+
+docker compose -f "${REPO_DIR}/deploy/docker-compose.prod.yml" exec -T postgres \
+  pg_dump -U "${PG_USER:-openpo}" -d "${PG_DB:-openpo}" --no-owner --no-privileges \
+  | gzip -9 > "${OUT_FILE}"
+
+chmod 600 "${OUT_FILE}"
+find "$BACKUP_DIR" -name 'openpo-pg-*.sql.gz' -type f -mtime "+${RETENTION_DAYS}" -delete
+echo "[backup] Wrote ${OUT_FILE} ($(du -h "${OUT_FILE}" | cut -f1))"

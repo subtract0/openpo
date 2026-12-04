@@ -407,6 +407,12 @@ cp .env.example .env && docker compose up -d --build`}
             <a href="/billing" className="underline hover:text-neutral-900">
               /billing
             </a>
+            <a href="/privacy" className="underline hover:text-neutral-900">
+              Privacy
+            </a>
+            <a href="/impressum" className="underline hover:text-neutral-900">
+              Impressum
+            </a>
             <a href="/llms.txt" className="underline hover:text-neutral-900">
               /llms.txt
             </a>

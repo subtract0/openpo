@@ -1,6 +1,8 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import {
+  buildDemoZugferdPdfBytes,
   DEMO_EN16931_SAMPLES,
+  DEMO_ZUGFERD_SAMPLE_META,
   inspectEn16931Invoice,
 } from '@openpo/einvoice';
 
@@ -29,11 +31,41 @@ function checkRateLimit(ip: string): boolean {
   return true;
 }
 
-const SAMPLE_BY_ID: Record<string, (typeof DEMO_EN16931_SAMPLES)[keyof typeof DEMO_EN16931_SAMPLES]> = {
+const XML_SAMPLE_BY_ID: Record<
+  string,
+  (typeof DEMO_EN16931_SAMPLES)[keyof typeof DEMO_EN16931_SAMPLES]
+> = {
   'clean-xrechnung': DEMO_EN16931_SAMPLES.cleanXrechnung,
   'fraud-iban-swap': DEMO_EN16931_SAMPLES.fraudIbanSwap,
   'math-tampered-cii': DEMO_EN16931_SAMPLES.mathTamperedCii,
 };
+
+export async function GET(req: NextRequest) {
+  const id = req.nextUrl.searchParams.get('download') ?? '';
+  if (id === DEMO_ZUGFERD_SAMPLE_META.id) {
+    const pdfBytes = await buildDemoZugferdPdfBytes();
+    return new NextResponse(Buffer.from(pdfBytes), {
+      status: 200,
+      headers: {
+        'content-type': 'application/pdf',
+        'content-disposition': `attachment; filename="${DEMO_ZUGFERD_SAMPLE_META.filename}"`,
+        'cache-control': 'public, max-age=3600',
+      },
+    });
+  }
+  const xmlSample = XML_SAMPLE_BY_ID[id];
+  if (!xmlSample) {
+    return NextResponse.json({ error: 'UNKNOWN_SAMPLE_ID' }, { status: 404 });
+  }
+  return new NextResponse(xmlSample.xml, {
+    status: 200,
+    headers: {
+      'content-type': 'application/xml; charset=utf-8',
+      'content-disposition': `attachment; filename="${xmlSample.filename}"`,
+      'cache-control': 'public, max-age=3600',
+    },
+  });
+}
 
 export async function POST(req: NextRequest) {
   const ip =
@@ -85,30 +117,39 @@ export async function POST(req: NextRequest) {
         expectedNetEur?: string;
         expectedGrossEur?: string;
       };
-      const sample = body.sampleId ? SAMPLE_BY_ID[body.sampleId] : undefined;
-      if (sample) {
-        bytes = new TextEncoder().encode(sample.xml);
-        mimeType = sample.mimeType;
-        expectedIban = body.expectedIban?.trim() || sample.expectedIban;
-        expectedPoNumber = body.expectedPoNumber?.trim() || sample.expectedPoNumber;
-        expectedNetEur = body.expectedNetEur?.trim() || sample.expectedNetEur;
-        expectedGrossEur = body.expectedGrossEur?.trim() || undefined;
-      } else if (typeof body.xml === 'string' && body.xml.trim().length > 0) {
-        const encoded = new TextEncoder().encode(body.xml);
-        if (encoded.byteLength > MAX_BYTES) {
-          return NextResponse.json(
-            { error: 'FILE_SIZE_OUT_OF_RANGE', maxBytes: MAX_BYTES },
-            { status: 413 }
-          );
-        }
-        bytes = encoded;
-        mimeType = 'application/xml';
-        expectedIban = body.expectedIban?.trim() || undefined;
-        expectedPoNumber = body.expectedPoNumber?.trim() || undefined;
-        expectedNetEur = body.expectedNetEur?.trim() || undefined;
+      if (body.sampleId === DEMO_ZUGFERD_SAMPLE_META.id) {
+        bytes = await buildDemoZugferdPdfBytes();
+        mimeType = DEMO_ZUGFERD_SAMPLE_META.mimeType;
+        expectedIban = body.expectedIban?.trim() || DEMO_ZUGFERD_SAMPLE_META.expectedIban;
+        expectedPoNumber = body.expectedPoNumber?.trim() || DEMO_ZUGFERD_SAMPLE_META.expectedPoNumber;
+        expectedNetEur = body.expectedNetEur?.trim() || DEMO_ZUGFERD_SAMPLE_META.expectedNetEur;
         expectedGrossEur = body.expectedGrossEur?.trim() || undefined;
       } else {
-        return NextResponse.json({ error: 'MISSING_SAMPLE_OR_XML' }, { status: 400 });
+        const sample = body.sampleId ? XML_SAMPLE_BY_ID[body.sampleId] : undefined;
+        if (sample) {
+          bytes = new TextEncoder().encode(sample.xml);
+          mimeType = sample.mimeType;
+          expectedIban = body.expectedIban?.trim() || sample.expectedIban;
+          expectedPoNumber = body.expectedPoNumber?.trim() || sample.expectedPoNumber;
+          expectedNetEur = body.expectedNetEur?.trim() || sample.expectedNetEur;
+          expectedGrossEur = body.expectedGrossEur?.trim() || undefined;
+        } else if (typeof body.xml === 'string' && body.xml.trim().length > 0) {
+          const encoded = new TextEncoder().encode(body.xml);
+          if (encoded.byteLength > MAX_BYTES) {
+            return NextResponse.json(
+              { error: 'FILE_SIZE_OUT_OF_RANGE', maxBytes: MAX_BYTES },
+              { status: 413 }
+            );
+          }
+          bytes = encoded;
+          mimeType = 'application/xml';
+          expectedIban = body.expectedIban?.trim() || undefined;
+          expectedPoNumber = body.expectedPoNumber?.trim() || undefined;
+          expectedNetEur = body.expectedNetEur?.trim() || undefined;
+          expectedGrossEur = body.expectedGrossEur?.trim() || undefined;
+        } else {
+          return NextResponse.json({ error: 'MISSING_SAMPLE_OR_XML' }, { status: 400 });
+        }
       }
     }
 

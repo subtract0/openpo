@@ -22,6 +22,7 @@ import { createSupplierPortalRouter } from './routes/supplier-portal';
 import { createFinanceAdminRouter, type HumanAdminPrincipal } from './routes/finance-admin';
 import { createBillingRouter } from './routes/billing';
 import { createPublicCheckerRouter } from './routes/public-checker';
+import { createPublicSignupRouter } from './routes/public-signup';
 
 export interface OpenPoAppDeps {
   db: PostgresJsDatabase<typeof schema>;
@@ -170,6 +171,7 @@ export function createOpenPoApp(deps: OpenPoAppDeps) {
   app.route('/', createStripeWebhookRouter(deps.db));
   app.route('/', createSupplierPortalRouter({ db: deps.db, wormStorage: deps.wormStorage }));
   app.route('/', createPublicCheckerRouter());
+  app.route('/', createPublicSignupRouter({ db: deps.db, appBaseUrl: appBase }));
 
   return app;
 }

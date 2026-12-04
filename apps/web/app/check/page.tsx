@@ -55,27 +55,39 @@ interface InspectionReport {
 const SAMPLES = [
   {
     id: 'clean-xrechnung',
-    label: '1. Clean XRechnung 3.0 (Pass)',
+    label: '1. Clean XRechnung 3.0 (XML)',
     hint: 'Valid UBL 2.1 · IBAN matches · PO-2027-00042 · €2,000.00 net',
     expectedIban: 'DE89370400440532013000',
     expectedPoNumber: 'PO-2027-00042',
     expectedNetEur: '2000.00',
+    fileTag: '.xml',
+  },
+  {
+    id: 'zugferd-pdf',
+    label: '2. ZUGFeRD 2.4 PDF/A-3 (Hybrid)',
+    hint: 'Real PDF with embedded factur-x.xml · -0.5% tolerance pass',
+    expectedIban: 'DE89370400440532013000',
+    expectedPoNumber: 'PO-2027-00077',
+    expectedNetEur: '2000.00',
+    fileTag: '.pdf',
   },
   {
     id: 'fraud-iban-swap',
-    label: '2. BEC IBAN-Swap Attack (Halted)',
+    label: '3. BEC IBAN-Swap Attack (Halted)',
     hint: 'Attacker swapped IBAN & inflated price by €600 -> instant halt',
     expectedIban: 'DE89370400440532013000',
     expectedPoNumber: 'PO-2027-00042',
     expectedNetEur: '2000.00',
+    fileTag: '.xml',
   },
   {
     id: 'math-tampered-cii',
-    label: '3. Tampered ZUGFeRD/CII Math (Failed)',
+    label: '4. Tampered CII Math (Failed)',
     hint: 'Header gross €1,490 != €1,000 + €190 VAT -> BR-CO-15 catch',
     expectedIban: 'DE89370400440532013000',
     expectedPoNumber: 'PO-2027-00099',
     expectedNetEur: '1000.00',
+    fileTag: '.xml',
   },
 ] as const;
 
@@ -236,18 +248,38 @@ export default function EinvoiceCheckerPage() {
               Runs live @openpo/einvoice parser on server
             </span>
           </div>
-          <div className="mt-4 grid gap-3 md:grid-cols-3">
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {SAMPLES.map((s) => (
-              <button
+              <div
                 key={s.id}
-                type="button"
-                disabled={loading}
-                onClick={() => runSample(s)}
-                className="rounded-lg border border-neutral-200 bg-neutral-50 p-4 text-left transition hover:border-neutral-900 hover:bg-white disabled:opacity-60"
+                className="flex flex-col justify-between rounded-lg border border-neutral-200 bg-neutral-50 p-4 transition hover:border-neutral-900 hover:bg-white"
               >
-                <div className="text-sm font-semibold text-neutral-900">{s.label}</div>
-                <div className="mt-1 text-xs text-neutral-600">{s.hint}</div>
-              </button>
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => runSample(s)}
+                  className="text-left disabled:opacity-60"
+                >
+                  <div className="text-sm font-semibold text-neutral-900">{s.label}</div>
+                  <div className="mt-1 text-xs text-neutral-600">{s.hint}</div>
+                </button>
+                <div className="mt-3 flex items-center justify-between border-t pt-2 text-[11px]">
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => runSample(s)}
+                    className="font-semibold text-emerald-700 hover:underline"
+                  >
+                    Run Live →
+                  </button>
+                  <a
+                    href={`/api/inspect-einvoice?download=${s.id}`}
+                    className="font-mono text-neutral-500 underline hover:text-neutral-900"
+                  >
+                    Download {s.fileTag}
+                  </a>
+                </div>
+              </div>
             ))}
           </div>
         </section>

@@ -134,6 +134,18 @@ export default function FinanceDashboardPage() {
     null
   );
 
+  // Pass 12: Self-serve Free Workspace signup state
+  const [authTab, setAuthTab] = useState<'create' | 'connect'>('create');
+  const [signupCompany, setSignupCompany] = useState('');
+  const [signupCurrency, setSignupCurrency] = useState<'EUR' | 'USD' | 'GBP' | 'CHF'>('EUR');
+  const [signupTimezone, setSignupTimezone] = useState('Europe/Berlin');
+  const [signupBusy, setSignupBusy] = useState(false);
+  const [signupWelcome, setSignupWelcome] = useState<{
+    adminApiKey: string;
+    agentApiKey: string;
+    mcpConfigText: string;
+  } | null>(null);
+
   const loadOverview = useCallback(
     async (token: string) => {
       if (!token) return;
@@ -284,27 +296,173 @@ export default function FinanceDashboardPage() {
     }
   }
 
+  async function handleCreateWorkspace() {
+    if (signupCompany.trim().length < 2) {
+      setStatusMsg('Enter a company or workspace name (at least 2 characters).');
+      return;
+    }
+    setSignupBusy(true);
+    setStatusMsg(null);
+    try {
+      const res = await fetch(`${apiBase}/api/v1/public/workspaces`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          companyName: signupCompany.trim(),
+          baseCurrency: signupCurrency,
+          timezone: signupTimezone.trim() || 'Europe/Berlin',
+          seedStarterData: true,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setStatusMsg(`Workspace creation failed (${res.status}): ${json.error ?? 'Unknown error'}`);
+        return;
+      }
+      const newAdminKey = String(json.credentials.adminApiKey);
+      const newAgentKey = String(json.credentials.agentApiKey);
+      window.localStorage.setItem('openpo_admin_token', newAdminKey);
+      setAdminToken(newAdminKey);
+      setSignupWelcome({
+        adminApiKey: newAdminKey,
+        agentApiKey: newAgentKey,
+        mcpConfigText: JSON.stringify(json.mcpConfig, null, 2),
+      });
+      await loadOverview(newAdminKey);
+    } catch {
+      setStatusMsg('Network error — unable to reach OpenPO API.');
+    } finally {
+      setSignupBusy(false);
+    }
+  }
+
   if (!data) {
     return (
-      <main className="mx-auto max-w-md space-y-4 p-8 font-sans">
-        <h1 className="text-xl font-semibold">OpenPO Finance Control Plane</h1>
-        <input
-          type="password"
-          placeholder="Finance Admin Session Token (opo_admin_...)"
-          value={adminToken}
-          onChange={(e) => setAdminToken(e.target.value)}
-          className="w-full rounded border px-3 py-2 text-sm"
-        />
-        <button
-          onClick={() => {
-            window.localStorage.setItem('openpo_admin_token', adminToken);
-            loadOverview(adminToken);
-          }}
-          className="rounded bg-neutral-900 px-4 py-2 text-sm font-medium text-white"
-        >
-          Connect Workspace
-        </button>
-        {statusMsg && <p className="text-xs text-red-700">{statusMsg}</p>}
+      <main className="mx-auto max-w-lg space-y-6 p-8 font-sans text-neutral-900">
+        <div className="flex items-center justify-between border-b pb-4">
+          <div>
+            <a href="/" className="font-mono text-xs font-bold text-emerald-700 hover:underline">
+              openpo.dev
+            </a>
+            <h1 className="mt-1 text-2xl font-semibold tracking-tight">
+              OpenPO Finance Control Plane
+            </h1>
+          </div>
+          <a href="/check" className="text-xs font-medium text-neutral-600 underline">
+            Free E-Invoice Checker
+          </a>
+        </div>
+
+        <div className="grid grid-cols-2 rounded-lg border bg-neutral-100 p-1 text-xs font-semibold">
+          <button
+            type="button"
+            onClick={() => {
+              setAuthTab('create');
+              setStatusMsg(null);
+            }}
+            className={`rounded-md py-2 transition ${
+              authTab === 'create' ? 'bg-white text-neutral-950 shadow-sm' : 'text-neutral-600'
+            }`}
+          >
+            Create Free Workspace
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAuthTab('connect');
+              setStatusMsg(null);
+            }}
+            className={`rounded-md py-2 transition ${
+              authTab === 'connect' ? 'bg-white text-neutral-950 shadow-sm' : 'text-neutral-600'
+            }`}
+          >
+            Connect Existing Token
+          </button>
+        </div>
+
+        {authTab === 'create' ? (
+          <div className="space-y-4 rounded-xl border bg-white p-6 shadow-sm">
+            <p className="text-xs leading-relaxed text-neutral-600">
+              Launch a free workspace in 10 seconds — includes 15 POs/month, a starter double-entry
+              budget, anti-smurfing velocity rules, and your MCP agent API key. No credit card required.
+            </p>
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-neutral-700">Company / Team Name</span>
+              <input
+                type="text"
+                placeholder="e.g. Nordlicht GmbH"
+                value={signupCompany}
+                onChange={(e) => setSignupCompany(e.target.value)}
+                className="w-full rounded-md border px-3 py-2 text-sm"
+              />
+            </label>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block space-y-1">
+                <span className="text-xs font-medium text-neutral-700">Base Currency</span>
+                <select
+                  value={signupCurrency}
+                  onChange={(e) =>
+                    setSignupCurrency(e.target.value as 'EUR' | 'USD' | 'GBP' | 'CHF')
+                  }
+                  className="w-full rounded-md border bg-white px-3 py-2 text-sm"
+                >
+                  <option value="EUR">EUR (€)</option>
+                  <option value="USD">USD ($)</option>
+                  <option value="GBP">GBP (£)</option>
+                  <option value="CHF">CHF</option>
+                </select>
+              </label>
+              <label className="block space-y-1">
+                <span className="text-xs font-medium text-neutral-700">Fiscal Timezone</span>
+                <input
+                  type="text"
+                  value={signupTimezone}
+                  onChange={(e) => setSignupTimezone(e.target.value)}
+                  className="w-full rounded-md border px-3 py-2 font-mono text-xs"
+                />
+              </label>
+            </div>
+            <button
+              type="button"
+              disabled={signupBusy}
+              onClick={handleCreateWorkspace}
+              className="w-full rounded-md bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-60"
+            >
+              {signupBusy ? 'Provisioning Workspace…' : 'Create Free Workspace →'}
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-4 rounded-xl border bg-white p-6 shadow-sm">
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-neutral-700">
+                Finance Admin Session Token
+              </span>
+              <input
+                type="password"
+                placeholder="opo_admin_..."
+                value={adminToken}
+                onChange={(e) => setAdminToken(e.target.value)}
+                className="w-full rounded-md border px-3 py-2 font-mono text-sm"
+              />
+            </label>
+            <button
+              type="button"
+              onClick={() => {
+                window.localStorage.setItem('openpo_admin_token', adminToken);
+                loadOverview(adminToken);
+              }}
+              className="w-full rounded-md bg-neutral-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-neutral-700"
+            >
+              Connect Workspace
+            </button>
+          </div>
+        )}
+
+        {statusMsg && (
+          <p className="rounded-md border border-red-200 bg-red-50 p-3 font-mono text-xs text-red-800">
+            {statusMsg}
+          </p>
+        )}
       </main>
     );
   }
@@ -353,6 +511,7 @@ export default function FinanceDashboardPage() {
               setAdminToken('');
               setData(null);
               setMintedSecret(null);
+              setSignupWelcome(null);
               setStatusMsg(null);
             }}
             className="rounded border border-neutral-300 px-3 py-1.5 text-xs font-medium text-neutral-600 hover:bg-neutral-50"
@@ -408,6 +567,44 @@ export default function FinanceDashboardPage() {
         <div className="rounded border border-neutral-300 bg-neutral-50 px-4 py-2 font-mono text-xs">
           {statusMsg}
         </div>
+      )}
+
+      {signupWelcome && (
+        <section className="space-y-3 rounded-xl border border-emerald-400 bg-emerald-50 p-5 text-xs text-emerald-950">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-bold">
+              Workspace Ready — Save Your One-Time Keys Now
+            </h2>
+            <button
+              type="button"
+              onClick={() => setSignupWelcome(null)}
+              className="rounded border border-emerald-400 px-2 py-0.5 text-[11px] font-medium hover:bg-emerald-100"
+            >
+              Dismiss
+            </button>
+          </div>
+          <p>
+            Only SHA-256 hashes are stored in PostgreSQL. Save your Admin token (to reconnect later)
+            and paste the MCP snippet into Claude Code, Codex, or Hermes:
+          </p>
+          <div className="grid gap-2 md:grid-cols-2">
+            <div>
+              <div className="font-semibold">Finance Admin Token (opo_admin_*)</div>
+              <code className="mt-1 block break-all rounded bg-white p-2 font-mono text-[11px]">
+                {signupWelcome.adminApiKey}
+              </code>
+            </div>
+            <div>
+              <div className="font-semibold">Starter MCP Agent Key (opo_live_*)</div>
+              <code className="mt-1 block break-all rounded bg-white p-2 font-mono text-[11px]">
+                {signupWelcome.agentApiKey}
+              </code>
+            </div>
+          </div>
+          <pre className="overflow-x-auto rounded bg-neutral-950 p-3 font-mono text-[11px] text-neutral-100">
+            {signupWelcome.mcpConfigText}
+          </pre>
+        </section>
       )}
 
       {mintedSecret && (

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildDemoZugferdPdfBytes,
   DEMO_EN16931_SAMPLES,
+  DEMO_ZUGFERD_SAMPLE_META,
   inspectEn16931Invoice,
 } from '@openpo/einvoice';
 import { createPublicCheckerRouter } from '../src/routes/public-checker';
@@ -97,5 +99,22 @@ describe('Pass 11: Public EN 16931 & IBAN-Fraud Inspector', () => {
       body: 'A'.repeat(2 * 1024 * 1024 + 16),
     });
     expect(hugeRes.status).toBe(413);
+  });
+
+  it('builds and deterministically verifies a real ZUGFeRD 2.4 PDF/A-3 hybrid invoice', async () => {
+    const pdfBytes = await buildDemoZugferdPdfBytes();
+    // Must start with %PDF magic header
+    expect(Buffer.from(pdfBytes.slice(0, 4)).toString('ascii')).toBe('%PDF');
+
+    const report = await inspectEn16931Invoice(pdfBytes, 'application/pdf', {
+      expectedIban: DEMO_ZUGFERD_SAMPLE_META.expectedIban,
+      expectedPoNumber: DEMO_ZUGFERD_SAMPLE_META.expectedPoNumber,
+      expectedNetEur: DEMO_ZUGFERD_SAMPLE_META.expectedNetEur,
+    });
+    expect(report.verdict).toBe('PASS');
+    expect(report.sourceFormat).toBe('facturx_cii');
+    expect(report.totals.grossFormatted).toBe('2368.10');
+    expect(report.poReferenceRaw).toBe('PO-2027-00077');
+    expect(JSON.stringify(report)).not.toContain(DEMO_ZUGFERD_SAMPLE_META.expectedIban);
   });
 });

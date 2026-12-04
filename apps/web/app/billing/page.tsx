@@ -119,12 +119,17 @@ export default function BillingPage() {
       )}
 
       {!token && (
-        <div className="rounded border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
-          Connect your Finance Admin token on the{' '}
-          <a href="/dashboard" className="font-semibold underline">
-            Finance Dashboard
-          </a>{' '}
-          first to view usage and upgrade your workspace.
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-300 bg-emerald-50 p-4 text-xs text-emerald-950">
+          <div>
+            <strong>No workspace connected yet.</strong> Create a Free workspace in 10 seconds (or
+            connect an existing admin token) to track quotas and upgrade to Growth or Scale.
+          </div>
+          <a
+            href="/dashboard"
+            className="shrink-0 rounded-md bg-emerald-600 px-3.5 py-2 font-semibold text-white hover:bg-emerald-700"
+          >
+            Create Free Workspace →
+          </a>
         </div>
       )}
 

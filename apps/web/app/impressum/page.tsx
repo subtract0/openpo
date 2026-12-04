@@ -1,0 +1,83 @@
+export const dynamic = 'force-dynamic';
+
+export default function ImpressumPage() {
+  const operator = process.env.OPENPO_IMPRESSUM_OPERATOR?.trim() || 'Dr. Alexander Monas (OpenPO)';
+  const address = process.env.OPENPO_IMPRESSUM_ADDRESS?.trim() || '';
+  const vatId = process.env.OPENPO_IMPRESSUM_VAT_ID?.trim() || '';
+
+  return (
+    <main className="mx-auto max-w-3xl space-y-6 px-6 py-12 font-sans text-neutral-900">
+      <header className="flex items-center justify-between border-b pb-4">
+        <div>
+          <a href="/" className="font-mono text-xs font-bold text-emerald-700 hover:underline">
+            openpo.dev
+          </a>
+          <h1 className="mt-1 text-2xl font-bold tracking-tight">Impressum / Legal Notice</h1>
+        </div>
+        <a href="/privacy" className="text-xs underline text-neutral-600">
+          Privacy / Datenschutz
+        </a>
+      </header>
+
+      <section className="space-y-2 text-sm text-neutral-700">
+        <h2 className="text-base font-semibold text-neutral-950">Angaben gemäß § 5 DDG</h2>
+        <p className="font-medium text-neutral-900">{operator}</p>
+        {address ? (
+          <p className="whitespace-pre-line">{address}</p>
+        ) : (
+          <p className="rounded border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+            Operator street address is configured via <code>OPENPO_IMPRESSUM_ADDRESS</code> before
+            commercial EU launch.
+          </p>
+        )}
+      </section>
+
+      <section className="space-y-2 text-sm text-neutral-700">
+        <h2 className="text-base font-semibold text-neutral-950">Kontakt / Contact</h2>
+        <ul className="space-y-1 font-mono text-xs">
+          <li>
+            General &amp; Commercial:{' '}
+            <a href="mailto:contact@openpo.dev" className="underline">
+              contact@openpo.dev
+            </a>{' '}
+            /{' '}
+            <a href="mailto:kontakt@openpo.dev" className="underline">
+              kontakt@openpo.dev
+            </a>
+          </li>
+          <li>
+            Technical Support:{' '}
+            <a href="mailto:support@openpo.dev" className="underline">
+              support@openpo.dev
+            </a>{' '}
+            /{' '}
+            <a href="mailto:help@openpo.dev" className="underline">
+              help@openpo.dev
+            </a>
+          </li>
+        </ul>
+      </section>
+
+      {vatId && (
+        <section className="space-y-1 text-sm text-neutral-700">
+          <h2 className="text-base font-semibold text-neutral-950">Umsatzsteuer-ID</h2>
+          <p className="font-mono text-xs">{vatId}</p>
+        </section>
+      )}
+
+      <section className="space-y-2 text-sm text-neutral-700">
+        <h2 className="text-base font-semibold text-neutral-950">Open-Source Licensing</h2>
+        <p className="text-xs leading-relaxed">
+          Core ledger, API, and web control plane are licensed under <strong>GNU AGPLv3</strong>.
+          The MCP CLI (<code>@openpo/mcp</code>) and offline Ed25519 SDK (<code>@openpo/sdk</code>)
+          are licensed under <strong>MIT</strong>. Commercial non-AGPL licenses and enterprise{' '}
+          <code>ee/</code> modules are available directly via{' '}
+          <a href="mailto:contact@openpo.dev" className="underline">
+            contact@openpo.dev
+          </a>
+          .
+        </p>
+      </section>
+    </main>
+  );
+}
