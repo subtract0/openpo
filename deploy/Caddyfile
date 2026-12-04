@@ -1,5 +1,5 @@
 {
-	email {$CADDY_TLS_EMAIL:ops@openpo.dev}
+	email {$CADDY_TLS_EMAIL:contact@openpo.dev}
 }
 
 openpo.dev, www.openpo.dev, app.openpo.dev, po.openpo.dev {

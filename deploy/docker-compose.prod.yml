@@ -79,7 +79,7 @@ services:
       - "443:443"
       - "443:443/udp"
     environment:
-      CADDY_TLS_EMAIL: ${CADDY_TLS_EMAIL:-ops@openpo.dev}
+      CADDY_TLS_EMAIL: ${CADDY_TLS_EMAIL:-contact@openpo.dev}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data

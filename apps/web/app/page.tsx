@@ -304,7 +304,7 @@ export default function HomePage() {
                 </ul>
               </div>
               <a
-                href="mailto:founders@openpo.dev?subject=OpenPO%2048h%20DACH%20Pilot%20%2F%20Commercial%20License"
+                href="mailto:contact@openpo.dev?subject=OpenPO%2048h%20DACH%20Pilot%20%2F%20Commercial%20License"
                 className="mt-6 block rounded-md bg-emerald-500 py-2 text-center text-xs font-semibold text-neutral-950 hover:bg-emerald-400"
               >
                 Request Pilot / License
@@ -392,6 +392,12 @@ cp .env.example .env && docker compose up -d --build`}
             </div>
           </div>
           <div className="flex flex-wrap gap-4 font-mono">
+            <a href="mailto:contact@openpo.dev" className="underline hover:text-neutral-900">
+              contact@openpo.dev
+            </a>
+            <a href="mailto:support@openpo.dev" className="underline hover:text-neutral-900">
+              support@openpo.dev
+            </a>
             <a href="/check" className="underline hover:text-neutral-900">
               /check
             </a>
