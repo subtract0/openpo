@@ -1243,6 +1243,92 @@ describe.skipIf(!DATABASE_URL)('OpenPO v2 Live PostgreSQL Integration Suite', ()
     const mcpBody = (await mcpRes.json()) as { result: { isError?: boolean } };
     expect(mcpBody.result.isError).toBeFalsy();
 
+    // Pass 13: Full zero-touch browser lifecycle (Add IBAN-verified vendor -> Direct PO -> 1-click Receive -> Portal 3-way match)
+    const addVendorRes = await app.request('/api/v1/finance/vendors', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${created.credentials.adminApiKey}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        legalName: 'NordCloud Rechenzentrum GmbH',
+        portalEmail: 'billing@nordcloud.example',
+        vatId: vendorVat,
+        iban: vendorIban,
+        approveImmediately: true,
+      }),
+    });
+    expect(addVendorRes.status).toBe(201);
+    const { vendor: newVendor } = (await addVendorRes.json()) as {
+      vendor: { id: string; status: string; hasVerifiedIban: boolean };
+    };
+    expect(newVendor.status).toBe('approved');
+    expect(newVendor.hasVerifiedIban).toBe(true);
+
+    const directPoRes = await app.request('/api/v1/finance/pos', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${created.credentials.adminApiKey}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        costCenterCode: 'GENERAL',
+        vendorId: newVendor.id,
+        justification: 'Direct self-serve EU bare-metal order',
+        currency: 'EUR',
+        lines: [
+          {
+            description: 'EU Bare-Metal Node',
+            qtyMicro: '10000000', // 10 units
+            unitPriceMinor: '2000', // €20.00
+          },
+        ],
+      }),
+    });
+    expect(directPoRes.status).toBe(201);
+    const directPo = (await directPoRes.json()) as {
+      poId: string;
+      poNumber: string;
+      supplierPortalToken: string;
+    };
+    expect(directPo.poNumber).toMatch(/^PO-\d{4}-00001$/);
+    expect(directPo.supplierPortalToken).toBeTruthy();
+
+    const recvRes = await app.request(`/api/v1/finance/pos/${directPo.poId}/receive`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${created.credentials.adminApiKey}` },
+    });
+    expect(recvRes.status).toBe(200);
+
+    const invForm = new FormData();
+    invForm.append(
+      'invoice',
+      new Blob(
+        [
+          buildUblInvoice({
+            invoiceNumber: 'INV-SELF-SERVE-1',
+            poNumber: directPo.poNumber,
+            vatId: vendorVat,
+            iban: vendorIban,
+            qty: '10',
+            unitPrice: '20.00',
+            net: '200.00',
+            vat: '38.00',
+            gross: '238.00',
+          }),
+        ],
+        { type: 'application/xml' }
+      ),
+      'self-serve.xml'
+    );
+    const portalMatchRes = await app.request(`/portal/o/${directPo.supplierPortalToken}/invoices`, {
+      method: 'POST',
+      body: invForm,
+    });
+    expect(portalMatchRes.status).toBe(200);
+    const portalMatch = (await portalMatchRes.json()) as { outcome: string };
+    expect(portalMatch.outcome).toBe('matched_auto');
+
     // Respects OPENPO_ALLOW_PUBLIC_SIGNUP=false kill-switch
     const prevFlag = process.env.OPENPO_ALLOW_PUBLIC_SIGNUP;
     process.env.OPENPO_ALLOW_PUBLIC_SIGNUP = 'false';

@@ -4,7 +4,9 @@
 
 ## Live Endpoints
 - Website & Pricing: https://openpo.dev
+- Self-Serve Docs & Error Diagnostics: https://openpo.dev/docs
 - Free Public EN 16931 / IBAN-Fraud Checker: https://openpo.dev/check
+- Instant Free Workspace Signup API: POST https://api.openpo.dev/api/v1/public/workspaces
 - Stateless Inspection API: POST https://api.openpo.dev/api/v1/public/inspect-einvoice
 - Streamable HTTP MCP: https://api.openpo.dev/v1/mcp (Header: `Authorization: Bearer opo_live_...`)
 - Stdio CLI (MIT): `OPENPO_API_KEY="opo_live_..." npx -y @openpo/mcp`

@@ -499,24 +499,22 @@ export default function EinvoiceCheckerPage() {
                     Automate this on every incoming vendor invoice + 8-year GoBD WORM + DATEV &amp; SEPA XML
                   </h3>
                   <p className="text-xs text-neutral-300">
-                    Self-host free under AGPLv3, start on OpenPO Cloud (15 POs/mo free, €149 Growth,
-                    €399 Scale with unlimited seats &amp; 0% FX), or book a 48h DACH pilot.
+                    100% self-serve in 10 seconds — Free tier (15 POs/mo), €139/mo Growth, €369/mo
+                    Scale (unlimited seats, 0% FX), or Enterprise Commercial SLA (€2,490/mo).
                   </p>
                 </div>
                 <div className="flex shrink-0 gap-3">
                   <a
-                    href="/billing"
+                    href="/dashboard"
                     className="rounded-md bg-emerald-500 px-4 py-2 text-xs font-semibold text-neutral-950 hover:bg-emerald-400"
                   >
-                    View Plans
+                    Create Free Workspace →
                   </a>
                   <a
-                    href="https://github.com/subtract0/openpo"
-                    target="_blank"
-                    rel="noreferrer"
+                    href="/docs"
                     className="rounded-md border border-neutral-600 px-4 py-2 text-xs font-semibold text-white hover:border-white"
                   >
-                    Self-Host on GitHub
+                    Read Docs
                   </a>
                 </div>
               </div>

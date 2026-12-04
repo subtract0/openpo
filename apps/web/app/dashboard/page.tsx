@@ -134,6 +134,20 @@ export default function FinanceDashboardPage() {
     null
   );
 
+  // Pass 13: Self-serve Vendor creation & direct human PO issuance
+  const [showVendorForm, setShowVendorForm] = useState(false);
+  const [newVendorName, setNewVendorName] = useState('');
+  const [newVendorEmail, setNewVendorEmail] = useState('');
+  const [newVendorVat, setNewVendorVat] = useState('');
+  const [newVendorIban, setNewVendorIban] = useState('');
+
+  const [showPoForm, setShowPoForm] = useState(false);
+  const [poCostCenter, setPoCostCenter] = useState('');
+  const [poVendorId, setPoVendorId] = useState('');
+  const [poDescription, setPoDescription] = useState('');
+  const [poQty, setPoQty] = useState('1');
+  const [poUnitPrice, setPoUnitPrice] = useState('200.00');
+
   // Pass 12: Self-serve Free Workspace signup state
   const [authTab, setAuthTab] = useState<'create' | 'connect'>('create');
   const [signupCompany, setSignupCompany] = useState('');
@@ -293,6 +307,70 @@ export default function FinanceDashboardPage() {
     if (out?.apiKey) {
       setMintedSecret(out.apiKey);
       setNewAgentId('');
+    }
+  }
+
+  async function handleCreateVendor() {
+    if (newVendorName.trim().length < 2 || !newVendorEmail.includes('@')) {
+      setStatusMsg('Enter a valid vendor legal name and billing/portal email.');
+      return;
+    }
+    const cleanIban = newVendorIban.trim();
+    const out = await postAction(
+      '/api/v1/finance/vendors',
+      {
+        legalName: newVendorName.trim(),
+        portalEmail: newVendorEmail.trim(),
+        ...(newVendorVat.trim() ? { vatId: newVendorVat.trim() } : {}),
+        ...(cleanIban ? { iban: cleanIban, approveImmediately: true } : {}),
+      },
+      cleanIban
+        ? `Vendor ${newVendorName.trim()} added & IBAN-verified.`
+        : `Vendor ${newVendorName.trim()} added (verify IBAN below before issuing POs).`
+    );
+    if (out?.vendor) {
+      setNewVendorName('');
+      setNewVendorEmail('');
+      setNewVendorVat('');
+      setNewVendorIban('');
+      setShowVendorForm(false);
+    }
+  }
+
+  async function handleIssueDirectPo() {
+    const cc = poCostCenter || data?.budgets[0]?.costCenterCode || '';
+    const vId = poVendorId || (data?.vendors ?? []).find((v) => v.status === 'approved')?.id || '';
+    const unitMinor = parseMajorToMinorStr(poUnitPrice);
+    const qtyNum = Number(poQty.trim().replace(/,/g, '.'));
+    if (!cc || !vId || !poDescription.trim() || !unitMinor || !Number.isFinite(qtyNum) || qtyNum <= 0) {
+      setStatusMsg('Select a budget & approved vendor, and enter description, quantity > 0, and unit price.');
+      return;
+    }
+    const qtyMicro = Math.round(qtyNum * 1_000_000).toString();
+    const out = await postAction(
+      '/api/v1/finance/pos',
+      {
+        costCenterCode: cc,
+        vendorId: vId,
+        justification: poDescription.trim(),
+        currency: data?.workspace.baseCurrency ?? 'EUR',
+        lines: [
+          {
+            description: poDescription.trim(),
+            qtyMicro,
+            unitPriceMinor: unitMinor,
+          },
+        ],
+      },
+      'Purchase Order issued & budget encumbered.'
+    );
+    if (out?.poNumber && out?.supplierPortalToken) {
+      setFreshPortalLink({
+        poNumber: out.poNumber,
+        path: `/o/${out.supplierPortalToken}`,
+      });
+      setPoDescription('');
+      setShowPoForm(false);
     }
   }
 
@@ -482,6 +560,12 @@ export default function FinanceDashboardPage() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <a
+            href="/docs"
+            className="rounded border border-neutral-300 px-3 py-1.5 text-xs font-medium hover:bg-neutral-50"
+          >
+            Docs &amp; Help
+          </a>
+          <a
             href="/billing"
             className="rounded border border-neutral-300 px-3 py-1.5 text-xs font-medium hover:bg-neutral-50"
           >
@@ -630,6 +714,71 @@ export default function FinanceDashboardPage() {
             {freshPortalLink.path}
           </a>
         </div>
+      )}
+
+      {/* Self-Serve 4-Step Guided Setup (auto-hides once first PO is issued) */}
+      {(vendors.filter((v) => v.status === 'approved').length === 0 ||
+        data.openPurchaseOrders.length === 0) && (
+        <section className="rounded-xl border border-neutral-200 bg-neutral-50 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-mono text-xs font-bold uppercase tracking-wider text-neutral-700">
+              Self-Serve Quickstart (Zero Setup Calls)
+            </h2>
+            <a href="/docs" className="text-xs font-medium text-emerald-700 underline">
+              Full Self-Diagnostic Guide →
+            </a>
+          </div>
+          <div className="mt-3 grid gap-2 text-xs sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-emerald-950">
+              <div className="font-semibold">✓ 1. Budget Funded</div>
+              <div className="mt-0.5 text-[11px] opacity-80">
+                {data.budgets.length} double-entry cost center(s) active.
+              </div>
+            </div>
+            <div
+              className={`rounded-lg border p-3 ${
+                vendors.some((v) => v.status === 'approved')
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
+                  : 'border-neutral-300 bg-white'
+              }`}
+            >
+              <div className="font-semibold">
+                {vendors.some((v) => v.status === 'approved') ? '✓ ' : '2. '}Add &amp; Verify Vendor
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowVendorForm(true)}
+                className="mt-1 text-[11px] font-semibold text-emerald-700 underline"
+              >
+                + Add Vendor with IBAN
+              </button>
+            </div>
+            <div
+              className={`rounded-lg border p-3 ${
+                data.openPurchaseOrders.length > 0
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
+                  : 'border-neutral-300 bg-white'
+              }`}
+            >
+              <div className="font-semibold">
+                {data.openPurchaseOrders.length > 0 ? '✓ ' : '3. '}Issue First PO
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPoForm(true)}
+                className="mt-1 text-[11px] font-semibold text-emerald-700 underline"
+              >
+                + Issue PO &amp; Get Portal Link
+              </button>
+            </div>
+            <div className="rounded-lg border border-neutral-300 bg-white p-3">
+              <div className="font-semibold">4. Match &amp; Export</div>
+              <div className="mt-0.5 text-[11px] text-neutral-600">
+                Upload XRechnung/ZUGFeRD in portal, then export SEPA/DATEV.
+              </div>
+            </div>
+          </div>
+        </section>
       )}
 
       {/* 1. Double-Entry Cost Center Balances */}
@@ -870,11 +1019,85 @@ export default function FinanceDashboardPage() {
         )}
       </section>
 
-      {/* 4. Open POs (1-Click Cancel + Spend Lease Revocation) */}
+      {/* 4. Open POs (Direct Issue, 1-Click Receive, Rotate Portal Link & Cancel) */}
       <section className="space-y-3">
-        <h2 className="text-sm font-semibold uppercase tracking-wider text-neutral-500">
-          Open Purchase Orders ({data.openPurchaseOrders.length})
-        </h2>
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-semibold uppercase tracking-wider text-neutral-500">
+            Open Purchase Orders ({data.openPurchaseOrders.length})
+          </h2>
+          <button
+            type="button"
+            onClick={() => setShowPoForm((v) => !v)}
+            className="rounded border border-neutral-300 px-2.5 py-1 text-xs font-medium hover:bg-neutral-50"
+          >
+            {showPoForm ? 'Close' : '+ Issue Purchase Order'}
+          </button>
+        </div>
+
+        {showPoForm && (
+          <div className="space-y-2 rounded-lg border bg-neutral-50 p-4">
+            <div className="grid gap-2 md:grid-cols-5">
+              <select
+                value={poCostCenter || data.budgets[0]?.costCenterCode || ''}
+                onChange={(e) => setPoCostCenter(e.target.value)}
+                className="rounded border bg-white px-2.5 py-1.5 font-mono text-xs"
+              >
+                {data.budgets.map((b) => (
+                  <option key={b.id} value={b.costCenterCode}>
+                    {b.costCenterCode} ({fmtMinor(b.availableMinor, b.currency)} avail)
+                  </option>
+                ))}
+              </select>
+              <select
+                value={poVendorId || vendors.find((v) => v.status === 'approved')?.id || ''}
+                onChange={(e) => setPoVendorId(e.target.value)}
+                className="rounded border bg-white px-2.5 py-1.5 text-xs"
+              >
+                <option value="">Select approved vendor…</option>
+                {vendors
+                  .filter((v) => v.status === 'approved')
+                  .map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.legalName}
+                    </option>
+                  ))}
+              </select>
+              <input
+                placeholder="Line item description"
+                value={poDescription}
+                onChange={(e) => setPoDescription(e.target.value)}
+                className="rounded border bg-white px-2.5 py-1.5 text-xs"
+              />
+              <div className="grid grid-cols-2 gap-1.5">
+                <input
+                  placeholder="Qty"
+                  value={poQty}
+                  onChange={(e) => setPoQty(e.target.value)}
+                  className="rounded border bg-white px-2 py-1.5 font-mono text-xs"
+                />
+                <input
+                  placeholder="Unit Price"
+                  value={poUnitPrice}
+                  onChange={(e) => setPoUnitPrice(e.target.value)}
+                  className="rounded border bg-white px-2 py-1.5 font-mono text-xs"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={handleIssueDirectPo}
+                className="rounded bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800"
+              >
+                Issue PO
+              </button>
+            </div>
+            {vendors.filter((v) => v.status === 'approved').length === 0 && (
+              <p className="text-[11px] text-amber-800">
+                Add &amp; IBAN-verify at least one vendor below first before issuing a PO.
+              </p>
+            )}
+          </div>
+        )}
+
         <div className="overflow-x-auto rounded-lg border">
           <table className="w-full text-left text-xs">
             <thead className="bg-neutral-50 uppercase text-neutral-500">
@@ -894,6 +1117,22 @@ export default function FinanceDashboardPage() {
                     {fmtMinor(po.totalNetMinor, po.currency)}
                   </td>
                   <td className="space-x-3 px-4 py-2 text-right">
+                    {(po.status === 'issued' ||
+                      po.status === 'acknowledged' ||
+                      po.status === 'partially_received') && (
+                      <button
+                        onClick={() =>
+                          postAction(
+                            `/api/v1/finance/pos/${po.id}/receive`,
+                            {},
+                            `Logged full receipt for ${po.poNumber} (ready for 3-way match).`
+                          )
+                        }
+                        className="text-emerald-700 underline"
+                      >
+                        Mark Received
+                      </button>
+                    )}
                     <button
                       onClick={async () => {
                         const out = await postAction(
@@ -910,7 +1149,7 @@ export default function FinanceDashboardPage() {
                       }}
                       className="underline"
                     >
-                      Rotate Portal Link
+                      Portal Link
                     </button>
                     {po.status === 'issued' && (
                       <button
@@ -936,9 +1175,55 @@ export default function FinanceDashboardPage() {
 
       {/* 5. Vendor Onboarding & IBAN Vault Desk */}
       <section className="space-y-3">
-        <h2 className="text-sm font-semibold uppercase tracking-wider text-neutral-500">
-          Vendors &amp; IBAN Verification ({vendors.length})
-        </h2>
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-semibold uppercase tracking-wider text-neutral-500">
+            Vendors &amp; IBAN Verification ({vendors.length})
+          </h2>
+          <button
+            type="button"
+            onClick={() => setShowVendorForm((v) => !v)}
+            className="rounded border border-neutral-300 px-2.5 py-1 text-xs font-medium hover:bg-neutral-50"
+          >
+            {showVendorForm ? 'Close' : '+ Add Vendor'}
+          </button>
+        </div>
+
+        {showVendorForm && (
+          <div className="grid gap-2 rounded-lg border bg-neutral-50 p-4 md:grid-cols-5">
+            <input
+              placeholder="Legal Name (e.g. Acme GmbH)"
+              value={newVendorName}
+              onChange={(e) => setNewVendorName(e.target.value)}
+              className="rounded border bg-white px-2.5 py-1.5 text-xs"
+            />
+            <input
+              type="email"
+              placeholder="Billing / Portal Email"
+              value={newVendorEmail}
+              onChange={(e) => setNewVendorEmail(e.target.value)}
+              className="rounded border bg-white px-2.5 py-1.5 text-xs"
+            />
+            <input
+              placeholder="VAT ID (e.g. DE298765432)"
+              value={newVendorVat}
+              onChange={(e) => setNewVendorVat(e.target.value)}
+              className="rounded border bg-white px-2.5 py-1.5 font-mono text-xs"
+            />
+            <input
+              placeholder="Verified IBAN (ISO 13616)"
+              value={newVendorIban}
+              onChange={(e) => setNewVendorIban(e.target.value)}
+              className="rounded border bg-white px-2.5 py-1.5 font-mono text-xs"
+            />
+            <button
+              type="button"
+              onClick={handleCreateVendor}
+              className="rounded bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800"
+            >
+              Save &amp; Verify
+            </button>
+          </div>
+        )}
         <div className="divide-y rounded-lg border">
           {vendors.map((v) => (
             <div key={v.id} className="space-y-2 p-4">

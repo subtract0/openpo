@@ -16,7 +16,7 @@ OpenPO v2 is an AGPLv3 procurement ledger with a **10-tool MIT MCP client** (`np
 | **Zip / Coupa** | $50,000–$75,000/yr | Quote-gated, 3–6 mo rollout | No | No |
 | **Pleo Beyond** | £199/mo + £18/user | 1.49%–2.49% FX fee on spend | No | No |
 | **Precoro** | $499–$999/mo (annual) | Intake gated to $999/mo | No | No |
-| **OpenPO Cloud** | **$0 / $149 / $399/mo** | **Unlimited seats · 0% FX** | **AGPLv3 + MIT CLI** | **Built-in MCP + Ed25519** |
+| **OpenPO Cloud** | **€0 / €139 / €369/mo** (Enterprise SLA €2,490/mo) | **Unlimited seats · 0% FX · 100% self-serve** | **AGPLv3 + MIT CLI** | **Built-in MCP + Ed25519** |
 
 ## Core Guarantees
 

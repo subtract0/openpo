@@ -79,7 +79,7 @@ export default function OpenGraphImage() {
           }}
         >
           <span>Free XRechnung &amp; IBAN-Fraud Checker: openpo.dev/check</span>
-          <span style={{ color: '#34d399', fontWeight: 700 }}>€0 / €149 / €399 · Unlimited Seats</span>
+          <span style={{ color: '#34d399', fontWeight: 700 }}>€0 / €139 / €369 · 100% Self-Serve</span>
         </div>
       </div>
     ),

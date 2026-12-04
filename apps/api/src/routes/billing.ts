@@ -42,7 +42,7 @@ async function stripePost<T = any>(path: string, body: Record<string, unknown>):
 }
 
 function resolvePriceId(
-  tier: 'growth' | 'scale',
+  tier: 'growth' | 'scale' | 'enterprise',
   interval: 'month' | 'year',
   currency: 'usd' | 'eur'
 ): string {
@@ -55,6 +55,10 @@ function resolvePriceId(
     'scale:year:usd': process.env.STRIPE_PRICE_SCALE_ANNUAL,
     'scale:month:eur': process.env.STRIPE_PRICE_SCALE_EUR,
     'scale:year:eur': process.env.STRIPE_PRICE_SCALE_ANNUAL_EUR,
+    'enterprise:month:usd': process.env.STRIPE_PRICE_ENTERPRISE,
+    'enterprise:year:usd': process.env.STRIPE_PRICE_ENTERPRISE_ANNUAL,
+    'enterprise:month:eur': process.env.STRIPE_PRICE_ENTERPRISE_EUR,
+    'enterprise:year:eur': process.env.STRIPE_PRICE_ENTERPRISE_ANNUAL_EUR,
   };
   const priceId = map[`${tier}:${interval}:${currency}`];
   if (!priceId) throw new Error(`PRICE_NOT_CONFIGURED:${tier}:${interval}:${currency}`);
@@ -120,7 +124,7 @@ export function createBillingRouter(deps: {
     const { workspaceId } = c.get('admin');
     const body = z
       .object({
-        tier: z.enum(['growth', 'scale']),
+        tier: z.enum(['growth', 'scale', 'enterprise']),
         interval: z.enum(['month', 'year']).default('month'),
         currency: z.enum(['usd', 'eur']).default('eur'),
       })

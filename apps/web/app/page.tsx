@@ -16,14 +16,14 @@ export default function HomePage() {
             <a href="/check" className="font-semibold text-emerald-700 hover:text-emerald-900">
               Free E-Invoice Checker
             </a>
+            <a href="/docs" className="hidden hover:text-neutral-950 sm:inline">
+              Docs
+            </a>
             <a href="#pricing" className="hidden hover:text-neutral-950 sm:inline">
               Pricing
             </a>
-            <a href="#mcp" className="hidden hover:text-neutral-950 sm:inline">
-              MCP CLI
-            </a>
             <a href="/dashboard" className="hover:text-neutral-950">
-              Control Plane
+              Start Free
             </a>
             <a
               href="https://github.com/subtract0/openpo"
@@ -60,22 +60,22 @@ export default function HomePage() {
 
             <div className="flex flex-wrap gap-3 pt-2">
               <a
+                href="/dashboard"
+                className="rounded-lg bg-emerald-600 px-5 py-3 text-sm font-semibold text-white transition hover:bg-emerald-700"
+              >
+                Create Free Workspace (10 sec) →
+              </a>
+              <a
                 href="/check"
                 className="rounded-lg bg-neutral-950 px-5 py-3 text-sm font-semibold text-white transition hover:bg-neutral-800"
               >
-                Try Free XRechnung &amp; IBAN-Fraud Checker →
+                Test Free XRechnung &amp; IBAN-Fraud Checker
               </a>
               <a
-                href="/dashboard"
+                href="/docs"
                 className="rounded-lg border border-neutral-300 bg-white px-5 py-3 text-sm font-semibold text-neutral-900 transition hover:border-neutral-950"
               >
-                Open Finance Control Plane
-              </a>
-              <a
-                href="#pricing"
-                className="rounded-lg border border-emerald-300 bg-emerald-50 px-5 py-3 text-sm font-semibold text-emerald-950 transition hover:bg-emerald-100"
-              >
-                Book 48h EU Pilot
+                Self-Serve Docs &amp; MCP Guide
               </a>
             </div>
           </div>
@@ -185,7 +185,7 @@ export default function HomePage() {
               </tr>
               <tr className="bg-emerald-50/70 font-medium text-neutral-950">
                 <td className="px-4 py-3 font-bold">OpenPO Cloud / Self-Host</td>
-                <td className="px-4 py-3 font-bold text-emerald-900">€0 / €149 / €399/mo</td>
+                <td className="px-4 py-3 font-bold text-emerald-900">€0 / €139 / €369/mo</td>
                 <td className="px-4 py-3 text-emerald-900">Unlimited seats · 0% FX</td>
                 <td className="px-4 py-3 text-emerald-900">AGPLv3 + MIT CLI</td>
                 <td className="px-4 py-3 text-emerald-900">Built-in + 8y GoBD WORM</td>
@@ -201,11 +201,12 @@ export default function HomePage() {
         <div className="mx-auto max-w-6xl px-6">
           <div className="max-w-2xl space-y-2">
             <h2 className="text-2xl font-bold tracking-tight text-neutral-950">
-              Flat pricing. Unlimited seats. Zero FX tax.
+              100% self-serve pricing. Unlimited seats. Zero FX tax.
             </h2>
             <p className="text-sm text-neutral-600">
-              Start free on EU-hosted OpenPO Cloud, self-host under AGPLv3, or deploy with a fixed-fee
-              48h DACH pilot &amp; commercial OEM license.
+              No sales calls required. Start free in 10 seconds, upgrade automatically with EU VAT
+              Reverse Charge (2 months free annually), or add an Enterprise Commercial Non-AGPL
+              License &amp; Dedicated SLA when you need human support guarantees.
             </p>
           </div>
 
@@ -213,9 +214,9 @@ export default function HomePage() {
             {/* Free */}
             <div className="flex flex-col justify-between rounded-xl border bg-white p-6">
               <div>
-                <div className="font-mono text-xs uppercase text-neutral-500">Community / Free</div>
+                <div className="font-mono text-xs uppercase text-neutral-500">Free · Self-Serve</div>
                 <div className="mt-2 text-3xl font-bold">€0</div>
-                <p className="mt-1 text-xs text-neutral-600">Forever free · EU cloud or self-host</p>
+                <p className="mt-1 text-xs text-neutral-600">No card required · EU cloud or self-host</p>
                 <ul className="mt-5 space-y-2 text-xs text-neutral-700">
                   <li>• Up to 15 POs / month (Cloud)</li>
                   <li>• 1 cost-center budget</li>
@@ -225,26 +226,28 @@ export default function HomePage() {
                 </ul>
               </div>
               <a
-                href="/billing"
+                href="/dashboard"
                 className="mt-6 block rounded-md border border-neutral-900 py-2 text-center text-xs font-semibold hover:bg-neutral-900 hover:text-white"
               >
-                Start Free
+                Create Free Workspace
               </a>
             </div>
 
             {/* Growth */}
             <div className="flex flex-col justify-between rounded-xl border bg-white p-6">
               <div>
-                <div className="font-mono text-xs uppercase text-emerald-700">Growth</div>
+                <div className="font-mono text-xs uppercase text-emerald-700">Growth · Self-Serve</div>
                 <div className="mt-2 text-3xl font-bold">
-                  €149<span className="text-sm font-normal text-neutral-500">/mo</span>
+                  €139<span className="text-sm font-normal text-neutral-500">/mo</span>
                 </div>
-                <p className="mt-1 text-xs text-neutral-600">Unlimited seats · EU VAT Reverse Charge</p>
+                <p className="mt-1 text-xs text-neutral-600">
+                  €1,390/yr (2 mo free) · Unlimited seats · 0% FX
+                </p>
                 <ul className="mt-5 space-y-2 text-xs text-neutral-700">
                   <li>• Up to 150 POs / month</li>
                   <li>• Up to 10 cost-center budgets</li>
                   <li>• Custom supplier portal (<code className="font-mono">po.yourdomain.com</code>)</li>
-                  <li>• 8-year Cloudflare R2 EU GoBD WORM lock</li>
+                  <li>• 8-year EU GoBD WORM archive lock</li>
                   <li>• DATEV CSV &amp; SEPA <code className="font-mono">pain.001.001.09</code></li>
                 </ul>
               </div>
@@ -260,21 +263,25 @@ export default function HomePage() {
             <div className="flex flex-col justify-between rounded-xl border-2 border-emerald-600 bg-white p-6 shadow-sm">
               <div>
                 <div className="flex items-center justify-between">
-                  <span className="font-mono text-xs font-semibold uppercase text-emerald-700">Scale</span>
+                  <span className="font-mono text-xs font-semibold uppercase text-emerald-700">
+                    Scale · Self-Serve
+                  </span>
                   <span className="rounded bg-emerald-100 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-900">
                     MOST POPULAR
                   </span>
                 </div>
                 <div className="mt-2 text-3xl font-bold">
-                  €399<span className="text-sm font-normal text-neutral-500">/mo</span>
+                  €369<span className="text-sm font-normal text-neutral-500">/mo</span>
                 </div>
-                <p className="mt-1 text-xs text-neutral-600">Unlimited seats, POs &amp; budgets · 0% FX</p>
+                <p className="mt-1 text-xs text-neutral-600">
+                  €3,690/yr (2 mo free) · Unlimited POs &amp; seats
+                </p>
                 <ul className="mt-5 space-y-2 text-xs text-neutral-700">
                   <li>• Unlimited POs, budgets &amp; agent keys</li>
                   <li>• Multi-stage Slack &amp; Telegram approvals</li>
                   <li>• 60-day Renewal-Trap Watchdog alerts</li>
                   <li>• White-label supplier portal (no badge)</li>
-                  <li>• Priority EU engineering support</li>
+                  <li>• Instant self-serve Stripe EU VAT invoicing</li>
                 </ul>
               </div>
               <a
@@ -285,29 +292,31 @@ export default function HomePage() {
               </a>
             </div>
 
-            {/* Pilot & Commercial License */}
+            {/* Enterprise Commercial License + Managed SLA */}
             <div className="flex flex-col justify-between rounded-xl border bg-neutral-950 p-6 text-white">
               <div>
                 <div className="font-mono text-xs uppercase text-emerald-400">
-                  DACH Pilot &amp; Commercial EE
+                  Enterprise Commercial + SLA
                 </div>
-                <div className="mt-2 text-3xl font-bold">€3,500</div>
+                <div className="mt-2 text-3xl font-bold">
+                  €2,490<span className="text-sm font-normal text-neutral-400">/mo</span>
+                </div>
                 <p className="mt-1 text-xs text-neutral-300">
-                  Fixed-fee 48h rollout · or annual Commercial AGPLv3/OEM license
+                  €24,900/yr · Self-serve checkout or annual invoice
                 </p>
                 <ul className="mt-5 space-y-2 text-xs text-neutral-200">
-                  <li>• Dedicated EU deployment + 3 mo Scale included</li>
-                  <li>• Vendor IBAN vault &amp; Steuerberater DATEV setup</li>
-                  <li>• Commercial non-AGPL OEM / embed license</li>
-                  <li>• Custom ERP / SSO / SIEM <code className="font-mono">ee/</code> connectors</li>
-                  <li>• Direct founder engineering channel</li>
+                  <li>• Commercial non-AGPL / OEM embed license</li>
+                  <li>• Commercial <code className="font-mono">ee/</code> hooks (SIEM, ERP sync)</li>
+                  <li>• Dedicated 4-business-hour EU support SLA</li>
+                  <li>• Unlimited entities, POs &amp; high-volume MCP</li>
+                  <li>• DPA (AVV) &amp; custom security questionnaire</li>
                 </ul>
               </div>
               <a
-                href="mailto:contact@openpo.dev?subject=OpenPO%2048h%20DACH%20Pilot%20%2F%20Commercial%20License"
+                href="/billing"
                 className="mt-6 block rounded-md bg-emerald-500 py-2 text-center text-xs font-semibold text-neutral-950 hover:bg-emerald-400"
               >
-                Request Pilot / License
+                Subscribe Self-Serve →
               </a>
             </div>
           </div>
@@ -392,11 +401,8 @@ cp .env.example .env && docker compose up -d --build`}
             </div>
           </div>
           <div className="flex flex-wrap gap-4 font-mono">
-            <a href="mailto:contact@openpo.dev" className="underline hover:text-neutral-900">
-              contact@openpo.dev
-            </a>
-            <a href="mailto:support@openpo.dev" className="underline hover:text-neutral-900">
-              support@openpo.dev
+            <a href="/docs" className="underline hover:text-neutral-900">
+              /docs
             </a>
             <a href="/check" className="underline hover:text-neutral-900">
               /check

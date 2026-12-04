@@ -11,6 +11,9 @@ import {
   exportApprovedVouchersAtomic,
   scanUpcomingRenewalTraps,
   approveAndIssueRequisitionV2,
+  submitRequisitionWithAntiSmurfing,
+  issuePurchaseOrderV2,
+  logValidatedReceipt,
   overrideHeldInvoiceMatch,
   exportSepaBatchVerified,
   assertBudgetQuotaAvailable,
@@ -762,6 +765,146 @@ export function createFinanceAdminRouter(deps: {
 
     if (!updated) return c.json({ error: 'REQUISITION_ALREADY_RESOLVED_OR_NOT_FOUND' }, 409);
     return c.json({ status: 'rejected' });
+  });
+
+  // ── POST /api/v1/finance/pos (Direct human self-serve PO issuance) ─────────
+  router.post('/api/v1/finance/pos', async (c) => {
+    const { workspaceId, userId } = c.get('admin');
+    const body = z
+      .object({
+        costCenterCode: z.string().trim().min(1).max(64),
+        vendorId: z.string().uuid(),
+        justification: z.string().trim().min(2).max(240),
+        currency: z.string().trim().length(3).default('EUR'),
+        idempotencyKey: z.string().trim().min(4).max(120).optional(),
+        lines: z
+          .array(
+            z.object({
+              description: z.string().trim().min(1).max(240),
+              sku: z.string().trim().max(80).optional(),
+              uomCode: z.string().trim().max(16).optional(),
+              qtyMicro: positiveMinorStr,
+              unitPriceMinor: positiveMinorStr,
+            })
+          )
+          .min(1)
+          .max(50),
+      })
+      .parse(await c.req.json());
+
+    try {
+      const req = await submitRequisitionWithAntiSmurfing(db, {
+        workspaceId,
+        costCenterCode: body.costCenterCode.toUpperCase(),
+        vendorId: body.vendorId,
+        requesterType: 'human',
+        requesterId: userId,
+        justification: body.justification,
+        currency: body.currency.toUpperCase(),
+        idempotencyKey: body.idempotencyKey ?? `finance-po:${crypto.randomUUID()}`,
+        lines: body.lines.map((l) => ({
+          description: l.description,
+          sku: l.sku,
+          uomCode: l.uomCode ?? 'C62',
+          qtyMicro: BigInt(l.qtyMicro),
+          unitPriceMinor: BigInt(l.unitPriceMinor),
+        })),
+      });
+
+      const po =
+        req.status === 'pending_approval'
+          ? await approveAndIssueRequisitionV2(db, {
+              workspaceId,
+              requisitionId: req.id,
+              approverUserId: userId,
+            })
+          : await issuePurchaseOrderV2(db, {
+              workspaceId,
+              requisitionId: req.id,
+            });
+
+      return c.json(
+        jsonSafe({
+          poId: po.id,
+          poNumber: po.poNumber,
+          status: po.status,
+          totalNetMinor: po.totalNetMinor,
+          currency: po.currency,
+          supplierPortalToken: po.supplierPortalToken,
+          supplierPortalPath: `/o/${po.supplierPortalToken}`,
+        }),
+        201
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'PO_ISSUE_FAILED';
+      const status = msg.startsWith('PLAN_QUOTA_EXCEEDED') ? 402 : 400;
+      return c.json({ error: msg }, status);
+    }
+  });
+
+  // ── POST /api/v1/finance/pos/:id/receive (1-click full or partial receipt) ─
+  router.post('/api/v1/finance/pos/:id/receive', async (c) => {
+    const { workspaceId, userId } = c.get('admin');
+    const poId = c.req.param('id');
+
+    const [po] = await db
+      .select({
+        id: schema.purchaseOrders.id,
+        poNumber: schema.purchaseOrders.poNumber,
+        status: schema.purchaseOrders.status,
+      })
+      .from(schema.purchaseOrders)
+      .where(and(eq(schema.purchaseOrders.id, poId), eq(schema.purchaseOrders.workspaceId, workspaceId)))
+      .limit(1);
+
+    if (!po) return c.json({ error: 'OPEN_PO_NOT_FOUND' }, 404);
+
+    const poLines = await db
+      .select()
+      .from(schema.purchaseOrderLines)
+      .where(eq(schema.purchaseOrderLines.poId, po.id));
+
+    const poLineIds = poLines.map((l) => l.id);
+    const existingReceipts =
+      poLineIds.length > 0
+        ? await db
+            .select({
+              poLineId: schema.receiptLines.poLineId,
+              accepted: sql<string>`COALESCE(SUM(${schema.receiptLines.qtyAcceptedMicro}), 0)`,
+            })
+            .from(schema.receiptLines)
+            .where(inArray(schema.receiptLines.poLineId, poLineIds))
+            .groupBy(schema.receiptLines.poLineId)
+        : [];
+    const receivedByLine = new Map(existingReceipts.map((r) => [r.poLineId, BigInt(r.accepted)]));
+
+    const remainingLines = poLines
+      .map((l) => ({
+        lineNumber: l.lineNumber,
+        remainingMicro: l.qtyOrderedMicro - (receivedByLine.get(l.id) ?? 0n),
+      }))
+      .filter((l) => l.remainingMicro > 0n);
+
+    if (remainingLines.length === 0) {
+      return c.json({ error: 'PO_ALREADY_FULLY_RECEIVED' }, 409);
+    }
+
+    try {
+      const result = await logValidatedReceipt(db, {
+        workspaceId,
+        poNumber: po.poNumber,
+        recordedByType: 'human',
+        recordedById: userId,
+        lines: remainingLines.map((l) => ({
+          lineNumber: l.lineNumber,
+          qtyAcceptedMicro: l.remainingMicro,
+          qtyRejectedMicro: 0n,
+        })),
+      });
+      return c.json(jsonSafe(result), 200);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : 'RECEIPT_FAILED' }, 409);
+    }
   });
 
   // ── POST /api/v1/finance/pos/:id/rotate-portal-token (Re-issue hashed link) ─

@@ -41,7 +41,7 @@ export default function BillingPage() {
       .catch((e: Error) => setErr(e.message));
   }, [apiBase]);
 
-  async function startCheckout(tier: 'growth' | 'scale') {
+  async function startCheckout(tier: 'growth' | 'scale' | 'enterprise') {
     setBusy(true);
     setErr(null);
     try {
@@ -207,9 +207,10 @@ export default function BillingPage() {
         </div>
       </div>
 
-      <section className="grid gap-6 md:grid-cols-2">
+      <section className="grid gap-6 md:grid-cols-3">
         <div className="flex flex-col justify-between space-y-4 rounded-lg border p-6">
           <div className="space-y-2">
+            <div className="font-mono text-[11px] uppercase text-neutral-500">100% Self-Serve</div>
             <h2 className="text-lg font-semibold">Growth</h2>
             <p className="font-mono text-2xl font-bold">
               {currency === 'eur'
@@ -236,8 +237,11 @@ export default function BillingPage() {
           </button>
         </div>
 
-        <div className="flex flex-col justify-between space-y-4 rounded-lg border-2 border-neutral-900 p-6">
+        <div className="flex flex-col justify-between space-y-4 rounded-lg border-2 border-emerald-600 p-6">
           <div className="space-y-2">
+            <div className="font-mono text-[11px] font-semibold uppercase text-emerald-700">
+              100% Self-Serve · Best Value
+            </div>
             <h2 className="text-lg font-semibold">Scale</h2>
             <p className="font-mono text-2xl font-bold">
               {currency === 'eur'
@@ -258,9 +262,40 @@ export default function BillingPage() {
           <button
             disabled={busy || !token || usage?.planTier === 'scale'}
             onClick={() => startCheckout('scale')}
-            className="w-full rounded bg-neutral-900 py-2 text-xs font-medium text-white disabled:opacity-50"
+            className="w-full rounded bg-emerald-600 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
           >
             {usage?.planTier === 'scale' ? 'Active Plan' : 'Upgrade to Scale'}
+          </button>
+        </div>
+
+        <div className="flex flex-col justify-between space-y-4 rounded-lg border bg-neutral-950 p-6 text-white">
+          <div className="space-y-2">
+            <div className="font-mono text-[11px] uppercase text-emerald-400">
+              Commercial License + Managed SLA
+            </div>
+            <h2 className="text-lg font-semibold">Enterprise</h2>
+            <p className="font-mono text-2xl font-bold">
+              {currency === 'eur'
+                ? interval === 'year'
+                  ? '€24,900/yr'
+                  : '€2,490/mo'
+                : interval === 'year'
+                  ? '$26,900/yr'
+                  : '$2,690/mo'}
+            </p>
+            <ul className="space-y-1.5 pt-2 text-xs text-neutral-200">
+              <li>• Commercial non-AGPL / OEM license rights</li>
+              <li>• Commercial ee/ hooks (SIEM sink, ERP sync)</li>
+              <li>• Dedicated 4-business-hour EU support SLA</li>
+              <li>• Self-serve Stripe Checkout + EU VAT Reverse Charge</li>
+            </ul>
+          </div>
+          <button
+            disabled={busy || !token || usage?.planTier === 'enterprise'}
+            onClick={() => startCheckout('enterprise')}
+            className="w-full rounded bg-emerald-500 py-2 text-xs font-semibold text-neutral-950 hover:bg-emerald-400 disabled:opacity-50"
+          >
+            {usage?.planTier === 'enterprise' ? 'Active Plan' : 'Subscribe to Enterprise'}
           </button>
         </div>
       </section>

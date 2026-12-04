@@ -61,11 +61,18 @@ export function resolveTierFromSubscription(subObj: any): PlanTier {
     ].filter(Boolean)
   );
 
+  const enterpriseIds = new Set(
+    [
+      process.env.STRIPE_PRICE_ENTERPRISE,
+      process.env.STRIPE_PRICE_ENTERPRISE_ANNUAL,
+      process.env.STRIPE_PRICE_ENTERPRISE_EUR,
+      process.env.STRIPE_PRICE_ENTERPRISE_ANNUAL_EUR,
+    ].filter(Boolean)
+  );
+
+  if (id && enterpriseIds.has(id)) return 'enterprise';
   if (id && scaleIds.has(id)) return 'scale';
   if (id && growthIds.has(id)) return 'growth';
-  if (id && process.env.STRIPE_PRICE_ENTERPRISE && id === process.env.STRIPE_PRICE_ENTERPRISE) {
-    return 'enterprise';
-  }
   return 'free';
 }
 
