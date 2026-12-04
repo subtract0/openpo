@@ -8,17 +8,64 @@ import { computeLiquidationLegs, formatMinorBigInt, assertTenantOwnership } from
 import { getBudgetBalances } from './ledger-service';
 import { applyCreditNoteReversal } from './reversals';
 import { decryptSensitiveField, buildSepaPain001v09Xml } from './iban-vault';
+import { withDeadlockRetry, getWorkspaceFiscalYear, sha256Hex, type CoreDbTx } from './tx-guard';
 
 export type CanonicalInvoiceV2 = CanonicalInvoice;
 
 const absBigInt = (v: bigint) => (v < 0n ? -v : v);
 
-type DbTx = Parameters<Parameters<PostgresJsDatabase<typeof schema>['transaction']>[0]>[0];
-
+/**
+ * Issues a gapless PO inside an active transaction following Global Lock Hierarchy:
+ *   1. workspaces (via assertPoQuotaAvailable) -> 2. budget_periods -> 5. requisitions -> 7. po_sequences
+ * Persists ONLY SHA-256 `supplierPortalTokenHash` in Postgres and returns `supplierPortalToken` once.
+ */
 async function issuePurchaseOrderInTx(
-  tx: DbTx,
-  params: { workspaceId: string; requisitionId: string }
+  tx: CoreDbTx,
+  params: {
+    workspaceId: string;
+    requisitionId: string;
+    approveWithUserId?: string;
+  }
 ) {
+  // Unlocked hint lookup so locks are acquired strictly in ascending global hierarchy order
+  const [reqHint] = await tx
+    .select({
+      id: schema.requisitions.id,
+      budgetPeriodId: schema.requisitions.budgetPeriodId,
+    })
+    .from(schema.requisitions)
+    .where(
+      and(
+        eq(schema.requisitions.id, params.requisitionId),
+        eq(schema.requisitions.workspaceId, params.workspaceId)
+      )
+    )
+    .limit(1);
+
+  if (!reqHint) {
+    throw new Error(
+      params.approveWithUserId
+        ? 'REQUISITION_ALREADY_RESOLVED_OR_NOT_FOUND'
+        : 'FORBIDDEN_OR_NOT_FOUND:requisition'
+    );
+  }
+
+  // Lock #1: workspaces (inside assertPoQuotaAvailable) + read workspace IANA timezone
+  await assertPoQuotaAvailable(tx, params.workspaceId);
+  const [ws] = await tx
+    .select({ timezone: schema.workspaces.timezone })
+    .from(schema.workspaces)
+    .where(eq(schema.workspaces.id, params.workspaceId))
+    .limit(1);
+
+  // Lock #2: budget_periods
+  await tx
+    .select({ id: schema.budgetPeriods.id })
+    .from(schema.budgetPeriods)
+    .where(eq(schema.budgetPeriods.id, reqHint.budgetPeriodId))
+    .for('update');
+
+  // Lock #5: requisitions
   const [req] = await tx
     .select()
     .from(schema.requisitions)
@@ -30,30 +77,43 @@ async function issuePurchaseOrderInTx(
     )
     .for('update');
 
-  if (!req) throw new Error('FORBIDDEN_OR_NOT_FOUND:requisition');
-  if (req.status !== 'approved') throw new Error(`REQUISITION_NOT_APPROVED:${req.status}`);
+  if (!req) {
+    throw new Error(
+      params.approveWithUserId
+        ? 'REQUISITION_ALREADY_RESOLVED_OR_NOT_FOUND'
+        : 'FORBIDDEN_OR_NOT_FOUND:requisition'
+    );
+  }
 
-  // Enforce monetization tier cap inside transaction
-  await assertPoQuotaAvailable(tx, params.workspaceId);
-
-  // Lock cost-center budget row & verify remaining funds
-  await tx
-    .select({ id: schema.budgetPeriods.id })
-    .from(schema.budgetPeriods)
-    .where(eq(schema.budgetPeriods.id, req.budgetPeriodId))
-    .for('update');
+  if (params.approveWithUserId) {
+    if (req.status !== 'pending_approval') {
+      throw new Error('REQUISITION_ALREADY_RESOLVED_OR_NOT_FOUND');
+    }
+    await tx
+      .update(schema.requisitions)
+      .set({
+        status: 'approved',
+        approvedByUserId: params.approveWithUserId,
+        approvedAt: new Date(),
+      })
+      .where(eq(schema.requisitions.id, req.id));
+  } else if (req.status !== 'approved') {
+    throw new Error(`REQUISITION_NOT_APPROVED:${req.status}`);
+  }
 
   const balances = await getBudgetBalances(tx, req.budgetPeriodId);
   if (req.totalNetMinor > balances.availableMinor) {
     throw new Error(`INSUFFICIENT_BUDGET:available=${balances.availableMinor}`);
   }
 
-  const fiscalYear = new Date().getUTCFullYear();
+  // Pass 10 Fix #6: Derive fiscalYear in workspace-local IANA timezone (default Europe/Berlin)
+  const fiscalYear = getWorkspaceFiscalYear(ws?.timezone ?? 'Europe/Berlin');
   await tx
     .insert(schema.poSequences)
     .values({ workspaceId: params.workspaceId, fiscalYear, lastNumber: 0 })
     .onConflictDoNothing();
 
+  // Lock #7: po_sequences
   const [seq] = await tx
     .select()
     .from(schema.poSequences)
@@ -77,7 +137,10 @@ async function issuePurchaseOrderInTx(
     );
 
   const poNumber = `PO-${fiscalYear}-${String(nextNum).padStart(5, '0')}`;
-  const supplierPortalToken = crypto.randomBytes(24).toString('base64url');
+
+  // Pass 10 Fix #7: Generate raw bearer token once; persist ONLY SHA-256 hash in Postgres
+  const rawPortalToken = crypto.randomBytes(24).toString('base64url');
+  const supplierPortalTokenHash = sha256Hex(rawPortalToken);
 
   const [po] = await tx
     .insert(schema.purchaseOrders)
@@ -91,7 +154,7 @@ async function issuePurchaseOrderInTx(
       totalNetMinor: req.totalNetMinor,
       encumberedRemainingMinor: req.totalNetMinor,
       status: 'issued',
-      supplierPortalToken,
+      supplierPortalTokenHash,
     })
     .returning();
 
@@ -152,57 +215,37 @@ async function issuePurchaseOrderInTx(
     .set({ status: 'converted_to_po' })
     .where(eq(schema.requisitions.id, req.id));
 
-  return po;
+  return { ...po, supplierPortalToken: rawPortalToken };
 }
 
 /**
- * Hardened PO Issuer (Pass 4/5/6/7):
- * - Enforces tenant ownership (IDOR fix)
- * - Enforces plan PO quota (Free = 15/mo, Growth = 150/mo, Scale = unlimited)
- * - Initializes encumbered_remaining_minor = total_net_minor atomically via unified schema
+ * Hardened PO Issuer (Passes 4–10):
+ * - Global lock hierarchy + 40P01 deadlock retry
+ * - Enforces tenant ownership & plan PO quota
+ * - Timezone-accurate fiscal year sequencing & hash-only portal token persistence
  */
 export async function issuePurchaseOrderV2(
   db: PostgresJsDatabase<typeof schema>,
   params: { workspaceId: string; requisitionId: string }
 ) {
-  return db.transaction((tx) => issuePurchaseOrderInTx(tx, params));
+  return withDeadlockRetry(db, (tx) => issuePurchaseOrderInTx(tx, params));
 }
 
 /**
- * Pass 7 Fix #2: Atomic single-transaction Requisition Approval + PO Issuance.
- * If quota or budget checks fail, the approval rolls back cleanly so the requisition stays
- * in `pending_approval` instead of stranding in `approved` with no Purchase Order.
+ * Atomic single-transaction Requisition Approval + PO Issuance under Global Lock Hierarchy.
+ * If quota or budget checks fail, approval rolls back cleanly so requisition stays `pending_approval`.
  */
 export async function approveAndIssueRequisitionV2(
   db: PostgresJsDatabase<typeof schema>,
   params: { workspaceId: string; requisitionId: string; approverUserId: string }
 ) {
-  return db.transaction(async (tx) => {
-    const [updated] = await tx
-      .update(schema.requisitions)
-      .set({
-        status: 'approved',
-        approvedByUserId: params.approverUserId,
-        approvedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(schema.requisitions.id, params.requisitionId),
-          eq(schema.requisitions.workspaceId, params.workspaceId),
-          eq(schema.requisitions.status, 'pending_approval')
-        )
-      )
-      .returning();
-
-    if (!updated) {
-      throw new Error('REQUISITION_ALREADY_RESOLVED_OR_NOT_FOUND');
-    }
-
-    return issuePurchaseOrderInTx(tx, {
+  return withDeadlockRetry(db, (tx) =>
+    issuePurchaseOrderInTx(tx, {
       workspaceId: params.workspaceId,
-      requisitionId: updated.id,
-    });
-  });
+      requisitionId: params.requisitionId,
+      approveWithUserId: params.approverUserId,
+    })
+  );
 }
 
 /**
@@ -225,7 +268,64 @@ export async function overrideHeldInvoiceMatch(
     throw new Error('OVERRIDE_REASON_TOO_SHORT:minimum_8_chars_for_audit_trail');
   }
 
-  return db.transaction(async (tx) => {
+  return withDeadlockRetry(db, async (tx) => {
+    // Unlocked hint lookup -> Global Lock Order: budget_periods (2) -> purchase_orders (4) -> inbound_invoices (6)
+    const [invHint] = await tx
+      .select({
+        id: schema.inboundInvoices.id,
+        matchedPoId: schema.inboundInvoices.matchedPoId,
+      })
+      .from(schema.inboundInvoices)
+      .where(
+        and(
+          eq(schema.inboundInvoices.id, params.invoiceId),
+          eq(schema.inboundInvoices.workspaceId, params.workspaceId)
+        )
+      )
+      .limit(1);
+
+    if (!invHint) throw new Error('FORBIDDEN_OR_NOT_FOUND:invoice');
+    if (!invHint.matchedPoId) throw new Error('CANNOT_OVERRIDE_WITHOUT_LINKED_PO');
+
+    const [poHint] = await tx
+      .select({ id: schema.purchaseOrders.id, budgetPeriodId: schema.purchaseOrders.budgetPeriodId })
+      .from(schema.purchaseOrders)
+      .where(
+        and(
+          eq(schema.purchaseOrders.id, invHint.matchedPoId),
+          eq(schema.purchaseOrders.workspaceId, params.workspaceId)
+        )
+      )
+      .limit(1);
+
+    if (!poHint) throw new Error('FORBIDDEN_OR_NOT_FOUND:po');
+
+    // Lock #2: budget_periods
+    await tx
+      .select({ id: schema.budgetPeriods.id })
+      .from(schema.budgetPeriods)
+      .where(eq(schema.budgetPeriods.id, poHint.budgetPeriodId))
+      .for('update');
+
+    // Lock #4: purchase_orders
+    const [poRow] = await tx
+      .select({
+        id: schema.purchaseOrders.id,
+        budgetPeriodId: schema.purchaseOrders.budgetPeriodId,
+        encumberedRemainingMinor: schema.purchaseOrders.encumberedRemainingMinor,
+      })
+      .from(schema.purchaseOrders)
+      .where(
+        and(
+          eq(schema.purchaseOrders.id, poHint.id),
+          eq(schema.purchaseOrders.workspaceId, params.workspaceId)
+        )
+      )
+      .for('update');
+
+    if (!poRow) throw new Error('FORBIDDEN_OR_NOT_FOUND:po');
+
+    // Lock #6: inbound_invoices
     const [inv] = await tx
       .select()
       .from(schema.inboundInvoices)
@@ -255,30 +355,6 @@ export async function overrideHeldInvoiceMatch(
     if (hasIbanFraudFlag && !params.confirmIbanVerifiedOutOfBand) {
       throw new Error('IBAN_FRAUD_HOLD:explicit_out_of_band_callback_verification_required');
     }
-
-    const [poRow] = await tx
-      .select({
-        id: schema.purchaseOrders.id,
-        budgetPeriodId: schema.purchaseOrders.budgetPeriodId,
-        encumberedRemainingMinor: schema.purchaseOrders.encumberedRemainingMinor,
-      })
-      .from(schema.purchaseOrders)
-      .where(
-        and(
-          eq(schema.purchaseOrders.id, inv.matchedPoId),
-          eq(schema.purchaseOrders.workspaceId, params.workspaceId)
-        )
-      )
-      .for('update');
-
-    if (!poRow) throw new Error('FORBIDDEN_OR_NOT_FOUND:po');
-
-    // Pass 8 Fix: Lock budget period & verify available buffer before liquidating overrun overrides
-    await tx
-      .select({ id: schema.budgetPeriods.id })
-      .from(schema.budgetPeriods)
-      .where(eq(schema.budgetPeriods.id, poRow.budgetPeriodId))
-      .for('update');
 
     const legs = computeLiquidationLegs({
       poEncumberedRemainingMinor: poRow.encumberedRemainingMinor,

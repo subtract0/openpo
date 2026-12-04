@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
+import { Readable } from 'node:stream';
 import { XMLParser } from 'fast-xml-parser';
 import {
   PDFDocument,
@@ -8,8 +10,10 @@ import {
   PDFString,
   PDFHexString,
   PDFRawStream,
-  decodePDFRawStream,
 } from 'pdf-lib';
+
+export const MAX_UNCOMPRESSED_XML_BYTES = 5 * 1024 * 1024; // 5 MB hard ceiling against FlateDecode bombs
+export const MAX_INVOICE_LINE_ITEMS = 500;
 
 export type En16931SourceFormat =
   | 'xrechnung_ubl'
@@ -180,7 +184,57 @@ function collectEmbeddedNameEntries(
   }
 }
 
-export async function extractXmlFromPdfA3(pdfBytes: Uint8Array): Promise<string | null> {
+async function safeInflatePdfStream(stream: PDFRawStream): Promise<Buffer> {
+  const filterObj = stream.dict.lookup(PDFName.of('Filter'));
+
+  // Case 1: Uncompressed embedded XML stream
+  if (!filterObj) {
+    if (stream.contents.byteLength > MAX_UNCOMPRESSED_XML_BYTES) {
+      throw new Error(`PDF_STREAM_BOMB_LIMIT_EXCEEDED:max=${MAX_UNCOMPRESSED_XML_BYTES}`);
+    }
+    return Buffer.from(stream.contents);
+  }
+
+  // Case 2: Allow ONLY a single /FlateDecode filter (blocks chained zip-bomb filter arrays)
+  const isSingleFlate =
+    filterObj === PDFName.of('FlateDecode') ||
+    (filterObj instanceof PDFArray &&
+      filterObj.size() === 1 &&
+      filterObj.lookup(0) === PDFName.of('FlateDecode'));
+
+  if (!isSingleFlate) {
+    throw new Error('UNSUPPORTED_OR_CHAINED_PDF_STREAM_FILTER');
+  }
+
+  // Stream through zlib with hard C++-level maxOutputLength abort
+  return new Promise<Buffer>((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    const inflate = zlib.createInflate({ maxOutputLength: MAX_UNCOMPRESSED_XML_BYTES });
+
+    const source = Readable.from([Buffer.from(stream.contents)]);
+    const failLimit = () => {
+      source.destroy();
+      inflate.destroy();
+      reject(new Error(`PDF_STREAM_BOMB_LIMIT_EXCEEDED:max=${MAX_UNCOMPRESSED_XML_BYTES}`));
+    };
+
+    inflate.on('data', (chunk: Buffer) => {
+      totalBytes += chunk.byteLength;
+      if (totalBytes > MAX_UNCOMPRESSED_XML_BYTES) return failLimit();
+      chunks.push(chunk);
+    });
+    inflate.on('error', (err: NodeJS.ErrnoException) => {
+      if (err.code === 'ERR_BUFFER_TOO_LARGE') return failLimit();
+      reject(new Error(`PDF_FLATE_DECODE_ERROR:${err.message}`));
+    });
+    inflate.on('end', () => resolve(Buffer.concat(chunks, totalBytes)));
+
+    source.pipe(inflate);
+  });
+}
+
+export async function extractXmlFromPdfA3Bounded(pdfBytes: Uint8Array): Promise<string | null> {
   const pdfDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
   const names = pdfDoc.catalog.lookupMaybe(PDFName.of('Names'), PDFDict);
   const embeddedFiles = names?.lookupMaybe(PDFName.of('EmbeddedFiles'), PDFDict);
@@ -194,10 +248,13 @@ export async function extractXmlFromPdfA3(pdfBytes: Uint8Array): Promise<string 
     const efDict = spec.lookupMaybe(PDFName.of('EF'), PDFDict);
     const stream = efDict?.lookup(PDFName.of('F'));
     if (!(stream instanceof PDFRawStream)) continue;
-    return Buffer.from(decodePDFRawStream(stream).decode()).toString('utf8');
+    const decoded = await safeInflatePdfStream(stream);
+    return decoded.toString('utf8');
   }
   return null;
 }
+
+export const extractXmlFromPdfA3 = extractXmlFromPdfA3Bounded;
 
 function parseUbl21(doc: Record<string, any>, isCreditNote: boolean, rawXmlSha256: string): CanonicalInvoice {
   const invoiceNumber = textVal(doc.ID);
@@ -253,6 +310,9 @@ function parseUbl21(doc: Record<string, any>, isCreditNote: boolean, rawXmlSha25
 
   // Lines
   const rawLines = asArray(isCreditNote ? doc.CreditNoteLine : doc.InvoiceLine);
+  if (rawLines.length > MAX_INVOICE_LINE_ITEMS) {
+    throw new Error(`INVOICE_LINE_LIMIT_EXCEEDED:max=${MAX_INVOICE_LINE_ITEMS}`);
+  }
   const lines: CanonicalInvoiceLine[] = rawLines.map((line, idx) => {
     const invoiceLineId = textVal(line.ID) ?? String(idx + 1);
     const poLineRaw = textVal(line.OrderLineReference?.LineID);
@@ -365,6 +425,9 @@ function parseCii(
 
   // Lines
   const rawItems = asArray(tx.IncludedSupplyChainTradeLineItem);
+  if (rawItems.length > MAX_INVOICE_LINE_ITEMS) {
+    throw new Error(`INVOICE_LINE_LIMIT_EXCEEDED:max=${MAX_INVOICE_LINE_ITEMS}`);
+  }
   const lines: CanonicalInvoiceLine[] = rawItems.map((item, idx) => {
     const invoiceLineId = textVal(item.AssociatedDocumentLineDocument?.LineID) ?? String(idx + 1);
 
@@ -448,13 +511,20 @@ export async function parseEn16931Document(
 
   let xmlText: string;
   if (isPdf) {
-    const extracted = await extractXmlFromPdfA3(bytes);
+    const extracted = await extractXmlFromPdfA3Bounded(bytes);
     if (!extracted) {
       throw new Error('PDF_MISSING_EMBEDDED_EN16931_XML');
     }
     xmlText = extracted;
   } else {
+    if (bytes.byteLength > MAX_UNCOMPRESSED_XML_BYTES) {
+      throw new Error(`XML_SIZE_LIMIT_EXCEEDED:max=${MAX_UNCOMPRESSED_XML_BYTES}`);
+    }
     xmlText = Buffer.from(bytes).toString('utf8');
+  }
+
+  if (Buffer.byteLength(xmlText, 'utf8') > MAX_UNCOMPRESSED_XML_BYTES) {
+    throw new Error(`XML_SIZE_LIMIT_EXCEEDED:max=${MAX_UNCOMPRESSED_XML_BYTES}`);
   }
 
   // Defense-in-depth alongside fast-xml-parser processEntities: false

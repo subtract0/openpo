@@ -1,6 +1,7 @@
 import { and, desc, eq, gte, lte, ne, sql } from 'drizzle-orm';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import * as schema from '@openpo/db';
+import { withDeadlockRetry } from './tx-guard';
 
 export interface RequisitionLineInput {
   sku?: string;
@@ -90,11 +91,16 @@ export async function fundBudgetPeriod(
     throw new Error('ALLOCATION_AMOUNT_MUST_BE_POSITIVE');
   }
 
-  return db.transaction(async (tx) => {
+  return withDeadlockRetry(db, async (tx) => {
     const [existing] = await tx
       .select()
       .from(schema.budgetJournalBatches)
-      .where(eq(schema.budgetJournalBatches.idempotencyKey, params.idempotencyKey))
+      .where(
+        and(
+          eq(schema.budgetJournalBatches.workspaceId, params.workspaceId),
+          eq(schema.budgetJournalBatches.idempotencyKey, params.idempotencyKey)
+        )
+      )
       .limit(1);
 
     if (existing) {
@@ -159,7 +165,7 @@ export async function submitRequisitionWithAntiSmurfing(
     throw new Error('REQUISITION_REQUIRES_AT_LEAST_ONE_LINE');
   }
 
-  return db.transaction(async (tx) => {
+  return withDeadlockRetry(db, async (tx) => {
     const [existing] = await tx
       .select()
       .from(schema.requisitions)

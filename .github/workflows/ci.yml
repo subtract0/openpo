@@ -113,6 +113,7 @@ jobs:
             test -f migrations/0000_initial_schema.sql &&
             test -f migrations/0001_invariants.sql &&
             test -f migrations/0002_operational_hardening.sql &&
+            test -f migrations/0003_security_invariants.sql &&
             test ! -d src &&
             echo 'API image layout verified'
           "

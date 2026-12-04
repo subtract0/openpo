@@ -62,6 +62,7 @@ async function main() {
     masterKeyHex,
     eeStatus,
     allowedOrigins: process.env.OPENPO_ALLOWED_ORIGINS ?? 'http://localhost:3000',
+    allowedHosts: process.env.OPENPO_ALLOWED_HOSTS,
     publicPortalBaseUrl: process.env.OPENPO_PORTAL_BASE_URL ?? 'http://localhost:3000',
     appBaseUrl:
       process.env.OPENPO_APP_BASE_URL ??

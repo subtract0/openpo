@@ -13,6 +13,7 @@ import {
   createPortalCors,
   createPortalRateLimit,
   createPublicSupplierPortalCors,
+  createRedactedRequestLogger,
 } from './middleware/portal-guard';
 import { createMcpRouter, type McpPrincipal } from './mcp/server';
 import { createApprovalWebhookRouter } from './webhooks/approvals';
@@ -28,6 +29,7 @@ export interface OpenPoAppDeps {
   masterKeyHex: string;
   eeStatus: { mode: 'community_agpl' | 'enterprise'; features: EeFeature[] };
   allowedOrigins?: string;
+  allowedHosts?: string;
   appBaseUrl?: string;
   publicPortalBaseUrl?: string;
   authenticateBearer?: (token: string) => Promise<McpPrincipal | null>;
@@ -73,7 +75,8 @@ export function createOpenPoApp(deps: OpenPoAppDeps) {
     return c.json({ error: 'INTERNAL_SERVER_ERROR' }, 500);
   });
 
-  // Pass 9: Baseline HTTP security headers & request-id correlation on every response
+  // Pass 9/10: Redacted access logger (strips /portal/o/<token>), security headers & request-id correlation
+  app.use('*', createRedactedRequestLogger());
   app.use('*', async (c, next) => {
     const reqId = c.req.header('x-request-id')?.slice(0, 64) || crypto.randomUUID();
     await next();
@@ -124,6 +127,15 @@ export function createOpenPoApp(deps: OpenPoAppDeps) {
   const portalBase = deps.publicPortalBaseUrl ?? 'http://localhost:3000';
   const appBase = deps.appBaseUrl ?? portalBase;
 
+  const allowedOriginsList = allowedOrigins
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const allowedHostsList = (deps.allowedHosts ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
   app.route(
     '/',
     createMcpRouter({
@@ -132,6 +144,8 @@ export function createOpenPoApp(deps: OpenPoAppDeps) {
       leasePrivateKeyPem: deps.leasePrivateKeyPem,
       masterKeyHex: deps.masterKeyHex,
       publicPortalBaseUrl: portalBase,
+      allowedOrigins: allowedOriginsList,
+      allowedHosts: allowedHostsList,
       authenticateBearer,
     })
   );

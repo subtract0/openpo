@@ -41,6 +41,7 @@ export const workspaces = pgTable('workspaces', {
   id: uuid('id').defaultRandom().primaryKey(),
   name: text('name').notNull(),
   baseCurrency: char('base_currency', { length: 3 }).notNull().default('EUR'),
+  timezone: text('timezone').notNull().default('Europe/Berlin'),
   planTier: text('plan_tier').notNull().default('free'), // free | growth | scale | enterprise
   stripeCustomerId: text('stripe_customer_id').unique(),
   stripeSubscriptionId: text('stripe_subscription_id').unique(),
@@ -127,20 +128,24 @@ export const budgetPeriods = pgTable(
 );
 
 // 6. Double-entry budget encumbrance ledger
-export const budgetJournalBatches = pgTable('budget_journal_batches', {
-  id: uuid('id').defaultRandom().primaryKey(),
-  workspaceId: uuid('workspace_id')
-    .notNull()
-    .references(() => workspaces.id, { onDelete: 'cascade' }),
-  budgetPeriodId: uuid('budget_period_id')
-    .notNull()
-    .references(() => budgetPeriods.id),
-  eventType: text('event_type').notNull(), // allocation | encumber_po | amend_po | liquidate_match | release_cancel
-  referenceType: text('reference_type').notNull(), // budget | po | invoice_match
-  referenceId: uuid('reference_id').notNull(),
-  idempotencyKey: text('idempotency_key').notNull().unique(),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-});
+export const budgetJournalBatches = pgTable(
+  'budget_journal_batches',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    budgetPeriodId: uuid('budget_period_id')
+      .notNull()
+      .references(() => budgetPeriods.id),
+    eventType: text('event_type').notNull(), // allocation | encumber_po | amend_po | liquidate_match | release_cancel
+    referenceType: text('reference_type').notNull(), // budget | po | invoice_match
+    referenceId: uuid('reference_id').notNull(),
+    idempotencyKey: text('idempotency_key').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('uq_budget_batches_ws_idempotency').on(t.workspaceId, t.idempotencyKey)]
+);
 
 export const budgetLedgerLines = pgTable(
   'budget_ledger_lines',
@@ -233,13 +238,16 @@ export const requisitions = pgTable(
     linesJson: jsonb('lines_json').notNull(),
     escalationReasons: text('escalation_reasons').array().notNull().default([]),
     status: text('status').notNull().default('pending_approval'), // pending_approval | approved | rejected | converted_to_po
-    idempotencyKey: text('idempotency_key').notNull().unique(),
+    idempotencyKey: text('idempotency_key').notNull(),
     approvedByUserId: uuid('approved_by_user_id'),
     approvedAt: timestamp('approved_at', { withTimezone: true }),
     lastNudgedAt: timestamp('last_nudged_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index('idx_req_agent_velocity').on(t.workspaceId, t.requesterId, t.createdAt)]
+  (t) => [
+    index('idx_req_agent_velocity').on(t.workspaceId, t.requesterId, t.createdAt),
+    uniqueIndex('uq_requisitions_ws_idempotency').on(t.workspaceId, t.idempotencyKey),
+  ]
 );
 
 // 11. Formal Purchase Orders (with exact tracked remaining encumbrance)
@@ -264,10 +272,13 @@ export const purchaseOrders = pgTable(
     totalNetMinor: minor('total_net_minor').notNull(),
     encumberedRemainingMinor: minor('encumbered_remaining_minor').notNull(),
     status: text('status').notNull().default('issued'), // issued | acknowledged | partially_received | received | closed | cancelled
-    supplierPortalToken: text('supplier_portal_token').notNull().unique(),
+    supplierPortalTokenHash: text('supplier_portal_token_hash').notNull(),
     issuedAt: timestamp('issued_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [uniqueIndex('uq_po_number').on(t.workspaceId, t.poNumber)]
+  (t) => [
+    uniqueIndex('uq_po_number').on(t.workspaceId, t.poNumber),
+    uniqueIndex('uq_po_portal_token_hash').on(t.supplierPortalTokenHash),
+  ]
 );
 
 export const purchaseOrderLines = pgTable(

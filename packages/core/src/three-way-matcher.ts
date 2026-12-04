@@ -5,6 +5,7 @@ import type { CanonicalInvoice } from '@openpo/einvoice';
 import { computeLineNetMinor, getBudgetBalances } from './ledger-service';
 import { computeLiquidationLegs } from './hardened-services';
 import { applyCreditNoteReversal } from './reversals';
+import { withDeadlockRetry } from './tx-guard';
 
 export interface MatchException {
   gate: number;
@@ -136,7 +137,7 @@ export async function ingestAndRunThreeWayMatch(
   const { workspaceId, invoice, wormArchiveUri } = params;
   const closePoOnMatch = Boolean(params.closePoOnMatch);
 
-  return db.transaction(async (tx) => {
+  return withDeadlockRetry(db, async (tx) => {
     const [workspace] = await tx
       .select()
       .from(schema.workspaces)
@@ -274,11 +275,11 @@ export async function ingestAndRunThreeWayMatch(
     // Pass 7 Fix #1: Enforce EN 16931 BR-CO-13 & BR-CO-15 arithmetic invariants before PO matching
     exceptions.push(...validateEn16931Arithmetic(invoice));
 
-    // Gate 1: PO lookup, open state & currency match
+    // Gate 1: Unlocked PO hint -> Global Lock Order: budget_periods (2) -> purchase_orders (4)
     const poRef = invoice.poReferenceRaw ?? params.poNumberHint ?? null;
-    const [po] = poRef
+    const [poHint] = poRef
       ? await tx
-          .select()
+          .select({ id: schema.purchaseOrders.id, budgetPeriodId: schema.purchaseOrders.budgetPeriodId })
           .from(schema.purchaseOrders)
           .where(
             and(
@@ -286,6 +287,22 @@ export async function ingestAndRunThreeWayMatch(
               eq(schema.purchaseOrders.poNumber, poRef)
             )
           )
+          .limit(1)
+      : [];
+
+    if (poHint) {
+      await tx
+        .select({ id: schema.budgetPeriods.id })
+        .from(schema.budgetPeriods)
+        .where(eq(schema.budgetPeriods.id, poHint.budgetPeriodId))
+        .for('update');
+    }
+
+    const [po] = poHint
+      ? await tx
+          .select()
+          .from(schema.purchaseOrders)
+          .where(eq(schema.purchaseOrders.id, poHint.id))
           .for('update')
       : [];
 
@@ -504,15 +521,9 @@ export async function ingestAndRunThreeWayMatch(
       }
     }
 
-    // Gate 6: Check tolerance-overrun budget buffer before finalizing outcome
+    // Gate 6: Check tolerance-overrun budget buffer before finalizing outcome (budget_periods already locked at Gate 1)
     let pendingLiquidation: ReturnType<typeof computeLiquidationLegs> | null = null;
     if (exceptions.length === 0 && po) {
-      await tx
-        .select({ id: schema.budgetPeriods.id })
-        .from(schema.budgetPeriods)
-        .where(eq(schema.budgetPeriods.id, po.budgetPeriodId))
-        .for('update');
-
       const legs = computeLiquidationLegs({
         poEncumberedRemainingMinor: po.encumberedRemainingMinor,
         invoiceNetMinor: invoice.totalNetMinor,

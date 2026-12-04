@@ -1,16 +1,40 @@
 import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import * as schema from '@openpo/db';
+import { withDeadlockRetry } from './tx-guard';
 
 /**
  * Cancels an open PO, zeroes encumbered_remaining_minor (Pass 3 Fix #2), releases remaining
  * encumbrance back to `available`, and revokes any active Ed25519 Spend Lease atomically.
+ * Follows Global Lock Hierarchy: budget_periods (2) -> purchase_orders (4).
  */
 export async function cancelPurchaseOrder(
   db: PostgresJsDatabase<typeof schema>,
   params: { workspaceId: string; poId: string; reason: string }
 ) {
-  return db.transaction(async (tx) => {
+  return withDeadlockRetry(db, async (tx) => {
+    // Unlocked hint lookup to acquire locks in strict ascending global order
+    const [poHint] = await tx
+      .select({ id: schema.purchaseOrders.id, budgetPeriodId: schema.purchaseOrders.budgetPeriodId })
+      .from(schema.purchaseOrders)
+      .where(
+        and(
+          eq(schema.purchaseOrders.id, params.poId),
+          eq(schema.purchaseOrders.workspaceId, params.workspaceId)
+        )
+      )
+      .limit(1);
+
+    if (!poHint) throw new Error('FORBIDDEN_OR_NOT_FOUND:po');
+
+    // Lock #2: budget_periods
+    await tx
+      .select({ id: schema.budgetPeriods.id })
+      .from(schema.budgetPeriods)
+      .where(eq(schema.budgetPeriods.id, poHint.budgetPeriodId))
+      .for('update');
+
+    // Lock #4: purchase_orders
     const [po] = await tx
       .select()
       .from(schema.purchaseOrders)
@@ -48,12 +72,6 @@ export async function cancelPurchaseOrder(
 
     // 2. Reverse remaining encumbrance back into `available` (zero-sum double-entry)
     if (releaseMinor > 0n) {
-      await tx
-        .select({ id: schema.budgetPeriods.id })
-        .from(schema.budgetPeriods)
-        .where(eq(schema.budgetPeriods.id, po.budgetPeriodId))
-        .for('update');
-
       const [batch] = await tx
         .insert(schema.budgetJournalBatches)
         .values({
@@ -122,8 +140,10 @@ export async function applyCreditNoteReversal(
   }
 
   const execute = async (tx: DbOrTx) => {
-    const [parent] = await tx
-      .select()
+    // Unlocked hint lookup -> acquire locks strictly in Global Lock Order:
+    // budget_periods (2) -> purchase_orders (4) -> inbound_invoices (6)
+    const [parentHint] = await tx
+      .select({ id: schema.inboundInvoices.id, matchedPoId: schema.inboundInvoices.matchedPoId })
       .from(schema.inboundInvoices)
       .where(
         and(
@@ -134,6 +154,50 @@ export async function applyCreditNoteReversal(
           eq(schema.inboundInvoices.invoiceNumber, params.precedingInvoiceNumber)
         )
       )
+      .limit(1);
+
+    if (!parentHint || !parentHint.matchedPoId) {
+      throw new Error(`PRECEDING_INVOICE_NOT_FOUND:${params.precedingInvoiceNumber}`);
+    }
+
+    const [poHint] = await tx
+      .select({ id: schema.purchaseOrders.id, budgetPeriodId: schema.purchaseOrders.budgetPeriodId })
+      .from(schema.purchaseOrders)
+      .where(
+        and(
+          eq(schema.purchaseOrders.id, parentHint.matchedPoId),
+          eq(schema.purchaseOrders.workspaceId, params.workspaceId)
+        )
+      )
+      .limit(1);
+
+    if (!poHint) {
+      throw new Error(`PARENT_PO_NOT_FOUND:${parentHint.matchedPoId}`);
+    }
+
+    // Lock #2: budget_periods
+    await tx
+      .select({ id: schema.budgetPeriods.id })
+      .from(schema.budgetPeriods)
+      .where(eq(schema.budgetPeriods.id, poHint.budgetPeriodId))
+      .for('update');
+
+    // Lock #4: purchase_orders
+    const [po] = await tx
+      .select()
+      .from(schema.purchaseOrders)
+      .where(eq(schema.purchaseOrders.id, poHint.id))
+      .for('update');
+
+    if (!po) {
+      throw new Error(`PARENT_PO_NOT_FOUND:${parentHint.matchedPoId}`);
+    }
+
+    // Lock #6: inbound_invoices (parent)
+    const [parent] = await tx
+      .select()
+      .from(schema.inboundInvoices)
+      .where(eq(schema.inboundInvoices.id, parentHint.id))
       .for('update');
 
     if (!parent || !parent.matchedPoId || parent.invoiceTypeCode === '381') {
@@ -151,7 +215,7 @@ export async function applyCreditNoteReversal(
       );
     }
 
-    // Pass 8 Fix: Enforce cumulative credit-note ceiling across all prior matched 381s for the same parent
+    // Pass 8/10 Fix: Enforce cumulative credit-note ceiling across all prior matched 381s for the same parent
     const [priorCreditRow] = await tx
       .select({
         total: sql<string>`COALESCE(SUM(ABS(${schema.inboundInvoices.totalNetMinor})), 0)`,
@@ -180,22 +244,6 @@ export async function applyCreditNoteReversal(
         `CREDIT_EXCEEDS_PARENT_INVOICE:requested=${params.creditNetMinor}:remaining=${remainingCreditable}:parent=${parent.totalNetMinor}`
       );
     }
-
-    const [po] = await tx
-      .select()
-      .from(schema.purchaseOrders)
-      .where(eq(schema.purchaseOrders.id, parent.matchedPoId))
-      .limit(1);
-
-    if (!po) {
-      throw new Error(`PARENT_PO_NOT_FOUND:${parent.matchedPoId}`);
-    }
-
-    await tx
-      .select({ id: schema.budgetPeriods.id })
-      .from(schema.budgetPeriods)
-      .where(eq(schema.budgetPeriods.id, po.budgetPeriodId))
-      .for('update');
 
     const [batch] = await tx
       .insert(schema.budgetJournalBatches)
@@ -242,7 +290,7 @@ export async function applyCreditNoteReversal(
   };
 
   if ('transaction' in dbOrTx && typeof dbOrTx.transaction === 'function') {
-    return (dbOrTx as PostgresJsDatabase<typeof schema>).transaction((tx) => execute(tx));
+    return withDeadlockRetry(dbOrTx as PostgresJsDatabase<typeof schema>, (tx) => execute(tx));
   }
   return execute(dbOrTx);
 }

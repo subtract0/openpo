@@ -949,4 +949,223 @@ describe.skipIf(!DATABASE_URL)('OpenPO v2 Live PostgreSQL Integration Suite', ()
       .where(eq(schema.workspaces.id, ws.id));
     expect(wsAfter).toEqual({ planTier: 'free', subscriptionStatus: 'canceled' });
   });
+
+  it('enforces Pass 10 tenant-scoped idempotency, hashed portal token rotation + 410 lock, workspace timezone, and granular MCP scopes', async () => {
+    const year = new Date().getUTCFullYear();
+    const [wsA] = await db
+      .insert(schema.workspaces)
+      .values({ name: 'Tenant Alpha GmbH', baseCurrency: 'EUR', planTier: 'scale', timezone: 'Europe/Berlin' })
+      .returning();
+    const [wsB] = await db
+      .insert(schema.workspaces)
+      .values({ name: 'Tenant Beta GmbH', baseCurrency: 'EUR', planTier: 'scale', timezone: 'America/New_York' })
+      .returning();
+
+    const makeSetup = async (wsId: string, cc: string) => {
+      const [p] = await db
+        .insert(schema.budgetPeriods)
+        .values({
+          workspaceId: wsId,
+          costCenterCode: cc,
+          name: `${cc} FY${year}`,
+          currency: 'EUR',
+          periodStart: `${year}-01-01`,
+          periodEnd: `${year}-12-31`,
+          allocatedMinor: 50_000n,
+          ownerUserId: crypto.randomUUID(),
+        })
+        .returning();
+      const [v] = await db
+        .insert(schema.vendors)
+        .values({
+          workspaceId: wsId,
+          legalName: `Vendor ${cc}`,
+          vatId: `DE${crypto.randomInt(100_000_000, 999_999_999)}`,
+          ibanHash: sha256Iban(vendorIban),
+          ibanEncrypted: encryptSensitiveField(vendorIban, masterKey, wsId),
+          status: 'approved',
+          portalEmail: 'v@example.com',
+        })
+        .returning();
+      await db.insert(schema.agentSpendPolicies).values({
+        workspaceId: wsId,
+        agentId: 'shared-agent',
+        maxSinglePoMinor: 25_000n,
+        maxRolling24hMinor: 50_000n,
+        maxSameVendor7dMinor: 50_000n,
+        allowedCostCenters: [cc],
+      });
+      return { period: p, vendor: v };
+    };
+
+    const a = await makeSetup(wsA.id, 'ALPHA');
+    const b = await makeSetup(wsB.id, 'BETA');
+
+    // 1. Both tenants use the EXACT SAME idempotency keys with zero cross-tenant collision or leak
+    const sharedFundKey = `shared-fund-${crypto.randomUUID()}`;
+    const fundA = await fundBudgetPeriod(db, {
+      workspaceId: wsA.id,
+      budgetPeriodId: a.period.id,
+      amountMinor: 50_000n,
+      idempotencyKey: sharedFundKey,
+    });
+    const fundB = await fundBudgetPeriod(db, {
+      workspaceId: wsB.id,
+      budgetPeriodId: b.period.id,
+      amountMinor: 50_000n,
+      idempotencyKey: sharedFundKey,
+    });
+    expect(fundA.alreadyFunded).toBe(false);
+    expect(fundB.alreadyFunded).toBe(false);
+    expect(fundA.batchId).not.toBe(fundB.batchId);
+
+    const sharedReqKey = `shared-req-${crypto.randomUUID()}`;
+    const reqA = await submitRequisitionWithAntiSmurfing(db, {
+      workspaceId: wsA.id,
+      costCenterCode: 'ALPHA',
+      vendorId: a.vendor.id,
+      requesterType: 'agent',
+      requesterId: 'shared-agent',
+      justification: 'Tenant A order',
+      currency: 'EUR',
+      idempotencyKey: sharedReqKey,
+      lines: [{ description: 'Item A', qtyMicro: 1_000_000n, unitPriceMinor: 5_000n }],
+    });
+    const reqB = await submitRequisitionWithAntiSmurfing(db, {
+      workspaceId: wsB.id,
+      costCenterCode: 'BETA',
+      vendorId: b.vendor.id,
+      requesterType: 'agent',
+      requesterId: 'shared-agent',
+      justification: 'Tenant B order',
+      currency: 'EUR',
+      idempotencyKey: sharedReqKey,
+      lines: [{ description: 'Item B', qtyMicro: 1_000_000n, unitPriceMinor: 7_500n }],
+    });
+    expect(reqA.id).not.toBe(reqB.id);
+    expect(reqA.workspaceId).toBe(wsA.id);
+    expect(reqB.workspaceId).toBe(wsB.id);
+
+    // 2. Hashed portal token persistence, rotation & terminal 410 lock on cancel
+    const adminA = generateAdminApiKey();
+    await db.insert(schema.apiKeys).values({
+      workspaceId: wsA.id,
+      keyPrefix: adminA.keyPrefix,
+      keyHash: adminA.keyHash,
+      agentId: 'owner-a',
+      requesterType: 'human',
+      role: 'owner',
+      scopes: ['finance:admin'],
+    });
+
+    const poA = await issuePurchaseOrderV2(db, { workspaceId: wsA.id, requisitionId: reqA.id });
+    expect(poA.supplierPortalToken).toBeTruthy();
+    expect(poA.supplierPortalTokenHash).toHaveLength(64);
+    expect(poA.supplierPortalTokenHash).not.toBe(poA.supplierPortalToken);
+
+    const wormStorage = createWormStorageAdapter({
+      provider: 'local_fs',
+      bucket: 'local',
+      region: 'local',
+      localDir: wormDir,
+    });
+    const app = createOpenPoApp({
+      db,
+      wormStorage,
+      leasePrivateKeyPem: keypair.privateKey,
+      masterKeyHex: masterKey,
+      eeStatus: { mode: 'community_agpl', features: [] },
+    });
+
+    // Side-effect-free GET works with original token
+    const getOrig = await app.request(`/portal/o/${poA.supplierPortalToken}`);
+    expect(getOrig.status).toBe(200);
+
+    // Rotate portal token -> old token returns 404, new token returns 200
+    const rotRes = await app.request(`/api/v1/finance/pos/${poA.id}/rotate-portal-token`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${adminA.rawKey}` },
+    });
+    expect(rotRes.status).toBe(200);
+    const rotated = (await rotRes.json()) as { supplierPortalToken: string };
+    expect(rotated.supplierPortalToken).not.toBe(poA.supplierPortalToken);
+
+    expect((await app.request(`/portal/o/${poA.supplierPortalToken}`)).status).toBe(404);
+    expect((await app.request(`/portal/o/${rotated.supplierPortalToken}`)).status).toBe(200);
+
+    // Cancel PO -> portal link returns 410 Gone on both GET and POST
+    await cancelPurchaseOrder(db, { workspaceId: wsA.id, poId: poA.id, reason: 'No longer needed' });
+    expect((await app.request(`/portal/o/${rotated.supplierPortalToken}`)).status).toBe(410);
+    expect(
+      (await app.request(`/portal/o/${rotated.supplierPortalToken}/acknowledge`, { method: 'POST' }))
+        .status
+    ).toBe(410);
+
+    // 3. Workspace IANA timezone update + granular requester-only MCP key scope enforcement
+    const tzRes = await app.request('/api/v1/finance/workspace', {
+      method: 'PUT',
+      headers: { authorization: `Bearer ${adminA.rawKey}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ timezone: 'Europe/Zurich' }),
+    });
+    expect(tzRes.status).toBe(200);
+    expect(((await tzRes.json()) as { workspace: { timezone: string } }).workspace.timezone).toBe(
+      'Europe/Zurich'
+    );
+
+    const mintReqOnly = await app.request('/api/v1/finance/agent-keys', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${adminA.rawKey}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        agentId: 'req-only-bot',
+        scopes: ['budget:read', 'req:write'],
+      }),
+    });
+    expect(mintReqOnly.status).toBe(201);
+    const reqOnlyKey = ((await mintReqOnly.json()) as { apiKey: string }).apiKey;
+
+    // Allowed: budget_check_availability (budget:read)
+    const allowedBudget = await app.request('/v1/mcp', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${reqOnlyKey}`,
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {
+          name: 'budget_check_availability',
+          arguments: { cost_center_code: 'ALPHA', amount_minor: '1000', currency: 'EUR' },
+        },
+      }),
+    });
+    expect(allowedBudget.status).toBe(200);
+    const budgetBody = (await allowedBudget.json()) as { result: { isError?: boolean } };
+    expect(budgetBody.result.isError).toBeFalsy();
+
+    // Denied: po_issue_to_vendor (requires po:issue)
+    const deniedIssue = await app.request('/v1/mcp', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${reqOnlyKey}`,
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'po_issue_to_vendor', arguments: { requisition_id: reqA.id } },
+      }),
+    });
+    expect(deniedIssue.status).toBe(200);
+    const issueBody = (await deniedIssue.json()) as {
+      result: { isError?: boolean; content: Array<{ text: string }> };
+    };
+    expect(issueBody.result.isError).toBe(true);
+    expect(issueBody.result.content[0]?.text).toContain('FORBIDDEN_SCOPE_REQUIRED');
+    expect(issueBody.result.content[0]?.text).toContain('po:issue');
+  });
 });

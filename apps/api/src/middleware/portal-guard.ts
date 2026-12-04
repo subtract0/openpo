@@ -59,6 +59,31 @@ export function createPortalRateLimit(maxHits = 20, windowMs = 5 * 60_000): Midd
   };
 }
 
+/** Pass 10 Fix #7: Structured access logger that strictly redacts /portal/o/<token> paths */
+export function redactPortalPath(rawPath: string): string {
+  return rawPath.replace(/(\/portal\/o\/)[^/]+/g, '$1[REDACTED]');
+}
+
+export function createRedactedRequestLogger(
+  sink: (line: string) => void = (line) => {
+    if (!process.env.VITEST) console.log(line);
+  }
+): MiddlewareHandler {
+  return async (c, next) => {
+    const start = Date.now();
+    await next();
+    sink(
+      JSON.stringify({
+        ts: new Date().toISOString(),
+        method: c.req.method,
+        path: redactPortalPath(c.req.path),
+        status: c.res.status,
+        ms: Date.now() - start,
+      })
+    );
+  };
+}
+
 export function createWormS3Client(): S3Client {
   const endpoint = process.env.WORM_S3_ENDPOINT;
   return new S3Client({

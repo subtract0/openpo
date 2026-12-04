@@ -4,9 +4,20 @@ import { and, eq, isNull } from 'drizzle-orm';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import * as schema from '@openpo/db';
 import { parseEn16931Document } from '@openpo/einvoice';
-import { ingestAndRunThreeWayMatch, type WormStorageAdapter } from '@openpo/core';
+import { ingestAndRunThreeWayMatch, sha256Hex, type WormStorageAdapter } from '@openpo/core';
 
 const MAX_INVOICE_BYTES = 15 * 1024 * 1024; // 15 MB hard ceiling
+
+async function findPoByPortalToken(db: PostgresJsDatabase<typeof schema>, rawToken: string) {
+  if (!/^[A-Za-z0-9_-]{16,64}$/.test(rawToken)) return null;
+  const tokenHash = sha256Hex(rawToken);
+  const [po] = await db
+    .select()
+    .from(schema.purchaseOrders)
+    .where(eq(schema.purchaseOrders.supplierPortalTokenHash, tokenHash))
+    .limit(1);
+  return po ?? null;
+}
 
 export function createSupplierPortalRouter(deps: {
   db: PostgresJsDatabase<typeof schema>;
@@ -15,16 +26,15 @@ export function createSupplierPortalRouter(deps: {
   const { db, wormStorage } = deps;
   const router = new Hono();
 
-  // ── GET /portal/o/:token (Human UI payload + Machine-Readable Agent JSON) ─
+  // ── GET /portal/o/:token (Human UI payload + Machine-Readable Agent JSON; strictly side-effect-free) ─
   router.get('/portal/o/:token', async (c) => {
     const token = c.req.param('token');
-    const [po] = await db
-      .select()
-      .from(schema.purchaseOrders)
-      .where(eq(schema.purchaseOrders.supplierPortalToken, token))
-      .limit(1);
+    const po = await findPoByPortalToken(db, token);
 
     if (!po) return c.json({ error: 'INVALID_OR_EXPIRED_PO_TOKEN' }, 404);
+    if (po.status === 'cancelled') {
+      return c.json({ error: 'PO_LINK_EXPIRED_CANCELLED' }, 410);
+    }
 
     const [workspace, vendor, lines] = await Promise.all([
       db.query.workspaces.findFirst({ where: eq(schema.workspaces.id, po.workspaceId) }),
@@ -66,13 +76,12 @@ export function createSupplierPortalRouter(deps: {
   // ── POST /portal/o/:token/acknowledge ─────────────────────────────────────
   router.post('/portal/o/:token/acknowledge', async (c) => {
     const token = c.req.param('token');
-    const [po] = await db
-      .select({ id: schema.purchaseOrders.id, poNumber: schema.purchaseOrders.poNumber, status: schema.purchaseOrders.status })
-      .from(schema.purchaseOrders)
-      .where(eq(schema.purchaseOrders.supplierPortalToken, token))
-      .limit(1);
+    const po = await findPoByPortalToken(db, token);
 
     if (!po) return c.json({ error: 'INVALID_OR_EXPIRED_PO_TOKEN' }, 404);
+    if (po.status === 'cancelled' || po.status === 'closed') {
+      return c.json({ error: `PO_LINK_LOCKED:${po.status}` }, 410);
+    }
     if (po.status !== 'issued') {
       return c.json({ acknowledged: true, poNumber: po.poNumber, status: po.status });
     }
@@ -92,15 +101,11 @@ export function createSupplierPortalRouter(deps: {
   // ── POST /portal/o/:token/invoices (Multipart XML or ZUGFeRD PDF/A-3) ─────
   router.post('/portal/o/:token/invoices', async (c) => {
     const token = c.req.param('token');
-    const [po] = await db
-      .select()
-      .from(schema.purchaseOrders)
-      .where(eq(schema.purchaseOrders.supplierPortalToken, token))
-      .limit(1);
+    const po = await findPoByPortalToken(db, token);
 
     if (!po) return c.json({ error: 'INVALID_OR_EXPIRED_PO_TOKEN' }, 404);
     if (po.status === 'cancelled' || po.status === 'closed') {
-      return c.json({ error: `PO_NOT_ACCEPTING_INVOICES:${po.status}` }, 409);
+      return c.json({ error: `PO_LINK_LOCKED:${po.status}` }, 410);
     }
 
     const declaredLength = Number(c.req.header('content-length') ?? '0');

@@ -276,7 +276,20 @@ describe('OpenPO v2 API Pass 6 Hardening Suite', () => {
       result: { isError?: boolean; content: Array<{ text: string }> };
     };
     expect(deniedPayload.result.isError).toBe(true);
-    expect(deniedPayload.result.content[0]?.text).toContain('INSUFFICIENT_SCOPE');
+    expect(deniedPayload.result.content[0]?.text).toContain('FORBIDDEN_SCOPE_REQUIRED');
+    expect(deniedPayload.result.content[0]?.text).toContain('po:issue');
+
+    // 5b. MCP DNS-rebinding Origin guard rejects untrusted browser Origins with 403
+    const evilOriginMcp = await app.request('/v1/mcp', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: 'https://evil.example',
+        authorization: 'Bearer opo_live_unit_test',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 11, method: 'tools/list', params: {} }),
+    });
+    expect(evilOriginMcp.status).toBe(403);
 
     // 6. Slack webhook rejects NaN timestamp & unknown action_id cleanly
     process.env.SLACK_SIGNING_SECRET = 'slack_test_secret';

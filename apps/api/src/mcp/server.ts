@@ -20,13 +20,14 @@ import {
   type WormStorageAdapter,
 } from '@openpo/core';
 import { dispatchApprovalCard } from '../webhooks/approvals';
+import {
+  createMcpOriginHostGuard,
+  hasRequiredScope,
+  scopeDeniedResult,
+  type ScopedMcpPrincipal,
+} from './security';
 
-export interface McpPrincipal {
-  workspaceId: string;
-  agentId: string;
-  requesterType: 'agent' | 'human';
-  scopes?: string[];
-}
+export type McpPrincipal = ScopedMcpPrincipal;
 
 export interface McpRouterDeps {
   db: PostgresJsDatabase<typeof schema>;
@@ -34,6 +35,8 @@ export interface McpRouterDeps {
   leasePrivateKeyPem: string;
   masterKeyHex: string;
   publicPortalBaseUrl: string;
+  allowedOrigins?: string[];
+  allowedHosts?: string[];
   authenticateBearer: (token: string) => Promise<McpPrincipal | null>;
 }
 
@@ -52,9 +55,6 @@ const errTool = (error: string, extra?: Record<string, unknown>) => ({
   content: [{ type: 'text' as const, text: jsonText({ error, ...extra }) }],
 });
 
-const hasWriteScope = (principal: McpPrincipal): boolean =>
-  !principal.scopes || principal.scopes.includes('mcp:write');
-
 const escapeIlike = (raw: string) => raw.replace(/[\\%_]/g, (ch) => `\\${ch}`);
 
 const sanitizeExternal = (s: string, max = 140) =>
@@ -70,6 +70,9 @@ function buildScopedMcpServer(deps: McpRouterDeps, principal: McpPrincipal): Mcp
 
   // ── Read-Only Resource 1: Live Budget Summary ─────────────────────────────
   server.resource('budgets-summary', 'po://budgets/summary', async () => {
+    if (!hasRequiredScope(principal, 'budget:read')) {
+      throw new Error('FORBIDDEN_SCOPE_REQUIRED:budget:read');
+    }
     const periods = await db
       .select()
       .from(schema.budgetPeriods)
@@ -95,6 +98,9 @@ function buildScopedMcpServer(deps: McpRouterDeps, principal: McpPrincipal): Mcp
 
   // ── Read-Only Resource 2: Pending Approvals & Exception Holds ─────────────
   server.resource('approvals-pending', 'po://approvals/pending', async () => {
+    if (!hasRequiredScope(principal, 'req:write')) {
+      throw new Error('FORBIDDEN_SCOPE_REQUIRED:req:write');
+    }
     const [pendingReqs, heldInvoices] = await Promise.all([
       db
         .select()
@@ -141,6 +147,7 @@ function buildScopedMcpServer(deps: McpRouterDeps, principal: McpPrincipal): Mcp
       currency: z.string().length(3).default('EUR'),
     },
     async ({ cost_center_code, amount_minor, currency }) => {
+      if (!hasRequiredScope(principal, 'budget:read')) return scopeDeniedResult('budget:read');
       const todayIso = new Date().toISOString().slice(0, 10);
       const [activePeriod] = await db
         .select()
@@ -200,6 +207,7 @@ function buildScopedMcpServer(deps: McpRouterDeps, principal: McpPrincipal): Mcp
       vat_id: z.string().optional(),
     },
     async ({ query, invite_email, vat_id }) => {
+      if (!hasRequiredScope(principal, 'vendor:read')) return scopeDeniedResult('vendor:read');
       const escapedPattern = `%${escapeIlike(query)}%`;
       const matches = await db
         .select({
@@ -223,8 +231,8 @@ function buildScopedMcpServer(deps: McpRouterDeps, principal: McpPrincipal): Mcp
       if (matches.length > 0 || !invite_email) {
         return okTool({ vendors: matches });
       }
-      if (!hasWriteScope(principal)) {
-        return errTool('INSUFFICIENT_SCOPE', { required: 'mcp:write' });
+      if (!hasRequiredScope(principal, 'vendor:invite')) {
+        return scopeDeniedResult('vendor:invite');
       }
 
       const [created] = await db
@@ -271,8 +279,8 @@ function buildScopedMcpServer(deps: McpRouterDeps, principal: McpPrincipal): Mcp
         .min(1),
     },
     async (args) => {
-      if (!hasWriteScope(principal)) {
-        return errTool('INSUFFICIENT_SCOPE', { required: 'mcp:write' });
+      if (!hasRequiredScope(principal, 'req:write')) {
+        return scopeDeniedResult('req:write');
       }
       const req = await submitRequisitionWithAntiSmurfing(db, {
         workspaceId: principal.workspaceId,
@@ -341,6 +349,7 @@ function buildScopedMcpServer(deps: McpRouterDeps, principal: McpPrincipal): Mcp
       nudge: z.boolean().default(false),
     },
     async ({ requisition_id, nudge }) => {
+      if (!hasRequiredScope(principal, 'req:write')) return scopeDeniedResult('req:write');
       const [req] = await db
         .select()
         .from(schema.requisitions)
@@ -358,9 +367,6 @@ function buildScopedMcpServer(deps: McpRouterDeps, principal: McpPrincipal): Mcp
       let nudgeCooldownActive = false;
 
       if (nudge && req.status === 'pending_approval') {
-        if (!hasWriteScope(principal)) {
-          return errTool('INSUFFICIENT_SCOPE', { required: 'mcp:write' });
-        }
         const cutoff = new Date(Date.now() - NUDGE_COOLDOWN_MS);
         const [claimed] = await db
           .update(schema.requisitions)
@@ -420,8 +426,8 @@ function buildScopedMcpServer(deps: McpRouterDeps, principal: McpPrincipal): Mcp
       requisition_id: z.string().uuid(),
     },
     async ({ requisition_id }) => {
-      if (!hasWriteScope(principal)) {
-        return errTool('INSUFFICIENT_SCOPE', { required: 'mcp:write' });
+      if (!hasRequiredScope(principal, 'po:issue')) {
+        return scopeDeniedResult('po:issue');
       }
       const po = await issuePurchaseOrderV2(db, {
         workspaceId: principal.workspaceId,
@@ -457,8 +463,8 @@ function buildScopedMcpServer(deps: McpRouterDeps, principal: McpPrincipal): Mcp
         .min(1),
     },
     async ({ po_number, delivery_note_ref, lines }) => {
-      if (!hasWriteScope(principal)) {
-        return errTool('INSUFFICIENT_SCOPE', { required: 'mcp:write' });
+      if (!hasRequiredScope(principal, 'receipt:write')) {
+        return scopeDeniedResult('receipt:write');
       }
       const result = await logValidatedReceipt(db, {
         workspaceId: principal.workspaceId,
@@ -491,8 +497,8 @@ function buildScopedMcpServer(deps: McpRouterDeps, principal: McpPrincipal): Mcp
       close_po_on_match: z.boolean().default(true),
     },
     async ({ file_base64, mime_type, po_number_hint, close_po_on_match }) => {
-      if (!hasWriteScope(principal)) {
-        return errTool('INSUFFICIENT_SCOPE', { required: 'mcp:write' });
+      if (!hasRequiredScope(principal, 'invoice:match')) {
+        return scopeDeniedResult('invoice:match');
       }
       if (file_base64.length > Math.ceil((MAX_INVOICE_BYTES * 4) / 3) + 4) {
         return errTool('FILE_SIZE_OUT_OF_BOUNDS', { max_bytes: MAX_INVOICE_BYTES });
@@ -584,8 +590,8 @@ function buildScopedMcpServer(deps: McpRouterDeps, principal: McpPrincipal): Mcp
       debtor_bic: z.string().optional(),
     },
     async ({ format, limit, debtor_name, debtor_iban, debtor_bic }) => {
-      if (!hasWriteScope(principal)) {
-        return errTool('INSUFFICIENT_SCOPE', { required: 'mcp:write' });
+      if (!hasRequiredScope(principal, 'voucher:export')) {
+        return scopeDeniedResult('voucher:export');
       }
       if (format === 'sepa_pain001') {
         if (!debtor_name || !debtor_iban) {
@@ -698,6 +704,7 @@ function buildScopedMcpServer(deps: McpRouterDeps, principal: McpPrincipal): Mcp
         .max(10),
     },
     async ({ cost_center_code, bids }) => {
+      if (!hasRequiredScope(principal, 'req:write')) return scopeDeniedResult('req:write');
       const vendorIds = bids.map((b) => b.vendor_id);
       const approved = await db
         .select({
@@ -755,8 +762,8 @@ function buildScopedMcpServer(deps: McpRouterDeps, principal: McpPrincipal): Mcp
       ttl_seconds: z.number().int().min(60).max(3600).default(900),
     },
     async ({ po_id, ttl_seconds }) => {
-      if (!hasWriteScope(principal)) {
-        return errTool('INSUFFICIENT_SCOPE', { required: 'mcp:write' });
+      if (!hasRequiredScope(principal, 'lease:mint')) {
+        return scopeDeniedResult('lease:mint');
       }
       const { token, lease } = await mintSpendLeaseForPo(db, {
         workspaceId: principal.workspaceId,
@@ -780,6 +787,15 @@ function buildScopedMcpServer(deps: McpRouterDeps, principal: McpPrincipal): Mcp
 
 export function createMcpRouter(deps: McpRouterDeps) {
   const router = new Hono();
+
+  // Pass 10 Fix #4: DNS-rebinding Origin / Host guard per MCP Streamable HTTP security spec
+  router.use(
+    '/v1/mcp',
+    createMcpOriginHostGuard({
+      allowedOrigins: deps.allowedOrigins ?? ['http://localhost:3000'],
+      allowedHosts: deps.allowedHosts,
+    })
+  );
 
   router.all('/v1/mcp', async (c) => {
     const authHeader = c.req.header('authorization') ?? '';

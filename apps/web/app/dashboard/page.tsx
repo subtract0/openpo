@@ -31,7 +31,6 @@ interface OverviewData {
     status: string;
     totalNetMinor: string;
     currency: string;
-    supplierPortalToken: string;
   }>;
   heldInvoices: Array<{
     invoice: {
@@ -127,10 +126,13 @@ export default function FinanceDashboardPage() {
   const [vendorIbanMap, setVendorIbanMap] = useState<Record<string, string>>({});
   const [vendorVatMap, setVendorVatMap] = useState<Record<string, string>>({});
 
-  // Agent key minting state
+  // Agent key minting & one-time supplier portal link state
   const [newAgentId, setNewAgentId] = useState('');
-  const [readOnlyKey, setReadOnlyKey] = useState(false);
+  const [scopePreset, setScopePreset] = useState<'full' | 'requester' | 'readonly'>('full');
   const [mintedSecret, setMintedSecret] = useState<string | null>(null);
+  const [freshPortalLink, setFreshPortalLink] = useState<{ poNumber: string; path: string } | null>(
+    null
+  );
 
   const loadOverview = useCallback(
     async (token: string) => {
@@ -262,11 +264,17 @@ export default function FinanceDashboardPage() {
   }
 
   async function handleMintAgentKey() {
+    const scopes =
+      scopePreset === 'readonly'
+        ? ['budget:read', 'vendor:read']
+        : scopePreset === 'requester'
+          ? ['budget:read', 'vendor:read', 'req:write']
+          : ['mcp:read', 'mcp:write'];
     const out = await postAction(
       '/api/v1/finance/agent-keys',
       {
         agentId: newAgentId.trim(),
-        scopes: readOnlyKey ? ['mcp:read'] : ['mcp:read', 'mcp:write'],
+        scopes,
       },
       `Minted API key for ${newAgentId.trim()} (copy now — shown once).`
     );
@@ -411,6 +419,22 @@ export default function FinanceDashboardPage() {
         </div>
       )}
 
+      {freshPortalLink && (
+        <div className="space-y-1 rounded border border-blue-300 bg-blue-50 p-3 text-xs text-blue-950">
+          <div className="font-semibold">
+            One-Time Supplier Portal Link for {freshPortalLink.poNumber} (only SHA-256 hash is stored):
+          </div>
+          <a
+            href={freshPortalLink.path}
+            target="_blank"
+            rel="noreferrer"
+            className="block break-all rounded bg-white px-2 py-1 font-mono text-xs underline"
+          >
+            {freshPortalLink.path}
+          </a>
+        </div>
+      )}
+
       {/* 1. Double-Entry Cost Center Balances */}
       <section className="space-y-3">
         <div className="flex items-center justify-between">
@@ -538,13 +562,19 @@ export default function FinanceDashboardPage() {
                 </div>
                 <div className="flex gap-2">
                   <button
-                    onClick={() =>
-                      postAction(
+                    onClick={async () => {
+                      const out = await postAction(
                         `/api/v1/finance/requisitions/${r.id}/decide`,
                         { decision: 'approve' },
                         'Requisition approved & PO issued.'
-                      )
-                    }
+                      );
+                      if (out?.supplierPortalToken && out?.poNumber) {
+                        setFreshPortalLink({
+                          poNumber: out.poNumber,
+                          path: `/o/${out.supplierPortalToken}`,
+                        });
+                      }
+                    }}
                     className="rounded bg-emerald-700 px-3 py-1.5 text-xs font-medium text-white"
                   >
                     Approve &amp; Issue PO
@@ -667,14 +697,24 @@ export default function FinanceDashboardPage() {
                     {fmtMinor(po.totalNetMinor, po.currency)}
                   </td>
                   <td className="space-x-3 px-4 py-2 text-right">
-                    <a
-                      href={`/o/${po.supplierPortalToken}`}
-                      target="_blank"
-                      rel="noreferrer"
+                    <button
+                      onClick={async () => {
+                        const out = await postAction(
+                          `/api/v1/finance/pos/${po.id}/rotate-portal-token`,
+                          {},
+                          `Rotated supplier portal link for ${po.poNumber}.`
+                        );
+                        if (out?.supplierPortalToken) {
+                          setFreshPortalLink({
+                            poNumber: po.poNumber,
+                            path: `/o/${out.supplierPortalToken}`,
+                          });
+                        }
+                      }}
                       className="underline"
                     >
-                      Portal
-                    </a>
+                      Rotate Portal Link
+                    </button>
                     {po.status === 'issued' && (
                       <button
                         onClick={() =>
@@ -788,14 +828,15 @@ export default function FinanceDashboardPage() {
             onChange={(e) => setNewAgentId(e.target.value)}
             className="rounded border bg-white px-2.5 py-1.5 font-mono text-xs"
           />
-          <label className="flex items-center gap-1.5 text-xs">
-            <input
-              type="checkbox"
-              checked={readOnlyKey}
-              onChange={(e) => setReadOnlyKey(e.target.checked)}
-            />
-            Read-only (<code>mcp:read</code>)
-          </label>
+          <select
+            value={scopePreset}
+            onChange={(e) => setScopePreset(e.target.value as 'full' | 'requester' | 'readonly')}
+            className="rounded border bg-white px-2.5 py-1.5 text-xs"
+          >
+            <option value="full">Full operational (mcp:read + mcp:write)</option>
+            <option value="requester">Requester only (budget:read, vendor:read, req:write)</option>
+            <option value="readonly">Read-only analyst (budget:read, vendor:read)</option>
+          </select>
           <button
             disabled={newAgentId.trim().length < 2}
             onClick={handleMintAgentKey}

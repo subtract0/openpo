@@ -87,3 +87,13 @@ export {
   type PlanTier,
   type PlanLimits,
 } from './billing-entitlements';
+
+// 10. Deadlock-retry transaction guard, lock hierarchy & IANA timezone fiscal year
+export {
+  GLOBAL_LOCK_HIERARCHY,
+  sha256Hex,
+  withDeadlockRetry,
+  getWorkspaceFiscalYear,
+  isValidIanaTimezone,
+  type CoreDbTx,
+} from './tx-guard';

@@ -17,8 +17,11 @@ import {
   isValidIban,
   normalizeIban,
   encryptSensitiveField,
+  isValidIanaTimezone,
+  sha256Hex,
 } from '@openpo/core';
 import { generateAgentApiKey } from '../middleware/auth';
+import { GRANULAR_MCP_SCOPES } from '../mcp/security';
 
 export interface HumanAdminPrincipal {
   workspaceId: string;
@@ -82,7 +85,15 @@ export function createFinanceAdminRouter(deps: {
         .orderBy(desc(schema.requisitions.createdAt))
         .limit(50),
       db
-        .select()
+        .select({
+          id: schema.purchaseOrders.id,
+          poNumber: schema.purchaseOrders.poNumber,
+          status: schema.purchaseOrders.status,
+          currency: schema.purchaseOrders.currency,
+          totalNetMinor: schema.purchaseOrders.totalNetMinor,
+          encumberedRemainingMinor: schema.purchaseOrders.encumberedRemainingMinor,
+          issuedAt: schema.purchaseOrders.issuedAt,
+        })
         .from(schema.purchaseOrders)
         .where(
           and(
@@ -175,6 +186,7 @@ export function createFinanceAdminRouter(deps: {
           name: workspace?.name ?? 'OpenPO Workspace',
           planTier: workspace?.planTier ?? 'free',
           baseCurrency: workspace?.baseCurrency?.trim() ?? 'EUR',
+          timezone: workspace?.timezone ?? 'Europe/Berlin',
         },
         budgets,
         pendingRequisitions: pendingReqs,
@@ -688,6 +700,23 @@ export function createFinanceAdminRouter(deps: {
     return c.json(jsonSafe({ contract }), 201);
   });
 
+  // ── PUT /api/v1/finance/workspace (Configure IANA timezone for fiscal year sequencing) ─
+  router.put('/api/v1/finance/workspace', async (c) => {
+    const { workspaceId } = c.get('admin');
+    const body = z
+      .object({
+        timezone: z.string().min(2).max(64).refine(isValidIanaTimezone, 'Invalid IANA timezone'),
+      })
+      .parse(await c.req.json());
+    const [updated] = await db
+      .update(schema.workspaces)
+      .set({ timezone: body.timezone.trim() })
+      .where(eq(schema.workspaces.id, workspaceId))
+      .returning({ id: schema.workspaces.id, name: schema.workspaces.name, timezone: schema.workspaces.timezone });
+    if (!updated) return c.json({ error: 'WORKSPACE_NOT_FOUND' }, 404);
+    return c.json({ workspace: updated });
+  });
+
   // ── POST /api/v1/finance/requisitions/:id/decide ──────────────────────────
   router.post('/api/v1/finance/requisitions/:id/decide', async (c) => {
     const { workspaceId, userId } = c.get('admin');
@@ -696,13 +725,20 @@ export function createFinanceAdminRouter(deps: {
 
     if (body.decision === 'approve') {
       try {
-        // Pass 7 Fix #2: Atomic approval + PO issuance inside a single transaction
+        // Pass 7/10 Fix: Atomic approval + PO issuance under Global Lock Hierarchy; raw portal token returned ONCE
         const po = await approveAndIssueRequisitionV2(db, {
           workspaceId,
           requisitionId: id,
           approverUserId: userId,
         });
-        return c.json(jsonSafe({ status: 'approved', poNumber: po.poNumber, poId: po.id }));
+        return c.json(
+          jsonSafe({
+            status: 'approved',
+            poNumber: po.poNumber,
+            poId: po.id,
+            supplierPortalToken: po.supplierPortalToken,
+          })
+        );
       } catch (err) {
         return c.json({ error: err instanceof Error ? err.message : 'PO_ISSUE_FAILED' }, 409);
       }
@@ -726,6 +762,36 @@ export function createFinanceAdminRouter(deps: {
 
     if (!updated) return c.json({ error: 'REQUISITION_ALREADY_RESOLVED_OR_NOT_FOUND' }, 409);
     return c.json({ status: 'rejected' });
+  });
+
+  // ── POST /api/v1/finance/pos/:id/rotate-portal-token (Re-issue hashed link) ─
+  router.post('/api/v1/finance/pos/:id/rotate-portal-token', async (c) => {
+    const { workspaceId } = c.get('admin');
+    const poId = c.req.param('id');
+    const rawPortalToken = crypto.randomBytes(24).toString('base64url');
+    const tokenHash = sha256Hex(rawPortalToken);
+    const [updated] = await db
+      .update(schema.purchaseOrders)
+      .set({ supplierPortalTokenHash: tokenHash })
+      .where(
+        and(
+          eq(schema.purchaseOrders.id, poId),
+          eq(schema.purchaseOrders.workspaceId, workspaceId),
+          inArray(schema.purchaseOrders.status, [
+            'issued',
+            'acknowledged',
+            'partially_received',
+            'received',
+          ])
+        )
+      )
+      .returning({ id: schema.purchaseOrders.id, poNumber: schema.purchaseOrders.poNumber });
+    if (!updated) return c.json({ error: 'OPEN_PO_NOT_FOUND' }, 404);
+    return c.json({
+      poId: updated.id,
+      poNumber: updated.poNumber,
+      supplierPortalToken: rawPortalToken,
+    });
   });
 
   // ── POST /api/v1/finance/pos/:id/cancel ───────────────────────────────────
@@ -820,11 +886,12 @@ export function createFinanceAdminRouter(deps: {
   // ── POST /api/v1/finance/agent-keys (Mint scoped opo_live_... token) ──────
   router.post('/api/v1/finance/agent-keys', async (c) => {
     const { workspaceId } = c.get('admin');
+    const allowedScopes = [...GRANULAR_MCP_SCOPES, 'mcp:read', 'mcp:write'] as [string, ...string[]];
     const body = z
       .object({
         agentId: z.string().min(2).max(64),
         scopes: z
-          .array(z.enum(['mcp:read', 'mcp:write']))
+          .array(z.enum(allowedScopes))
           .min(1)
           .default(['mcp:read', 'mcp:write']),
       })
