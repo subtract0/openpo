@@ -1,0 +1,13 @@
+OpenPO Enterprise Edition Commercial License
+
+Copyright (c) 2026 OpenPO Contributors (subtract0). All Rights Reserved.
+
+Files located exclusively inside the `ee/` directory are proprietary software
+and are NOT licensed under the GNU Affero General Public License v3 (AGPLv3).
+Use of modules under `ee/` requires a valid Ed25519-signed commercial license
+key (`OPENPO_LICENSE_KEY`).
+
+Clean Deletion Guarantee:
+Deleting the entire `ee/` directory (`rm -rf ee/`) yields a complete,
+self-contained GNU AGPLv3 release (with MIT-licensed `@openpo/mcp` and
+`@openpo/sdk`) that compiles, typechecks, and passes 100% of CI checks.

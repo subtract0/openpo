@@ -1,0 +1,439 @@
+import crypto from 'node:crypto';
+import { XMLParser } from 'fast-xml-parser';
+import {
+  PDFDocument,
+  PDFName,
+  PDFDict,
+  PDFArray,
+  PDFString,
+  PDFHexString,
+  PDFRawStream,
+  decodePDFRawStream,
+} from 'pdf-lib';
+
+export type En16931SourceFormat =
+  | 'xrechnung_ubl'
+  | 'xrechnung_cii'
+  | 'zugferd_cii'
+  | 'facturx_cii';
+
+export interface CanonicalInvoiceLine {
+  invoiceLineId: string;
+  poLineRef: number | null; // Strictly BT-132; never falls back to seller line ID (BT-126)
+  sku: string | null;
+  description: string;
+  uomCode: string | null;
+  qtyInvoicedMicro: bigint;
+  unitPriceMinor: bigint;
+  lineNetMinor: bigint;
+}
+
+export interface CanonicalInvoice {
+  sourceFormat: En16931SourceFormat;
+  profileUrn: string | null;
+  invoiceNumber: string;
+  invoiceTypeCode: string; // 380 = Commercial Invoice, 381 = Credit Note
+  precedingInvoiceNumber: string | null; // BT-25
+  issueDate: string; // YYYY-MM-DD
+  currency: string; // ISO 4217 3-char
+  buyerReference: string | null;
+  poReferenceRaw: string | null; // BT-13
+  sellerVatId: string | null;
+  sellerIbanHash: string | null;
+  docAllowancesMinor: bigint; // BG-20
+  docChargesMinor: bigint; // BG-21
+  totalNetMinor: bigint;
+  totalVatMinor: bigint;
+  totalGrossMinor: bigint;
+  rawXmlSha256: string;
+  lines: CanonicalInvoiceLine[];
+}
+
+const KNOWN_EMBEDDED_XML = new Set([
+  'factur-x.xml',
+  'zugferd-invoice.xml',
+  'xrechnung.xml',
+  'order-x.xml',
+]);
+
+// Pass 3 Security Fix: processEntities: false blocks Billion Laughs / XXE expansion DoS
+const xmlParser = new XMLParser({
+  ignoreAttributes: false,
+  attributeNamePrefix: '@_',
+  removeNSPrefix: true,
+  parseTagValue: false,
+  processEntities: false,
+  allowBooleanAttributes: false,
+  trimValues: true,
+});
+
+export function sha256Iban(raw: string): string {
+  const normalized = raw.replace(/\s+/g, '').toUpperCase();
+  return crypto.createHash('sha256').update(normalized, 'utf8').digest('hex');
+}
+
+/**
+ * Pure string-to-BigInt decimal scaler (zero IEEE-754 float math).
+ * Example: decimalToScaledBigInt("19.90", 2) -> 1990n; decimalToScaledBigInt("10", 6) -> 10_000_000n.
+ */
+export function decimalToScaledBigInt(raw: string | number | null | undefined, scale: number): bigint {
+  const cleaned = String(raw ?? '0').trim().replace(/,/g, '.');
+  const match = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(cleaned);
+  if (!match) throw new Error(`INVALID_DECIMAL_VALUE:${cleaned}`);
+  const [, signStr, wholePart, fracPart = ''] = match;
+  const neg = signStr === '-';
+  const factor = 10n ** BigInt(scale);
+
+  if (fracPart.length <= scale) {
+    const padded = fracPart.padEnd(scale, '0');
+    const val = BigInt(wholePart) * factor + (padded.length > 0 ? BigInt(padded) : 0n);
+    return neg ? -val : val;
+  }
+
+  // Round half-up beyond target scale
+  const truncated = fracPart.slice(0, scale);
+  const nextDigit = Number(fracPart[scale]);
+  let val = BigInt(wholePart) * factor + (truncated.length > 0 ? BigInt(truncated) : 0n);
+  if (nextDigit >= 5) val += 1n;
+  return neg ? -val : val;
+}
+
+function asArray<T>(val: T | T[] | undefined | null): T[] {
+  if (val === undefined || val === null) return [];
+  return Array.isArray(val) ? val : [val];
+}
+
+function textVal(node: unknown): string | null {
+  if (node === undefined || node === null) return null;
+  if (typeof node === 'string') {
+    const s = node.trim();
+    return s.length > 0 ? s : null;
+  }
+  if (typeof node === 'number' || typeof node === 'boolean') return String(node);
+  if (typeof node === 'object' && '#text' in (node as Record<string, unknown>)) {
+    return textVal((node as Record<string, unknown>)['#text']);
+  }
+  return null;
+}
+
+function sanitizeProse(raw: string | null | undefined, maxLen = 240): string {
+  const clean = (raw ?? 'Line Item')
+    .replace(/[\r\n\t<>`]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return clean.slice(0, maxLen) || 'Line Item';
+}
+
+function normalizeIsoDate(raw: string | null): string {
+  if (!raw) throw new Error('MISSING_INVOICE_ISSUE_DATE');
+  const trimmed = raw.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  if (/^\d{8}$/.test(trimmed)) {
+    return `${trimmed.slice(0, 4)}-${trimmed.slice(4, 6)}-${trimmed.slice(6, 8)}`;
+  }
+  throw new Error(`UNSUPPORTED_INVOICE_DATE_FORMAT:${trimmed}`);
+}
+
+/** Pass 3 Fix: recursively walk ISO 32000 /Names and /Kids trees (SAP/DATEV ZUGFeRD PDFs) */
+function collectEmbeddedNameEntries(
+  node: PDFDict,
+  out: Array<{ name: string; spec: PDFDict }>
+): void {
+  const namesArr = node.lookupMaybe(PDFName.of('Names'), PDFArray);
+  if (namesArr) {
+    for (let i = 0; i < namesArr.size(); i += 2) {
+      const k = namesArr.lookup(i);
+      const spec = namesArr.lookupMaybe(i + 1, PDFDict);
+      const name =
+        k instanceof PDFString || k instanceof PDFHexString ? k.decodeText().toLowerCase() : '';
+      if (name && spec) out.push({ name, spec });
+    }
+  }
+  const kidsArr = node.lookupMaybe(PDFName.of('Kids'), PDFArray);
+  if (kidsArr) {
+    for (let i = 0; i < kidsArr.size(); i++) {
+      const kid = kidsArr.lookupMaybe(i, PDFDict);
+      if (kid) collectEmbeddedNameEntries(kid, out);
+    }
+  }
+}
+
+export async function extractXmlFromPdfA3(pdfBytes: Uint8Array): Promise<string | null> {
+  const pdfDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
+  const names = pdfDoc.catalog.lookupMaybe(PDFName.of('Names'), PDFDict);
+  const embeddedFiles = names?.lookupMaybe(PDFName.of('EmbeddedFiles'), PDFDict);
+  if (!embeddedFiles) return null;
+
+  const entries: Array<{ name: string; spec: PDFDict }> = [];
+  collectEmbeddedNameEntries(embeddedFiles, entries);
+
+  for (const { name, spec } of entries) {
+    if (!KNOWN_EMBEDDED_XML.has(name) && !name.endsWith('.xml')) continue;
+    const efDict = spec.lookupMaybe(PDFName.of('EF'), PDFDict);
+    const stream = efDict?.lookup(PDFName.of('F'));
+    if (!(stream instanceof PDFRawStream)) continue;
+    return Buffer.from(decodePDFRawStream(stream).decode()).toString('utf8');
+  }
+  return null;
+}
+
+function parseUbl21(doc: Record<string, any>, isCreditNote: boolean, rawXmlSha256: string): CanonicalInvoice {
+  const invoiceNumber = textVal(doc.ID);
+  if (!invoiceNumber) throw new Error('UBL_MISSING_INVOICE_NUMBER');
+
+  const profileUrn = textVal(doc.CustomizationID);
+  const invoiceTypeCode =
+    textVal(isCreditNote ? doc.CreditNoteTypeCode : doc.InvoiceTypeCode) ?? (isCreditNote ? '381' : '380');
+  const issueDate = normalizeIsoDate(textVal(doc.IssueDate));
+  const currency = (textVal(doc.DocumentCurrencyCode) ?? 'EUR').toUpperCase();
+  const buyerReference = textVal(doc.BuyerReference);
+  const poReferenceRaw = textVal(doc.OrderReference?.ID);
+
+  // Pass 2: BT-25 preceding invoice reference
+  const billingRefs = asArray(doc.BillingReference);
+  const precedingInvoiceNumber = textVal(billingRefs[0]?.InvoiceDocumentReference?.ID);
+
+  // Pass 2: BG-20 allowances & BG-21 charges
+  let docAllowancesMinor = 0n;
+  let docChargesMinor = 0n;
+  for (const ac of asArray(doc.AllowanceCharge)) {
+    const amt = decimalToScaledBigInt(textVal(ac.Amount) ?? '0', 2);
+    if (String(textVal(ac.ChargeIndicator)).toLowerCase() === 'true') docChargesMinor += amt;
+    else docAllowancesMinor += amt;
+  }
+
+  // Seller VAT ID
+  const taxSchemes = asArray(doc.AccountingSupplierParty?.Party?.PartyTaxScheme);
+  const vatScheme =
+    taxSchemes.find((s) => textVal(s?.TaxScheme?.ID)?.toUpperCase() === 'VAT') ?? taxSchemes[0];
+  const sellerVatId = textVal(vatScheme?.CompanyID);
+
+  // Seller IBAN -> SHA-256 hash
+  const paymentMeans = asArray(doc.PaymentMeans);
+  const rawIban = paymentMeans
+    .map((pm) => textVal(pm?.PayeeFinancialAccount?.ID))
+    .find((v): v is string => Boolean(v));
+  const sellerIbanHash = rawIban ? sha256Iban(rawIban) : null;
+
+  // Monetary totals
+  const taxTotals = asArray(doc.TaxTotal);
+  const totalVatMinor = decimalToScaledBigInt(textVal(taxTotals[0]?.TaxAmount) ?? '0', 2);
+  const monetary = doc.LegalMonetaryTotal ?? {};
+  const totalNetMinor = decimalToScaledBigInt(textVal(monetary.TaxExclusiveAmount) ?? '0', 2);
+  const totalGrossMinor = decimalToScaledBigInt(
+    textVal(monetary.TaxInclusiveAmount) ?? textVal(monetary.PayableAmount) ?? '0',
+    2
+  );
+
+  // Lines
+  const rawLines = asArray(isCreditNote ? doc.CreditNoteLine : doc.InvoiceLine);
+  const lines: CanonicalInvoiceLine[] = rawLines.map((line, idx) => {
+    const invoiceLineId = textVal(line.ID) ?? String(idx + 1);
+    const poLineRaw = textVal(line.OrderLineReference?.LineID);
+    const poLineRef = poLineRaw && /^\d+$/.test(poLineRaw) ? Number(poLineRaw) : null;
+
+    const qtyNode = isCreditNote ? line.CreditedQuantity : line.InvoicedQuantity;
+    const uomCode =
+      typeof qtyNode === 'object' && qtyNode !== null && '@_unitCode' in qtyNode
+        ? String(qtyNode['@_unitCode'])
+        : null;
+    const qtyInvoicedMicro = decimalToScaledBigInt(textVal(qtyNode) ?? '0', 6);
+    const unitPriceMinor = decimalToScaledBigInt(textVal(line.Price?.PriceAmount) ?? '0', 2);
+    const lineNetMinor = decimalToScaledBigInt(textVal(line.LineExtensionAmount) ?? '0', 2);
+    const sku = textVal(line.Item?.SellersItemIdentification?.ID);
+    const description = sanitizeProse(textVal(line.Item?.Name) ?? textVal(line.Item?.Description));
+
+    return {
+      invoiceLineId,
+      poLineRef,
+      sku,
+      description,
+      uomCode,
+      qtyInvoicedMicro,
+      unitPriceMinor,
+      lineNetMinor,
+    };
+  });
+
+  return {
+    sourceFormat: 'xrechnung_ubl',
+    profileUrn,
+    invoiceNumber,
+    invoiceTypeCode,
+    precedingInvoiceNumber,
+    issueDate,
+    currency,
+    buyerReference,
+    poReferenceRaw,
+    sellerVatId,
+    sellerIbanHash,
+    docAllowancesMinor,
+    docChargesMinor,
+    totalNetMinor,
+    totalVatMinor,
+    totalGrossMinor,
+    rawXmlSha256,
+    lines,
+  };
+}
+
+function parseCii(
+  doc: Record<string, any>,
+  fromPdf: boolean,
+  rawXmlSha256: string
+): CanonicalInvoice {
+  const ctxParam = doc.ExchangedDocumentContext?.GuidelineSpecifiedDocumentContextParameter;
+  const profileUrn = textVal(ctxParam?.ID);
+  const exchanged = doc.ExchangedDocument ?? {};
+  const invoiceNumber = textVal(exchanged.ID);
+  if (!invoiceNumber) throw new Error('CII_MISSING_INVOICE_NUMBER');
+
+  const invoiceTypeCode = textVal(exchanged.TypeCode) ?? '380';
+  const issueDate = normalizeIsoDate(textVal(exchanged.IssueDateTime?.DateTimeString));
+
+  const tx = doc.SupplyChainTradeTransaction ?? {};
+  const headerAgreement = tx.ApplicableHeaderTradeAgreement ?? {};
+  const settlement = tx.ApplicableHeaderTradeSettlement ?? {};
+
+  const buyerReference = textVal(headerAgreement.BuyerReference);
+  const poReferenceRaw = textVal(headerAgreement.BuyerOrderReferencedDocument?.IssuerAssignedID);
+  const currency = (textVal(settlement.InvoiceCurrencyCode) ?? 'EUR').toUpperCase();
+
+  // Pass 2: BT-25 preceding invoice reference
+  const refDocs = asArray(settlement.InvoiceReferencedDocument);
+  const precedingInvoiceNumber = textVal(refDocs[0]?.IssuerAssignedID);
+
+  // Pass 2: BG-20 allowances & BG-21 charges
+  let docAllowancesMinor = 0n;
+  let docChargesMinor = 0n;
+  for (const ac of asArray(settlement.SpecifiedTradeAllowanceCharge)) {
+    const amt = decimalToScaledBigInt(textVal(ac.ActualAmount) ?? '0', 2);
+    const isCharge = String(textVal(ac.ChargeIndicator?.Indicator)).toLowerCase() === 'true';
+    if (isCharge) docChargesMinor += amt;
+    else docAllowancesMinor += amt;
+  }
+
+  // Seller VAT ID
+  const taxRegs = asArray(headerAgreement.SellerTradeParty?.SpecifiedTaxRegistration);
+  const vatReg =
+    taxRegs.find((r) => String(r?.ID?.['@_schemeID'] ?? '').toUpperCase() === 'VA') ?? taxRegs[0];
+  const sellerVatId = textVal(vatReg?.ID);
+
+  // Seller IBAN -> SHA-256 hash
+  const paymentMeans = asArray(settlement.SpecifiedTradeSettlementPaymentMeans);
+  const rawIban = paymentMeans
+    .map((pm) => textVal(pm?.PayeePartyCreditorFinancialAccount?.IBANID))
+    .find((v): v is string => Boolean(v));
+  const sellerIbanHash = rawIban ? sha256Iban(rawIban) : null;
+
+  // Monetary summation
+  const summation = settlement.SpecifiedTradeSettlementHeaderMonetarySummation ?? {};
+  const totalNetMinor = decimalToScaledBigInt(textVal(summation.TaxBasisTotalAmount) ?? '0', 2);
+  const taxAmounts = asArray(summation.TaxTotalAmount);
+  const totalVatMinor = decimalToScaledBigInt(textVal(taxAmounts[0]) ?? '0', 2);
+  const totalGrossMinor = decimalToScaledBigInt(textVal(summation.GrandTotalAmount) ?? '0', 2);
+
+  // Lines
+  const rawItems = asArray(tx.IncludedSupplyChainTradeLineItem);
+  const lines: CanonicalInvoiceLine[] = rawItems.map((item, idx) => {
+    const invoiceLineId = textVal(item.AssociatedDocumentLineDocument?.LineID) ?? String(idx + 1);
+
+    // Pass 1 Defect #4 Fix: strictly read BT-132; NEVER fall back to seller line ID (BT-126)
+    const poLineRaw = textVal(item.SpecifiedLineTradeAgreement?.BuyerOrderReferencedDocument?.LineID);
+    const poLineRef = poLineRaw && /^\d+$/.test(poLineRaw) ? Number(poLineRaw) : null;
+
+    const qtyNode = item.SpecifiedLineTradeDelivery?.BilledQuantity;
+    const uomCode =
+      typeof qtyNode === 'object' && qtyNode !== null && '@_unitCode' in qtyNode
+        ? String(qtyNode['@_unitCode'])
+        : null;
+    const qtyInvoicedMicro = decimalToScaledBigInt(textVal(qtyNode) ?? '0', 6);
+    const unitPriceMinor = decimalToScaledBigInt(
+      textVal(item.SpecifiedLineTradeAgreement?.NetPriceProductTradePrice?.ChargeAmount) ?? '0',
+      2
+    );
+    const lineNetMinor = decimalToScaledBigInt(
+      textVal(item.SpecifiedLineTradeSettlement?.SpecifiedTradeSettlementLineMonetarySummation?.LineTotalAmount) ??
+        '0',
+      2
+    );
+    const sku = textVal(item.SpecifiedTradeProduct?.SellerAssignedID);
+    const description = sanitizeProse(textVal(item.SpecifiedTradeProduct?.Name));
+
+    return {
+      invoiceLineId,
+      poLineRef,
+      sku,
+      description,
+      uomCode,
+      qtyInvoicedMicro,
+      unitPriceMinor,
+      lineNetMinor,
+    };
+  });
+
+  const lowerProfile = (profileUrn ?? '').toLowerCase();
+  const sourceFormat: En16931SourceFormat = fromPdf
+    ? lowerProfile.includes('factur-x')
+      ? 'facturx_cii'
+      : 'zugferd_cii'
+    : 'xrechnung_cii';
+
+  return {
+    sourceFormat,
+    profileUrn,
+    invoiceNumber,
+    invoiceTypeCode,
+    precedingInvoiceNumber,
+    issueDate,
+    currency,
+    buyerReference,
+    poReferenceRaw,
+    sellerVatId,
+    sellerIbanHash,
+    docAllowancesMinor,
+    docChargesMinor,
+    totalNetMinor,
+    totalVatMinor,
+    totalGrossMinor,
+    rawXmlSha256,
+    lines,
+  };
+}
+
+export async function parseEn16931Document(
+  bytes: Uint8Array,
+  mimeType: string
+): Promise<CanonicalInvoice> {
+  const rawXmlSha256 = crypto.createHash('sha256').update(bytes).digest('hex');
+  const isPdf =
+    mimeType.toLowerCase().includes('pdf') ||
+    (bytes.length >= 4 &&
+      bytes[0] === 0x25 &&
+      bytes[1] === 0x50 &&
+      bytes[2] === 0x44 &&
+      bytes[3] === 0x46);
+
+  let xmlText: string;
+  if (isPdf) {
+    const extracted = await extractXmlFromPdfA3(bytes);
+    if (!extracted) {
+      throw new Error('PDF_MISSING_EMBEDDED_EN16931_XML');
+    }
+    xmlText = extracted;
+  } else {
+    xmlText = Buffer.from(bytes).toString('utf8');
+  }
+
+  // Defense-in-depth alongside fast-xml-parser processEntities: false
+  if (/<!\s*(DOCTYPE|ENTITY)\b/i.test(xmlText)) {
+    throw new Error('XML_ENTITY_DECLARATION_BLOCKED');
+  }
+
+  const parsed = xmlParser.parse(xmlText) as Record<string, any>;
+  if (parsed.Invoice) return parseUbl21(parsed.Invoice, false, rawXmlSha256);
+  if (parsed.CreditNote) return parseUbl21(parsed.CreditNote, true, rawXmlSha256);
+  if (parsed.CrossIndustryInvoice) return parseCii(parsed.CrossIndustryInvoice, isPdf, rawXmlSha256);
+
+  throw new Error('UNSUPPORTED_EN16931_ROOT_ELEMENT');
+}

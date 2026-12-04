@@ -1,0 +1,4 @@
+packages:
+  - "apps/*"
+  - "packages/*"
+# NOTE: ee/ is intentionally excluded so `rm -rf ee/` preserves a valid lockfile & AGPLv3 build.

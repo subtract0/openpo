@@ -1,0 +1,8 @@
+node_modules
+.git
+.next
+dist
+.turbo
+.env
+.env.local
+fixtures

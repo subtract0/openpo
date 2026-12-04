@@ -1,0 +1,20 @@
+{
+  "protocol": "openpo-v2",
+  "license": {
+    "core": "AGPL-3.0-only",
+    "mcp_cli": "MIT",
+    "sdk": "MIT"
+  },
+  "mcp": {
+    "streamable_http": "https://mcp.openpo.dev/v1/mcp",
+    "stdio_command": "npx -y @openpo/mcp",
+    "tools_count": 10,
+    "auth_scheme": "Bearer opo_live_*"
+  },
+  "standards": {
+    "einvoice": ["EN 16931", "XRechnung 3.0", "ZUGFeRD 2.4", "Factur-X"],
+    "sepa": "ISO 20022 pain.001.001.09",
+    "spend_leases": "Ed25519 JWT (EdDSA)"
+  },
+  "docs": "https://openpo.dev/llms.txt"
+}

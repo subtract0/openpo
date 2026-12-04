@@ -1,0 +1,23 @@
+{
+  "name": "@openpo/mcp",
+  "version": "2.0.0",
+  "license": "MIT",
+  "type": "module",
+  "description": "MIT-licensed stdio-to-Streamable-HTTP MCP CLI bridge for OpenPO v2.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/subtract0/openpo.git",
+    "directory": "packages/mcp-cli"
+  },
+  "bin": {
+    "openpo-mcp": "./dist/index.js"
+  },
+  "files": ["dist", "LICENSE"],
+  "scripts": {
+    "build": "tsup src/index.ts --format esm --target node22 --clean",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.20.0"
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "name": "@openpo/sdk",
+  "version": "2.0.0",
+  "license": "MIT",
+  "type": "module",
+  "description": "MIT-licensed zero-dependency OpenPO v2 protocol constants and offline Ed25519 Spend Lease verifier.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/subtract0/openpo.git",
+    "directory": "packages/sdk"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": ["dist", "LICENSE"],
+  "scripts": {
+    "build": "tsup src/index.ts --format esm --dts --clean",
+    "typecheck": "tsc --noEmit"
+  }
+}

@@ -1,0 +1,55 @@
+# apps/api/fly.toml
+app = "openpo-api-eu"
+primary_region = "fra"
+kill_signal = "SIGTERM"
+kill_timeout = "15s"
+
+[build]
+  dockerfile = "apps/api/Dockerfile"
+
+[deploy]
+  strategy = "rolling"
+  max_unavailable = 0.5
+  wait_timeout = "120s"
+  # Runs idempotently once per deploy using DIRECT_DATABASE_URL before traffic shifts
+  release_command = "sh -c 'DATABASE_URL=\"$DIRECT_DATABASE_URL\" node dist/migrate.js'"
+
+[env]
+  NODE_ENV = "production"
+  PORT = "8787"
+  WORM_PROVIDER = "r2_bucket_lock"
+  WORM_S3_REGION = "auto"
+  WORM_S3_BUCKET = "openpo-worm-eu"
+  WORM_KEY_PREFIX = "invoices/"
+  OPENPO_APP_BASE_URL = "https://app.openpo.dev"
+  OPENPO_PORTAL_BASE_URL = "https://po.openpo.dev"
+  OPENPO_ALLOWED_ORIGINS = "https://app.openpo.dev,https://po.openpo.dev"
+
+[processes]
+  app = "node dist/index.js"
+
+[http_service]
+  processes = ["app"]
+  internal_port = 8787
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 2
+
+  [http_service.concurrency]
+    type = "requests"
+    hard_limit = 250
+    soft_limit = 180
+
+[[http_service.checks]]
+  interval = "15s"
+  timeout = "3s"
+  grace_period = "10s"
+  method = "GET"
+  path = "/health"
+  protocol = "http"
+
+[[vm]]
+  size = "shared-cpu-2x"
+  memory = "1024mb"
+  processes = ["app"]

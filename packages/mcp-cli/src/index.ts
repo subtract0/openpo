@@ -1,0 +1,80 @@
+#!/usr/bin/env node
+import readline from 'node:readline';
+
+const endpoint = process.env.OPENPO_MCP_URL ?? 'https://mcp.openpo.dev/v1/mcp';
+const apiKey = process.env.OPENPO_API_KEY;
+
+if (!apiKey) {
+  process.stderr.write('[openpo-mcp] Missing OPENPO_API_KEY environment variable.\n');
+  process.exit(1);
+}
+
+let sessionId: string | null = null;
+
+async function forwardJsonRpc(rawLine: string): Promise<void> {
+  const trimmed = rawLine.trim();
+  if (!trimmed) return;
+
+  const headers: Record<string, string> = {
+    'content-type': 'application/json',
+    accept: 'application/json, text/event-stream',
+    authorization: `Bearer ${apiKey}`,
+  };
+  if (sessionId) headers['mcp-session-id'] = sessionId;
+
+  const res = await fetch(endpoint, { method: 'POST', headers, body: trimmed });
+  const returnedSession = res.headers.get('mcp-session-id');
+  if (returnedSession) sessionId = returnedSession;
+
+  if (res.status === 202 || res.status === 204) return; // Notification ack
+
+  const contentType = res.headers.get('content-type') ?? '';
+  if (contentType.includes('text/event-stream') && res.body) {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const chunks = buffer.split('\n\n');
+      buffer = chunks.pop() ?? '';
+      for (const chunk of chunks) {
+        const dataLines = chunk
+          .split('\n')
+          .filter((l) => l.startsWith('data:'))
+          .map((l) => l.slice(5).trim())
+          .join('');
+        if (dataLines) process.stdout.write(`${dataLines}\n`);
+      }
+    }
+    return;
+  }
+
+  const body = await res.text();
+  if (!res.ok) {
+    let id: unknown = null;
+    try {
+      id = JSON.parse(trimmed).id ?? null;
+    } catch {
+      // ignore malformed input id
+    }
+    process.stdout.write(
+      `${JSON.stringify({
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32000, message: `OpenPO HTTP ${res.status}: ${body.slice(0, 300)}` },
+      })}\n`
+    );
+    return;
+  }
+
+  if (body.trim()) process.stdout.write(`${body.trim()}\n`);
+}
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  forwardJsonRpc(line).catch((err) => {
+    process.stderr.write(`[openpo-mcp] Transport error: ${String(err)}\n`);
+  });
+});

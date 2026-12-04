@@ -1,0 +1,467 @@
+'use client';
+
+import { useCallback, useEffect, useState } from 'react';
+
+interface OverviewData {
+  workspace: { name: string; planTier: string; baseCurrency: string };
+  budgets: Array<{
+    id: string;
+    costCenterCode: string;
+    name: string;
+    currency: string;
+    allocatedMinor: string;
+    availableMinor: string;
+    encumberedMinor: string;
+    actualMinor: string;
+  }>;
+  pendingRequisitions: Array<{
+    id: string;
+    requesterId: string;
+    requesterType: string;
+    totalNetMinor: string;
+    currency: string;
+    justification: string;
+    escalationReasons: string[];
+  }>;
+  openPurchaseOrders: Array<{
+    id: string;
+    poNumber: string;
+    status: string;
+    totalNetMinor: string;
+    currency: string;
+    supplierPortalToken: string;
+  }>;
+  heldInvoices: Array<{
+    invoice: {
+      id: string;
+      invoiceNumber: string;
+      totalGrossMinor: string;
+      currency: string;
+      poReferenceRaw: string | null;
+    };
+    match: {
+      exceptionsJson: Array<{
+        gate: number;
+        code: string;
+        expected?: string;
+        actual?: string;
+      }>;
+    } | null;
+  }>;
+  upcomingRenewals: Array<{
+    contractId: string;
+    vendorName: string;
+    annualValueFormatted: string;
+    renewalDate: string;
+    cancelByDate: string;
+  }>;
+}
+
+const fmtMinor = (minorStr: string, currency: string) => {
+  const n = BigInt(minorStr);
+  const sign = n < 0n ? '-' : '';
+  const abs = n < 0n ? -n : n;
+  return `${sign}${abs / 100n}.${(abs % 100n).toString().padStart(2, '0')} ${currency}`;
+};
+
+export default function FinanceDashboardPage() {
+  const apiBase = process.env.NEXT_PUBLIC_OPENPO_API_URL ?? 'http://localhost:8787';
+  const [adminToken, setAdminToken] = useState<string>('');
+  const [data, setData] = useState<OverviewData | null>(null);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [ibanConfirmMap, setIbanConfirmMap] = useState<Record<string, boolean>>({});
+
+  const loadOverview = useCallback(
+    async (token: string) => {
+      if (!token) return;
+      const res = await fetch(`${apiBase}/api/v1/finance/overview`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) {
+        setStatusMsg(`Auth error (${res.status}) — verify Finance Admin Bearer token.`);
+        return;
+      }
+      setData(await res.json());
+      setStatusMsg(null);
+    },
+    [apiBase]
+  );
+
+  useEffect(() => {
+    const saved =
+      typeof window !== 'undefined' ? (window.localStorage.getItem('openpo_admin_token') ?? '') : '';
+    if (saved) {
+      setAdminToken(saved);
+      loadOverview(saved);
+    }
+  }, [loadOverview]);
+
+  async function postAction(path: string, body: Record<string, unknown>, successNote: string) {
+    const res = await fetch(`${apiBase}${path}`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${adminToken}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    });
+    const out = await res.json();
+    if (!res.ok) {
+      setStatusMsg(`Blocked: ${out.error ?? res.statusText}`);
+      return null;
+    }
+    setStatusMsg(successNote);
+    await loadOverview(adminToken);
+    return out;
+  }
+
+  async function downloadDatev() {
+    const out = await postAction(
+      '/api/v1/finance/exports/datev',
+      {},
+      'DATEV batch exported atomically.'
+    );
+    if (!out?.payload) return;
+    const blob = new Blob([out.payload], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `openpo-datev-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  if (!data) {
+    return (
+      <main className="mx-auto max-w-md space-y-4 p-8 font-sans">
+        <h1 className="text-xl font-semibold">OpenPO Finance Control Plane</h1>
+        <input
+          type="password"
+          placeholder="Finance Admin Session Token (opo_admin_...)"
+          value={adminToken}
+          onChange={(e) => setAdminToken(e.target.value)}
+          className="w-full rounded border px-3 py-2 text-sm"
+        />
+        <button
+          onClick={() => {
+            window.localStorage.setItem('openpo_admin_token', adminToken);
+            loadOverview(adminToken);
+          }}
+          className="rounded bg-neutral-900 px-4 py-2 text-sm font-medium text-white"
+        >
+          Connect Workspace
+        </button>
+        {statusMsg && <p className="text-xs text-red-700">{statusMsg}</p>}
+      </main>
+    );
+  }
+
+  return (
+    <main className="mx-auto max-w-6xl space-y-8 p-6 font-sans text-neutral-900">
+      <header className="flex flex-wrap items-center justify-between gap-4 border-b pb-4">
+        <div>
+          <h1 className="text-2xl font-semibold">{data.workspace.name}</h1>
+          <p className="text-xs uppercase tracking-wide text-neutral-500">
+            Plan: {data.workspace.planTier} · Double-Entry Encumbrance Ledger
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <a
+            href="/billing"
+            className="rounded border border-neutral-300 px-3 py-1.5 text-xs font-medium hover:bg-neutral-50"
+          >
+            Billing &amp; Plan
+          </a>
+          <button
+            onClick={downloadDatev}
+            className="rounded border border-neutral-300 px-3 py-1.5 text-xs font-medium hover:bg-neutral-50"
+          >
+            Export DATEV CSV
+          </button>
+          <button
+            onClick={() => loadOverview(adminToken)}
+            className="rounded bg-neutral-900 px-3 py-1.5 text-xs font-medium text-white"
+          >
+            Refresh
+          </button>
+          <button
+            onClick={() => {
+              window.localStorage.removeItem('openpo_admin_token');
+              setAdminToken('');
+              setData(null);
+              setStatusMsg(null);
+            }}
+            className="rounded border border-neutral-300 px-3 py-1.5 text-xs font-medium text-neutral-600 hover:bg-neutral-50"
+          >
+            Disconnect
+          </button>
+        </div>
+      </header>
+
+      {statusMsg && (
+        <div className="rounded border border-neutral-300 bg-neutral-50 px-4 py-2 font-mono text-xs">
+          {statusMsg}
+        </div>
+      )}
+
+      {/* 1. Double-Entry Cost Center Balances */}
+      <section className="space-y-3">
+        <h2 className="text-sm font-semibold uppercase tracking-wider text-neutral-500">
+          Cost-Center Budgets
+        </h2>
+        <div className="grid gap-4 md:grid-cols-2">
+          {data.budgets.map((b) => {
+            const alloc = Number(BigInt(b.allocatedMinor)) || 1;
+            const actualPct = Math.min(100, (Number(BigInt(b.actualMinor)) / alloc) * 100);
+            const encPct = Math.min(
+              100 - actualPct,
+              (Number(BigInt(b.encumberedMinor)) / alloc) * 100
+            );
+            return (
+              <div key={b.id} className="space-y-2 rounded-lg border p-4">
+                <div className="flex items-baseline justify-between">
+                  <span className="font-mono text-sm font-semibold">{b.costCenterCode}</span>
+                  <span className="text-xs text-neutral-500">
+                    Allocated: {fmtMinor(b.allocatedMinor, b.currency)}
+                  </span>
+                </div>
+                <div className="flex h-2.5 overflow-hidden rounded-full bg-neutral-100">
+                  <div
+                    style={{ width: `${actualPct}%` }}
+                    className="bg-neutral-900"
+                    title="Actual Matched"
+                  />
+                  <div
+                    style={{ width: `${encPct}%` }}
+                    className="bg-amber-400"
+                    title="Encumbered Open POs"
+                  />
+                </div>
+                <div className="grid grid-cols-3 font-mono text-xs">
+                  <div>
+                    Avail: <strong>{fmtMinor(b.availableMinor, b.currency)}</strong>
+                  </div>
+                  <div>
+                    Encumb:{' '}
+                    <strong className="text-amber-700">
+                      {fmtMinor(b.encumberedMinor, b.currency)}
+                    </strong>
+                  </div>
+                  <div>
+                    Actual: <strong>{fmtMinor(b.actualMinor, b.currency)}</strong>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* 2. Pending Agent & Team Approvals (Anti-Smurfing Queue) */}
+      <section className="space-y-3">
+        <h2 className="text-sm font-semibold uppercase tracking-wider text-neutral-500">
+          Pending Spend Approvals ({data.pendingRequisitions.length})
+        </h2>
+        {data.pendingRequisitions.length === 0 ? (
+          <p className="text-xs text-neutral-500">No pending requisitions.</p>
+        ) : (
+          <div className="divide-y rounded-lg border">
+            {data.pendingRequisitions.map((r) => (
+              <div key={r.id} className="flex flex-wrap items-center justify-between gap-4 p-4">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-sm font-semibold">
+                      {fmtMinor(r.totalNetMinor, r.currency)}
+                    </span>
+                    <span className="rounded bg-neutral-100 px-2 py-0.5 font-mono text-xs">
+                      {r.requesterType}:{r.requesterId}
+                    </span>
+                  </div>
+                  <p className="text-xs text-neutral-700">{r.justification}</p>
+                  {r.escalationReasons.length > 0 && (
+                    <div className="flex flex-wrap gap-1">
+                      {r.escalationReasons.map((flag, idx) => (
+                        <span
+                          key={idx}
+                          className="rounded bg-amber-100 px-2 py-0.5 font-mono text-[11px] text-amber-900"
+                        >
+                          {flag}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    onClick={() =>
+                      postAction(
+                        `/api/v1/finance/requisitions/${r.id}/decide`,
+                        { decision: 'approve' },
+                        'Requisition approved & PO issued.'
+                      )
+                    }
+                    className="rounded bg-emerald-700 px-3 py-1.5 text-xs font-medium text-white"
+                  >
+                    Approve &amp; Issue PO
+                  </button>
+                  <button
+                    onClick={() =>
+                      postAction(
+                        `/api/v1/finance/requisitions/${r.id}/decide`,
+                        { decision: 'reject' },
+                        'Requisition rejected.'
+                      )
+                    }
+                    className="rounded border border-red-300 px-3 py-1.5 text-xs font-medium text-red-700"
+                  >
+                    Reject
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* 3. 3-Way Match Exception Holds (Fraud & Variance Diff Desk) */}
+      <section className="space-y-3">
+        <h2 className="text-sm font-semibold uppercase tracking-wider text-neutral-500">
+          3-Way Match Exception Holds ({data.heldInvoices.length})
+        </h2>
+        {data.heldInvoices.length === 0 ? (
+          <p className="text-xs text-neutral-500">Zero held invoices — all matched cleanly.</p>
+        ) : (
+          <div className="divide-y rounded-lg border border-red-200">
+            {data.heldInvoices.map(({ invoice, match }) => {
+              const exList = match?.exceptionsJson ?? [];
+              const hasIbanMismatch = exList.some((e) => e.code === 'CRITICAL_IBAN_MISMATCH');
+              return (
+                <div key={invoice.id} className="space-y-3 p-4">
+                  <div className="flex items-center justify-between">
+                    <div className="font-mono text-sm font-semibold">
+                      {invoice.invoiceNumber} · PO: {invoice.poReferenceRaw ?? 'UNLINKED'} ·{' '}
+                      {fmtMinor(invoice.totalGrossMinor, invoice.currency)}
+                    </div>
+                    <button
+                      onClick={() =>
+                        postAction(
+                          `/api/v1/finance/invoices/${invoice.id}/override`,
+                          {
+                            overrideReason: 'Verified by finance controller via dashboard diff desk',
+                            closePoOnMatch: true,
+                            confirmIbanVerifiedOutOfBand: Boolean(ibanConfirmMap[invoice.id]),
+                          },
+                          `Invoice ${invoice.invoiceNumber} overridden and liquidated.`
+                        )
+                      }
+                      className="rounded bg-amber-600 px-3 py-1.5 text-xs font-medium text-white"
+                    >
+                      Approve Audited Override
+                    </button>
+                  </div>
+                  <ul className="space-y-1 font-mono text-xs text-red-800">
+                    {exList.map((ex, i) => (
+                      <li key={i}>
+                        Gate {ex.gate} [{ex.code}] expected={ex.expected ?? 'n/a'} actual=
+                        {ex.actual ?? 'n/a'}
+                      </li>
+                    ))}
+                  </ul>
+                  {hasIbanMismatch && (
+                    <label className="flex items-center gap-2 text-xs font-medium text-red-900">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(ibanConfirmMap[invoice.id])}
+                        onChange={(e) =>
+                          setIbanConfirmMap((m) => ({ ...m, [invoice.id]: e.target.checked }))
+                        }
+                      />
+                      I verified the supplier&apos;s new IBAN out-of-band via known phone contact.
+                    </label>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* 4. Open POs (1-Click Cancel + Spend Lease Revocation) */}
+      <section className="space-y-3">
+        <h2 className="text-sm font-semibold uppercase tracking-wider text-neutral-500">
+          Open Purchase Orders ({data.openPurchaseOrders.length})
+        </h2>
+        <div className="overflow-x-auto rounded-lg border">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-neutral-50 uppercase text-neutral-500">
+              <tr>
+                <th className="px-4 py-2">PO Number</th>
+                <th className="px-4 py-2">Status</th>
+                <th className="px-4 py-2 text-right">Net Total</th>
+                <th className="px-4 py-2 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y font-mono">
+              {data.openPurchaseOrders.map((po) => (
+                <tr key={po.id}>
+                  <td className="px-4 py-2 font-semibold">{po.poNumber}</td>
+                  <td className="px-4 py-2">{po.status}</td>
+                  <td className="px-4 py-2 text-right">
+                    {fmtMinor(po.totalNetMinor, po.currency)}
+                  </td>
+                  <td className="space-x-3 px-4 py-2 text-right">
+                    <a
+                      href={`/o/${po.supplierPortalToken}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="underline"
+                    >
+                      Portal
+                    </a>
+                    {po.status === 'issued' && (
+                      <button
+                        onClick={() =>
+                          postAction(
+                            `/api/v1/finance/pos/${po.id}/cancel`,
+                            { reason: 'Cancelled via finance dashboard' },
+                            `PO ${po.poNumber} cancelled & encumbrance released.`
+                          )
+                        }
+                        className="text-red-700 underline"
+                      >
+                        Cancel &amp; Release
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* 5. Upcoming Contract Renewal Traps (60-Day Watchdog) */}
+      {data.upcomingRenewals.length > 0 && (
+        <section className="space-y-3">
+          <h2 className="text-sm font-semibold uppercase tracking-wider text-neutral-500">
+            Upcoming Renewal Traps ({data.upcomingRenewals.length})
+          </h2>
+          <div className="divide-y rounded-lg border border-amber-200 bg-amber-50/40">
+            {data.upcomingRenewals.map((r) => (
+              <div
+                key={r.contractId}
+                className="flex flex-wrap items-center justify-between gap-2 p-3 font-mono text-xs"
+              >
+                <span className="font-semibold">{r.vendorName}</span>
+                <span>
+                  {r.annualValueFormatted} {data.workspace.baseCurrency}/yr · Renews{' '}
+                  {r.renewalDate} · Cancel by <strong>{r.cancelByDate}</strong>
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+    </main>
+  );
+}

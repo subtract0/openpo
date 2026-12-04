@@ -1,0 +1,46 @@
+{
+  "name": "openpo-monorepo",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "description": "Open-source agent-first procurement ledger, double-entry budget encumbrances, Ed25519 spend leases, and deterministic EN 16931 (XRechnung/ZUGFeRD) 3-way matching.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/subtract0/openpo.git"
+  },
+  "homepage": "https://github.com/subtract0/openpo#readme",
+  "bugs": {
+    "url": "https://github.com/subtract0/openpo/issues"
+  },
+  "packageManager": "pnpm@9.15.0",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "dev": "turbo run dev",
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck",
+    "test": "vitest run",
+    "db:migrate": "tsx packages/db/src/migrate-prod.ts",
+    "seed": "tsx scripts/seed-sandbox.ts",
+    "verify:e2e": "tsx scripts/verify-e2e.ts",
+    "provision:prod": "tsx scripts/provision-prod.ts",
+    "verify:agpl": "node scripts/verify-agpl.mjs"
+  },
+  "devDependencies": {
+    "@openpo/core": "workspace:*",
+    "@openpo/db": "workspace:*",
+    "@openpo/einvoice": "workspace:*",
+    "@types/node": "^22.10.0",
+    "drizzle-kit": "^0.30.0",
+    "drizzle-orm": "^0.38.3",
+    "pdf-lib": "^1.17.1",
+    "postgres": "^3.4.5",
+    "tsup": "^8.3.5",
+    "tsx": "^4.19.2",
+    "turbo": "^2.3.3",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}

@@ -1,0 +1,55 @@
+import postgres from 'postgres';
+import { drizzle } from 'drizzle-orm/postgres-js';
+import * as schema from '@openpo/db';
+import { scanUpcomingRenewalTraps } from '@openpo/core';
+import { sendWorkspaceAlert } from '../services/notifier';
+
+async function runWatchdog() {
+  const masterKeyHex = process.env.OPENPO_MASTER_KEY_HEX ?? '';
+  if (masterKeyHex.length !== 64) {
+    throw new Error('OPENPO_MASTER_KEY_HEX must be 64 hex chars');
+  }
+  const dbUrl = process.env.DATABASE_URL;
+  if (!dbUrl) throw new Error('Missing DATABASE_URL');
+
+  const sqlClient = postgres(dbUrl, { max: 4 });
+  const db = drizzle(sqlClient, { schema });
+
+  try {
+    const allWorkspaces = await db
+      .select({
+        id: schema.workspaces.id,
+        name: schema.workspaces.name,
+        currency: schema.workspaces.baseCurrency,
+      })
+      .from(schema.workspaces);
+
+    let totalAlerts = 0;
+    for (const ws of allWorkspaces) {
+      const traps = await scanUpcomingRenewalTraps(db, ws.id, 60);
+      if (traps.length === 0) continue;
+
+      await sendWorkspaceAlert(db, {
+        workspaceId: ws.id,
+        masterKeyHex,
+        title: `Renewal-Trap Watchdog (${ws.name}) — ${traps.length} contract(s) approaching notice deadline`,
+        bodyLines: traps.map(
+          (t) =>
+            `• ${t.vendorName}: ${t.annualValueFormatted} ${ws.currency.trim()}/yr | Renews ${t.renewalDate} | Cancel by ${t.cancelByDate}`
+        ),
+      });
+      totalAlerts += traps.length;
+    }
+
+    console.log(
+      `[renewal-watchdog] scanned ${allWorkspaces.length} workspaces, dispatched ${totalAlerts} alert(s).`
+    );
+  } finally {
+    await sqlClient.end({ timeout: 5 });
+  }
+}
+
+runWatchdog().catch((err) => {
+  console.error('[renewal-watchdog] failed:', err);
+  process.exit(1);
+});

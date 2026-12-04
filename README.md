@@ -1,0 +1,74 @@
+# OpenPO — Open-Source Agent-First Procurement, PO & EN 16931 3-Way Match Engine
+
+[![CI & AGPL Clean Deletion Gate](https://github.com/subtract0/openpo/actions/workflows/ci.yml/badge.svg)](https://github.com/subtract0/openpo/actions/workflows/ci.yml)
+[![License: AGPL v3](https://img.shields.io/badge/Core-AGPLv3-blue.svg)](LICENSE)
+[![License: MIT CLI & SDK](https://img.shields.io/badge/MCP%20CLI%20%26%20SDK-MIT-green.svg)](packages/mcp-cli/LICENSE)
+
+**Give autonomous agents and teams a governed front door to spend money—without paying $75,000/yr to Zip or Coupa, or paying per-seat taxes and FX markups.**
+
+OpenPO v2 is an AGPLv3 procurement ledger with a **10-tool MIT MCP client** (`npx @openpo/mcp`). It enforces double-entry PostgreSQL budget encumbrances, rolling anti-smurfing velocity caps, single-use Ed25519 Spend Leases, deterministic EN 16931 (XRechnung / ZUGFeRD 2.4 / Factur-X) 3-way matching, 8-year GoBD WORM archiving, and native DATEV CSV & ISO 20022 SEPA `pain.001.001.09` exports.
+
+## Why OpenPO Exists
+
+| Platform | Entry Price | Seat Tax / FX Markup | Open Source | Native Agent Spend Guard |
+|---|---|---|---|---|
+| **Zip / Coupa** | $50,000–$75,000/yr | Quote-gated, 3–6 mo rollout | No | No |
+| **Pleo Beyond** | £199/mo + £18/user | 1.49%–2.49% FX fee on spend | No | No |
+| **Precoro** | $499–$999/mo (annual) | Intake gated to $999/mo | No | No |
+| **OpenPO Cloud** | **$0 / $149 / $399/mo** | **Unlimited seats · 0% FX** | **AGPLv3 + MIT CLI** | **Built-in MCP + Ed25519** |
+
+## Core Guarantees
+
+* **Zero Floating-Point Math:** All money in PostgreSQL `BIGINT` minor units, all quantities in `BIGINT` micro-units (`1e6`), enforced by a `DEFERRABLE` zero-sum double-entry ledger trigger (`SUM(delta_minor) = 0`).
+* **Anti-Smurfing & Ed25519 Spend Leases:** Blocks rogue or prompt-injected agents from splitting purchases past single-PO, rolling 24h, and 7-day same-vendor velocity caps. Requisition approvals and PO issuance execute inside one atomic database transaction.
+* **Deterministic EN 16931 3-Way Match (Zero LLM Math):** Extracts UBL 2.1, CII, and ZUGFeRD/Factur-X PDF/A-3 XML (with entity-expansion DoS protection and `/Kids` name-tree traversal), enforces EN 16931 BR-CO-13/BR-CO-15 net & gross arithmetic invariants, verifies vendor VAT & SHA-256 IBAN against fraud swaps, enforces cumulative receipt ceilings, handles BT-3=381 credit notes and BG-20/BG-21 allowances/charges, and writes immutably to 8-year WORM storage (Cloudflare R2 EU Bucket Lock or S3/MinIO Compliance Object Lock).
+* **Two-Sided Branded Supplier Portal (`po.yourdomain.com/o/<token>`):** Human suppliers upload XML/PDF for sub-2-second 3-way match clearance, while supplier billing agents read `?format=json`.
+* **Multi-Tenant Control Plane & Billing:** Next.js 15 Finance Dashboard (`/dashboard`), Self-Serve Stripe Billing (`/billing`, EU VAT Reverse Charge + `past_due` grace), encrypted per-workspace Slack/Telegram notifications, and a daily 60-day Renewal-Trap Watchdog binary.
+
+## Architecture
+
+| Path | License | Responsibility |
+|---|---|---|
+| `packages/db` | AGPLv3 | Unified 20-table Drizzle schema, baseline + invariant SQL migrations, zero-devdep `migrate-prod.ts` |
+| `packages/einvoice` | AGPLv3 | Hardened EN 16931 UBL 2.1 / CII / ZUGFeRD 2.4 PDF/A-3 parser (XXE-hardened, BigInt decimals) |
+| `packages/core` | AGPLv3 | Double-entry ledger, anti-smurfing, 6-gate 3-way matcher, reversals, Ed25519 leases, AES-256-GCM IBAN vault, SEPA `pain.001.001.09`, dual-mode WORM adapter, plan entitlements |
+| `packages/mcp-cli` | **MIT** | Stdio-to-Streamable-HTTP MCP bridge (`npx @openpo/mcp`), zero AGPL dependencies |
+| `packages/sdk` | **MIT** | Offline Ed25519 Spend Lease verifier & protocol constants, zero AGPL dependencies |
+| `apps/api` | AGPLv3 | Hono Streamable HTTP MCP server (10 tools + 2 resources), Finance Admin API, Stripe Billing & Webhooks, Slack/Telegram approval webhooks, Supplier Portal API, Renewal Watchdog job |
+| `apps/web` | AGPLv3 | Next.js 15 standalone Supplier Portal (`/o/[token]`), Finance Dashboard (`/dashboard`), Billing (`/billing`), custom-domain middleware, `/llms.txt` & `/.well-known/openpo.json` |
+| `ee/` | Commercial | Optional dynamic enterprise hooks (SIEM audit sink, ERP sync). Excluded from `pnpm-workspace.yaml`; `rm -rf ee/` keeps build, typecheck & tests 100% green |
+
+## 60-Second Self-Host Quickstart
+
+```bash
+git clone https://github.com/subtract0/openpo.git && cd openpo
+cp .env.example .env
+# Generate OPENPO_MASTER_KEY_HEX (openssl rand -hex 32) and OPENPO_LEASE_PRIVATE_KEY_PEM (openssl genpkey -algorithm ED25519) in .env
+pnpm install
+pnpm verify:agpl          # Proves build + typecheck + Vitest pass even after rm -rf ee/
+docker compose up -d --build
+DATABASE_URL=postgres://openpo:openpo_dev_pw@localhost:5432/openpo pnpm seed
+```
+
+Connect Claude Code, Codex, OpenClaw, or Hermes via the MIT CLI bridge:
+
+```json
+{
+  "mcpServers": {
+    "openpo": {
+      "command": "npx",
+      "args": ["-y", "@openpo/mcp"],
+      "env": {
+        "OPENPO_API_KEY": "opo_live_from_seed_output",
+        "OPENPO_MCP_URL": "http://localhost:8787/v1/mcp"
+      }
+    }
+  }
+}
+```
+
+## Licensing
+
+* Root, `apps/*`, `packages/core`, `packages/db`, `packages/einvoice`: **GNU AGPLv3** ([LICENSE](LICENSE))
+* `packages/mcp-cli`, `packages/sdk`: **MIT** ([packages/mcp-cli/LICENSE](packages/mcp-cli/LICENSE), [packages/sdk/LICENSE](packages/sdk/LICENSE))
+* `ee/`: **Commercial Enterprise License** ([ee/LICENSE](ee/LICENSE)). Deleting `rm -rf ee/` compiles and passes 100% of CI checks.
