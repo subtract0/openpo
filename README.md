@@ -1,6 +1,7 @@
 # OpenPO — Open-Source Agent-First Procurement, PO & EN 16931 3-Way Match Engine
 
 [![CI & AGPL Clean Deletion Gate](https://github.com/subtract0/openpo/actions/workflows/ci.yml/badge.svg)](https://github.com/subtract0/openpo/actions/workflows/ci.yml)
+[![Website: openpo.dev](https://img.shields.io/badge/Website-openpo.dev-10b981.svg)](https://openpo.dev)
 [![License: AGPL v3](https://img.shields.io/badge/Core-AGPLv3-blue.svg)](LICENSE)
 [![License: MIT CLI & SDK](https://img.shields.io/badge/MCP%20CLI%20%26%20SDK-MIT-green.svg)](packages/mcp-cli/LICENSE)
 
@@ -35,7 +36,8 @@ OpenPO v2 is an AGPLv3 procurement ledger with a **10-tool MIT MCP client** (`np
 | `packages/mcp-cli` | **MIT** | Ordered stdio-to-Streamable-HTTP MCP bridge (`npx @openpo/mcp`), zero AGPL dependencies |
 | `packages/sdk` | **MIT** | Offline Ed25519 Spend Lease verifier & typed Supplier Portal client (`fetchSupplierPo`, `acknowledgeSupplierPo`, `submitSupplierInvoice`), zero AGPL dependencies |
 | `apps/api` | AGPLv3 | Hono Streamable HTTP MCP server (10 tools + 2 resources), Finance Admin API, Stripe Billing & Webhooks, Slack/Telegram approval webhooks, Supplier Portal API, Renewal Watchdog job |
-| `apps/web` | AGPLv3 | Next.js 15 standalone Supplier Portal (`/o/[token]`), Finance Dashboard (`/dashboard`), Billing (`/billing`), custom-domain middleware, `/llms.txt` & `/.well-known/openpo.json` |
+| `apps/web` | AGPLv3 | Next.js 15 standalone `openpo.dev` landing page, Free EN 16931 / IBAN-Fraud Inspector (`/check`), Supplier Portal (`/o/[token]`), Finance Dashboard (`/dashboard`), Billing (`/billing`), custom-domain middleware, `/llms.txt` & `/.well-known/openpo.json` |
+| `deploy/` | AGPLv3 | EU production deploy kit (`docker-compose.prod.yml` + Caddy auto-HTTPS, Fly.io `fra` configs, Porkbun DNS & npm publish guide in [deploy/DEPLOY-OPENPO-DEV.md](deploy/DEPLOY-OPENPO-DEV.md)) |
 | `ee/` | Commercial | Optional dynamic enterprise hooks (SIEM audit sink, ERP sync). Excluded from `pnpm-workspace.yaml`; `rm -rf ee/` keeps build, typecheck & tests 100% green |
 
 ## 60-Second Self-Host Quickstart

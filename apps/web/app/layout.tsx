@@ -2,9 +2,9 @@ import './globals.css';
 import type { ReactNode } from 'react';
 
 export const metadata = {
-  title: 'OpenPO v2 — Agent-First Procurement & EN 16931 3-Way Match',
+  title: 'OpenPO — Open-Source E-Rechnung 3-Way Match, IBAN Fraud Guard & AI Agent Procurement',
   description:
-    'Open-source double-entry budget encumbrance, anti-smurfing spend leases, branded supplier portal, and deterministic EN 16931 3-way matching.',
+    'Deterministic EN 16931 (XRechnung / ZUGFeRD 2.4) 3-way match, BEC IBAN-swap fraud halt, 8-year GoBD WORM, DATEV/SEPA XML, and MCP Ed25519 Spend Leases. Free tier & €149/€399 flat EU Cloud.',
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {

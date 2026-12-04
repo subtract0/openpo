@@ -13,7 +13,9 @@ COPY packages/einvoice/package.json packages/einvoice/
 COPY packages/mcp-cli/package.json packages/mcp-cli/
 COPY packages/sdk/package.json packages/sdk/
 RUN pnpm install --frozen-lockfile --filter @openpo/web...
+COPY packages/einvoice ./packages/einvoice
 COPY apps/web ./apps/web
+RUN pnpm --filter @openpo/einvoice build
 ARG NEXT_PUBLIC_OPENPO_API_URL=http://localhost:8787
 ENV NEXT_PUBLIC_OPENPO_API_URL=$NEXT_PUBLIC_OPENPO_API_URL
 RUN pnpm --filter @openpo/web build

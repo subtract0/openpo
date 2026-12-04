@@ -1,15 +1,21 @@
 {
   "protocol": "openpo-v2",
+  "homepage": "https://openpo.dev",
+  "repository": "https://github.com/subtract0/openpo",
   "license": {
     "core": "AGPL-3.0-only",
     "mcp_cli": "MIT",
     "sdk": "MIT"
   },
   "mcp": {
-    "streamable_http": "https://mcp.openpo.dev/v1/mcp",
+    "streamable_http": "https://api.openpo.dev/v1/mcp",
     "stdio_command": "npx -y @openpo/mcp",
     "tools_count": 10,
     "auth_scheme": "Bearer opo_live_*"
+  },
+  "public_tools": {
+    "einvoice_inspector_ui": "https://openpo.dev/check",
+    "einvoice_inspector_api": "https://api.openpo.dev/api/v1/public/inspect-einvoice"
   },
   "standards": {
     "einvoice": ["EN 16931", "XRechnung 3.0", "ZUGFeRD 2.4", "Factur-X"],

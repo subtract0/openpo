@@ -1,0 +1,91 @@
+# Production EU deployment stack for openpo.dev (Hetzner Falkenstein/Nuremberg or any Docker host)
+# Usage:
+#   cp .env.example .env  # fill production secrets, POSTGRES_PASSWORD, WORM_PROVIDER=r2, Stripe keys
+#   docker compose -f deploy/docker-compose.prod.yml up -d --build
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-openpo}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set strong POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-openpo}
+    volumes:
+      - pg_prod_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-openpo} -d ${POSTGRES_DB:-openpo}"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  db-migrate:
+    build:
+      context: ..
+      dockerfile: apps/api/Dockerfile
+      target: runner
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - ../.env
+    command: ["node", "dist/migrate.js"]
+
+  api:
+    build:
+      context: ..
+      dockerfile: apps/api/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db-migrate:
+        condition: service_completed_successfully
+    env_file:
+      - ../.env
+    environment:
+      NODE_ENV: production
+      PORT: "8787"
+      OPENPO_APP_BASE_URL: https://openpo.dev
+      OPENPO_PUBLIC_PORTAL_BASE_URL: https://po.openpo.dev
+      OPENPO_ALLOWED_ORIGINS: https://openpo.dev,https://www.openpo.dev,https://app.openpo.dev
+      OPENPO_ALLOWED_HOSTS: api.openpo.dev,mcp.openpo.dev
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8787/ready || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  web:
+    build:
+      context: ..
+      dockerfile: apps/web/Dockerfile
+      args:
+        NEXT_PUBLIC_OPENPO_API_URL: https://api.openpo.dev
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      NEXT_PUBLIC_OPENPO_API_URL: https://api.openpo.dev
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - api
+      - web
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      CADDY_TLS_EMAIL: ${CADDY_TLS_EMAIL:-ops@openpo.dev}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  pg_prod_data:
+  caddy_data:
+  caddy_config:

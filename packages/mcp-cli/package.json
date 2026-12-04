@@ -3,16 +3,33 @@
   "version": "2.0.0",
   "license": "MIT",
   "type": "module",
-  "description": "MIT-licensed stdio-to-Streamable-HTTP MCP CLI bridge for OpenPO v2.",
+  "description": "MIT-licensed stdio-to-Streamable-HTTP MCP CLI bridge for OpenPO v2 (agent spend guards, POs & EN 16931 3-way match).",
+  "homepage": "https://openpo.dev",
+  "bugs": {
+    "url": "https://github.com/subtract0/openpo/issues"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "openpo",
+    "procurement",
+    "xrechnung",
+    "zugferd",
+    "en16931",
+    "ai-agents"
+  ],
   "repository": {
     "type": "git",
     "url": "https://github.com/subtract0/openpo.git",
     "directory": "packages/mcp-cli"
   },
+  "publishConfig": {
+    "access": "public"
+  },
   "bin": {
     "openpo-mcp": "./dist/index.js"
   },
-  "files": ["dist", "LICENSE"],
+  "files": ["dist", "LICENSE", "README.md"],
   "scripts": {
     "build": "tsup src/index.ts --format esm --target node22 --clean",
     "typecheck": "tsc --noEmit"

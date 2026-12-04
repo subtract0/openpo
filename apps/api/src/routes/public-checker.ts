@@ -1,0 +1,113 @@
+import { Hono } from 'hono';
+import { inspectEn16931Invoice } from '@openpo/einvoice';
+import { createPortalRateLimit } from '../middleware/portal-guard';
+
+const MAX_PUBLIC_UPLOAD_BYTES = 2 * 1024 * 1024; // 2 MB strict cap for public inspector
+
+/**
+ * Stateless public EN 16931 / XRechnung / ZUGFeRD 3-Way Match & IBAN-Fraud Inspector.
+ * - Zero database writes, zero disk persistence, zero raw IBAN echo.
+ * - Rate-limited per IP (20 requests / 5 minutes) and bounded at 2 MB.
+ */
+export function createPublicCheckerRouter() {
+  const app = new Hono();
+
+  app.use('/api/v1/public/inspect-einvoice', createPortalRateLimit(20, 5 * 60_000));
+
+  app.post('/api/v1/public/inspect-einvoice', async (c) => {
+    const contentType = (c.req.header('content-type') ?? '').toLowerCase();
+    let bytes: Uint8Array;
+    let mimeType = 'application/xml';
+    let expectedIban: string | undefined;
+    let expectedPoNumber: string | undefined;
+    let expectedNetEur: string | undefined;
+    let expectedGrossEur: string | undefined;
+
+    if (contentType.includes('multipart/form-data')) {
+      const form = await c.req.formData();
+      const file = form.get('file');
+      if (!file || typeof file === 'string') {
+        return c.json({ error: 'MISSING_FILE_FIELD' }, 400);
+      }
+      if (file.size === 0 || file.size > MAX_PUBLIC_UPLOAD_BYTES) {
+        return c.json(
+          { error: 'FILE_SIZE_OUT_OF_RANGE', maxBytes: MAX_PUBLIC_UPLOAD_BYTES },
+          413
+        );
+      }
+      bytes = new Uint8Array(await file.arrayBuffer());
+      mimeType = file.type || (file.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'application/xml');
+      expectedIban = String(form.get('expectedIban') ?? '').trim() || undefined;
+      expectedPoNumber = String(form.get('expectedPoNumber') ?? '').trim() || undefined;
+      expectedNetEur = String(form.get('expectedNetEur') ?? '').trim() || undefined;
+      expectedGrossEur = String(form.get('expectedGrossEur') ?? '').trim() || undefined;
+    } else if (contentType.includes('application/json')) {
+      const body = (await c.req.json()) as {
+        xml?: string;
+        fileBase64?: string;
+        mimeType?: string;
+        expectedIban?: string;
+        expectedPoNumber?: string;
+        expectedNetEur?: string;
+        expectedGrossEur?: string;
+      };
+      if (body.fileBase64) {
+        const buf = Buffer.from(body.fileBase64, 'base64');
+        if (buf.byteLength === 0 || buf.byteLength > MAX_PUBLIC_UPLOAD_BYTES) {
+          return c.json(
+            { error: 'FILE_SIZE_OUT_OF_RANGE', maxBytes: MAX_PUBLIC_UPLOAD_BYTES },
+            413
+          );
+        }
+        bytes = new Uint8Array(buf);
+        mimeType = body.mimeType || 'application/pdf';
+      } else if (typeof body.xml === 'string' && body.xml.trim().length > 0) {
+        const buf = Buffer.from(body.xml, 'utf8');
+        if (buf.byteLength > MAX_PUBLIC_UPLOAD_BYTES) {
+          return c.json(
+            { error: 'FILE_SIZE_OUT_OF_RANGE', maxBytes: MAX_PUBLIC_UPLOAD_BYTES },
+            413
+          );
+        }
+        bytes = new Uint8Array(buf);
+        mimeType = 'application/xml';
+      } else {
+        return c.json({ error: 'MISSING_XML_OR_FILE_BASE64' }, 400);
+      }
+      expectedIban = body.expectedIban?.trim() || undefined;
+      expectedPoNumber = body.expectedPoNumber?.trim() || undefined;
+      expectedNetEur = body.expectedNetEur?.trim() || undefined;
+      expectedGrossEur = body.expectedGrossEur?.trim() || undefined;
+    } else {
+      const rawBuf = new Uint8Array(await c.req.arrayBuffer());
+      if (rawBuf.byteLength === 0 || rawBuf.byteLength > MAX_PUBLIC_UPLOAD_BYTES) {
+        return c.json(
+          { error: 'FILE_SIZE_OUT_OF_RANGE', maxBytes: MAX_PUBLIC_UPLOAD_BYTES },
+          413
+        );
+      }
+      bytes = rawBuf;
+      mimeType = contentType.includes('pdf') ? 'application/pdf' : 'application/xml';
+    }
+
+    try {
+      const report = await inspectEn16931Invoice(bytes, mimeType, {
+        expectedIban,
+        expectedPoNumber,
+        expectedNetEur,
+        expectedGrossEur,
+      });
+      return c.json(report, 200);
+    } catch (err) {
+      return c.json(
+        {
+          error: 'EINVOICE_INSPECTION_FAILED',
+          code: err instanceof Error ? err.message : 'PARSE_ERROR',
+        },
+        422
+      );
+    }
+  });
+
+  return app;
+}

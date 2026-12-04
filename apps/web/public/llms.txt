@@ -1,11 +1,15 @@
-# OpenPO v2
+# OpenPO v2 (openpo.dev)
 
-> Open-source (AGPLv3 core / MIT CLI) agent-first procurement intake, double-entry budget encumbrance, Purchase Orders, Ed25519 Spend Leases, and deterministic EN 16931 (XRechnung / ZUGFeRD) 3-way matching.
+> Open-source (AGPLv3 core / MIT CLI & SDK) agent-first procurement ledger, double-entry budget encumbrance, Purchase Orders, Ed25519 Spend Leases, and deterministic EN 16931 (XRechnung 3.0 / ZUGFeRD 2.4 / Factur-X) 3-way matching.
 
-## Quick Connect (MCP)
-- Streamable HTTP: https://mcp.openpo.dev/v1/mcp (Header: `Authorization: Bearer opo_live_...`)
+## Live Endpoints
+- Website & Pricing: https://openpo.dev
+- Free Public EN 16931 / IBAN-Fraud Checker: https://openpo.dev/check
+- Stateless Inspection API: POST https://api.openpo.dev/api/v1/public/inspect-einvoice
+- Streamable HTTP MCP: https://api.openpo.dev/v1/mcp (Header: `Authorization: Bearer opo_live_...`)
 - Stdio CLI (MIT): `OPENPO_API_KEY="opo_live_..." npx -y @openpo/mcp`
 - Discovery JSON: https://openpo.dev/.well-known/openpo.json
+- Source Code: https://github.com/subtract0/openpo
 
 ## Core Rules for Autonomous Agents
 - All money amounts are integer minor units (`"400000"` = 4,000.00 EUR). Never pass decimals.

@@ -1,0 +1,532 @@
+import {
+  parseEn16931Document,
+  sha256Iban,
+  decimalToScaledBigInt,
+  type CanonicalInvoice,
+  type En16931SourceFormat,
+} from './parser';
+
+export type InspectionCheckStatus = 'pass' | 'warn' | 'fail' | 'skipped';
+
+export interface InspectionCheck {
+  code: string;
+  title: string;
+  status: InspectionCheckStatus;
+  detail: string;
+}
+
+export interface InspectInvoiceOptions {
+  expectedIban?: string;
+  expectedPoNumber?: string;
+  expectedNetEur?: string;
+  expectedGrossEur?: string;
+  tolerancePct?: number;
+}
+
+export interface InvoiceInspectionReport {
+  verdict: 'PASS' | 'PASS_WITH_WARNINGS' | 'HALT_FRAUD_RISK' | 'FAIL_COMPLIANCE';
+  fraudRisk: boolean;
+  sourceFormat: En16931SourceFormat;
+  profileUrn: string | null;
+  invoiceNumber: string;
+  invoiceTypeCode: string;
+  isCreditNote: boolean;
+  precedingInvoiceNumber: string | null;
+  issueDate: string;
+  currency: string;
+  buyerReference: string | null;
+  poReferenceRaw: string | null;
+  sellerVatId: string | null;
+  sellerIbanSha256Prefix: string | null;
+  rawXmlSha256: string;
+  totals: {
+    netMinor: string;
+    netFormatted: string;
+    vatMinor: string;
+    vatFormatted: string;
+    grossMinor: string;
+    grossFormatted: string;
+    allowancesMinor: string;
+    chargesMinor: string;
+  };
+  lineCount: number;
+  lines: Array<{
+    invoiceLineId: string;
+    poLineRef: number | null;
+    sku: string | null;
+    description: string;
+    uomCode: string | null;
+    qtyFormatted: string;
+    unitPriceFormatted: string;
+    lineNetFormatted: string;
+  }>;
+  checks: InspectionCheck[];
+  gobdSummary: {
+    structuredFormatCompliant: boolean;
+    retentionYearsRequired: number;
+    wormFingerprintSha256: string;
+  };
+}
+
+export function formatMinorUnits(minor: bigint): string {
+  const neg = minor < 0n;
+  const abs = neg ? -minor : minor;
+  const whole = abs / 100n;
+  const cents = (abs % 100n).toString().padStart(2, '0');
+  return `${neg ? '-' : ''}${whole.toString()}.${cents}`;
+}
+
+export function formatMicroUnits(micro: bigint): string {
+  const neg = micro < 0n;
+  const abs = neg ? -micro : micro;
+  const whole = abs / 1_000_000n;
+  const frac = (abs % 1_000_000n).toString().padStart(6, '0').replace(/0+$/, '');
+  return `${neg ? '-' : ''}${whole.toString()}${frac ? `.${frac}` : ''}`;
+}
+
+function roundHalfUpLineNet(qtyMicro: bigint, unitPriceMinor: bigint): bigint {
+  const prod = qtyMicro * unitPriceMinor;
+  const neg = prod < 0n;
+  const abs = neg ? -prod : prod;
+  const rounded = (abs + 500_000n) / 1_000_000n;
+  return neg ? -rounded : rounded;
+}
+
+function evaluateChecks(
+  inv: CanonicalInvoice,
+  options: InspectInvoiceOptions
+): { checks: InspectionCheck[]; fraudRisk: boolean; complianceFailed: boolean } {
+  const checks: InspectionCheck[] = [];
+  let fraudRisk = false;
+  let complianceFailed = false;
+
+  // 1. Structured EN 16931 / German 2027 E-Rechnung format check
+  checks.push({
+    code: 'EN16931_FORMAT',
+    title: 'EN 16931 Structured E-Invoice (XRechnung / ZUGFeRD / Factur-X)',
+    status: 'pass',
+    detail: `Parsed ${inv.sourceFormat} (${inv.profileUrn ?? 'standard profile'}) with ${inv.lines.length} line item(s) and zero LLM math.`,
+  });
+
+  // 2. BR-CO-10: Sum of line net amounts - allowances + charges == header net
+  const lineSumMinor = inv.lines.reduce((acc, l) => acc + l.lineNetMinor, 0n);
+  const expectedHeaderNet = lineSumMinor - inv.docAllowancesMinor + inv.docChargesMinor;
+  const netDiff = inv.totalNetMinor - expectedHeaderNet;
+  const absNetDiff = netDiff < 0n ? -netDiff : netDiff;
+
+  if (absNetDiff <= 1n) {
+    checks.push({
+      code: 'BR_CO_10_13_NET_SUM',
+      title: 'BR-CO-10 / BR-CO-13 Line Sum Reconciliation',
+      status: 'pass',
+      detail: `Line sum (${formatMinorUnits(lineSumMinor)}) - allowances (${formatMinorUnits(inv.docAllowancesMinor)}) + charges (${formatMinorUnits(inv.docChargesMinor)}) matches header net ${formatMinorUnits(inv.totalNetMinor)} ${inv.currency}.`,
+    });
+  } else {
+    complianceFailed = true;
+    checks.push({
+      code: 'BR_CO_10_13_NET_SUM',
+      title: 'BR-CO-10 / BR-CO-13 Line Sum Reconciliation',
+      status: 'fail',
+      detail: `Header net (${formatMinorUnits(inv.totalNetMinor)}) does not equal line sum net (${formatMinorUnits(expectedHeaderNet)}): variance of ${formatMinorUnits(netDiff)} ${inv.currency}.`,
+    });
+  }
+
+  // 3. Per-line qty * unitPrice sanity check
+  const suspiciousLines: string[] = [];
+  for (const line of inv.lines) {
+    const calc = roundHalfUpLineNet(line.qtyInvoicedMicro, line.unitPriceMinor);
+    const diff = line.lineNetMinor - calc;
+    const absDiff = diff < 0n ? -diff : diff;
+    if (absDiff > 2n) {
+      suspiciousLines.push(
+        `Line ${line.invoiceLineId}: qty ${formatMicroUnits(line.qtyInvoicedMicro)} × ${formatMinorUnits(line.unitPriceMinor)} = ${formatMinorUnits(calc)}, stated ${formatMinorUnits(line.lineNetMinor)}`
+      );
+    }
+  }
+  if (suspiciousLines.length === 0) {
+    checks.push({
+      code: 'LINE_UNIT_MATH',
+      title: 'Deterministic Line Quantity × Unit Price Check',
+      status: 'pass',
+      detail: `All ${inv.lines.length} invoice line(s) reconcile within €0.02 rounding tolerance.`,
+    });
+  } else {
+    checks.push({
+      code: 'LINE_UNIT_MATH',
+      title: 'Deterministic Line Quantity × Unit Price Check',
+      status: 'warn',
+      detail: `Line-level arithmetic difference (check line allowances/charges): ${suspiciousLines.slice(0, 3).join('; ')}.`,
+    });
+  }
+
+  // 4. BR-CO-15: Header Net + VAT == Gross
+  const expectedGross = inv.totalNetMinor + inv.totalVatMinor;
+  if (expectedGross === inv.totalGrossMinor) {
+    checks.push({
+      code: 'BR_CO_15_GROSS_MATH',
+      title: 'BR-CO-15 Gross Total = Net + VAT',
+      status: 'pass',
+      detail: `${formatMinorUnits(inv.totalNetMinor)} + ${formatMinorUnits(inv.totalVatMinor)} VAT = ${formatMinorUnits(inv.totalGrossMinor)} ${inv.currency}.`,
+    });
+  } else {
+    complianceFailed = true;
+    checks.push({
+      code: 'BR_CO_15_GROSS_MATH',
+      title: 'BR-CO-15 Gross Total = Net + VAT',
+      status: 'fail',
+      detail: `Tampered or malformed total: Net (${formatMinorUnits(inv.totalNetMinor)}) + VAT (${formatMinorUnits(inv.totalVatMinor)}) = ${formatMinorUnits(expectedGross)}, but stated gross is ${formatMinorUnits(inv.totalGrossMinor)} ${inv.currency}.`,
+    });
+  }
+
+  // 5. Mandatory German B2B tax & payment hygiene (VAT ID + IBAN present)
+  if (inv.sellerVatId && inv.sellerIbanHash) {
+    checks.push({
+      code: 'SELLER_IDENTITY_FIELDS',
+      title: 'Seller VAT ID & Payment IBAN Presence',
+      status: 'pass',
+      detail: `Seller VAT ID (${inv.sellerVatId}) and SHA-256 IBAN fingerprint present.`,
+    });
+  } else {
+    checks.push({
+      code: 'SELLER_IDENTITY_FIELDS',
+      title: 'Seller VAT ID & Payment IBAN Presence',
+      status: 'warn',
+      detail: `Missing ${!inv.sellerVatId ? 'Seller VAT ID' : ''}${!inv.sellerVatId && !inv.sellerIbanHash ? ' and ' : ''}${!inv.sellerIbanHash ? 'Payment IBAN' : ''}.`,
+    });
+  }
+
+  // 6. Optional IBAN-Swap BEC Fraud Gate
+  const cleanExpectedIban = options.expectedIban?.replace(/\s+/g, '').toUpperCase() ?? '';
+  if (cleanExpectedIban.length > 0) {
+    if (!inv.sellerIbanHash) {
+      fraudRisk = true;
+      checks.push({
+        code: 'CRITICAL_IBAN_MISSING',
+        title: 'Vendor IBAN-Swap Fraud Gate',
+        status: 'fail',
+        detail: 'Expected verified vendor IBAN, but invoice contains no IBAN.',
+      });
+    } else {
+      const expectedHash = sha256Iban(cleanExpectedIban);
+      if (expectedHash === inv.sellerIbanHash) {
+        checks.push({
+          code: 'VENDOR_IBAN_VERIFIED',
+          title: 'Vendor IBAN-Swap Fraud Gate',
+          status: 'pass',
+          detail: `Invoice IBAN SHA-256 (${inv.sellerIbanHash.slice(0, 12)}…) matches verified vendor master record.`,
+        });
+      } else {
+        fraudRisk = true;
+        checks.push({
+          code: 'CRITICAL_IBAN_MISMATCH',
+          title: 'Vendor IBAN-Swap Fraud Gate',
+          status: 'fail',
+          detail: `PAYMENT HALTED: Invoice IBAN fingerprint (${inv.sellerIbanHash.slice(0, 12)}…) does NOT match expected vendor IBAN (${expectedHash.slice(0, 12)}…). Possible BEC / invoice-hijack attack.`,
+        });
+      }
+    }
+  } else {
+    checks.push({
+      code: 'VENDOR_IBAN_VERIFIED',
+      title: 'Vendor IBAN-Swap Fraud Gate',
+      status: 'skipped',
+      detail: 'Provide an expected vendor IBAN to test real-time BEC IBAN-swap detection.',
+    });
+  }
+
+  // 7. Optional PO Reference (BT-13) check
+  const cleanExpectedPo = options.expectedPoNumber?.trim() ?? '';
+  if (cleanExpectedPo.length > 0) {
+    if (inv.poReferenceRaw && inv.poReferenceRaw.trim().toUpperCase() === cleanExpectedPo.toUpperCase()) {
+      checks.push({
+        code: 'PO_REFERENCE_MATCH',
+        title: 'BT-13 Purchase Order Binding',
+        status: 'pass',
+        detail: `Invoice BT-13 reference (${inv.poReferenceRaw}) matches expected PO ${cleanExpectedPo}.`,
+      });
+    } else {
+      complianceFailed = true;
+      checks.push({
+        code: 'PO_REFERENCE_MISMATCH',
+        title: 'BT-13 Purchase Order Binding',
+        status: 'fail',
+        detail: `Expected PO ${cleanExpectedPo}, found ${inv.poReferenceRaw ?? 'none'}.`,
+      });
+    }
+  }
+
+  // 8. Optional PO Net / Gross Variance check
+  const tolPct = Math.min(Math.max(options.tolerancePct ?? 2, 0), 25);
+  const tolBps = BigInt(Math.round(tolPct * 100));
+
+  if (options.expectedNetEur && options.expectedNetEur.trim().length > 0) {
+    const expNet = decimalToScaledBigInt(options.expectedNetEur, 2);
+    const diff = inv.totalNetMinor - expNet;
+    const absDiff = diff < 0n ? -diff : diff;
+    const maxAllowed = (expNet < 0n ? -expNet : expNet) * tolBps / 10_000n;
+    if (absDiff <= maxAllowed) {
+      checks.push({
+        code: 'PO_NET_TOLERANCE',
+        title: `PO Net Total Check (±${tolPct}% tolerance)`,
+        status: 'pass',
+        detail: `Invoice net ${formatMinorUnits(inv.totalNetMinor)} is within ±${tolPct}% of expected PO net ${formatMinorUnits(expNet)} ${inv.currency}.`,
+      });
+    } else {
+      fraudRisk = true;
+      checks.push({
+        code: 'HEADER_NET_VARIANCE',
+        title: `PO Net Total Check (±${tolPct}% tolerance)`,
+        status: 'fail',
+        detail: `Invoice net ${formatMinorUnits(inv.totalNetMinor)} exceeds expected PO net ${formatMinorUnits(expNet)} by ${formatMinorUnits(diff)} ${inv.currency}.`,
+      });
+    }
+  }
+
+  if (options.expectedGrossEur && options.expectedGrossEur.trim().length > 0) {
+    const expGross = decimalToScaledBigInt(options.expectedGrossEur, 2);
+    const diff = inv.totalGrossMinor - expGross;
+    const absDiff = diff < 0n ? -diff : diff;
+    const maxAllowed = (expGross < 0n ? -expGross : expGross) * tolBps / 10_000n;
+    if (absDiff <= maxAllowed) {
+      checks.push({
+        code: 'PO_GROSS_TOLERANCE',
+        title: `PO Gross Total Check (±${tolPct}% tolerance)`,
+        status: 'pass',
+        detail: `Invoice gross ${formatMinorUnits(inv.totalGrossMinor)} is within ±${tolPct}% of expected ${formatMinorUnits(expGross)} ${inv.currency}.`,
+      });
+    } else {
+      fraudRisk = true;
+      checks.push({
+        code: 'HEADER_GROSS_VARIANCE',
+        title: `PO Gross Total Check (±${tolPct}% tolerance)`,
+        status: 'fail',
+        detail: `Invoice gross ${formatMinorUnits(inv.totalGrossMinor)} deviates from expected ${formatMinorUnits(expGross)} by ${formatMinorUnits(diff)} ${inv.currency}.`,
+      });
+    }
+  }
+
+  return { checks, fraudRisk, complianceFailed };
+}
+
+export async function inspectEn16931Invoice(
+  bytes: Uint8Array,
+  mimeType: string,
+  options: InspectInvoiceOptions = {}
+): Promise<InvoiceInspectionReport> {
+  const inv = await parseEn16931Document(bytes, mimeType);
+  const { checks, fraudRisk, complianceFailed } = evaluateChecks(inv, options);
+
+  const hasWarn = checks.some((c) => c.status === 'warn');
+  const verdict: InvoiceInspectionReport['verdict'] = fraudRisk
+    ? 'HALT_FRAUD_RISK'
+    : complianceFailed
+      ? 'FAIL_COMPLIANCE'
+      : hasWarn
+        ? 'PASS_WITH_WARNINGS'
+        : 'PASS';
+
+  return {
+    verdict,
+    fraudRisk,
+    sourceFormat: inv.sourceFormat,
+    profileUrn: inv.profileUrn,
+    invoiceNumber: inv.invoiceNumber,
+    invoiceTypeCode: inv.invoiceTypeCode,
+    isCreditNote: inv.invoiceTypeCode === '381',
+    precedingInvoiceNumber: inv.precedingInvoiceNumber,
+    issueDate: inv.issueDate,
+    currency: inv.currency,
+    buyerReference: inv.buyerReference,
+    poReferenceRaw: inv.poReferenceRaw,
+    sellerVatId: inv.sellerVatId,
+    sellerIbanSha256Prefix: inv.sellerIbanHash ? inv.sellerIbanHash.slice(0, 16) : null,
+    rawXmlSha256: inv.rawXmlSha256,
+    totals: {
+      netMinor: inv.totalNetMinor.toString(),
+      netFormatted: formatMinorUnits(inv.totalNetMinor),
+      vatMinor: inv.totalVatMinor.toString(),
+      vatFormatted: formatMinorUnits(inv.totalVatMinor),
+      grossMinor: inv.totalGrossMinor.toString(),
+      grossFormatted: formatMinorUnits(inv.totalGrossMinor),
+      allowancesMinor: inv.docAllowancesMinor.toString(),
+      chargesMinor: inv.docChargesMinor.toString(),
+    },
+    lineCount: inv.lines.length,
+    lines: inv.lines.map((l) => ({
+      invoiceLineId: l.invoiceLineId,
+      poLineRef: l.poLineRef,
+      sku: l.sku,
+      description: l.description,
+      uomCode: l.uomCode,
+      qtyFormatted: formatMicroUnits(l.qtyInvoicedMicro),
+      unitPriceFormatted: formatMinorUnits(l.unitPriceMinor),
+      lineNetFormatted: formatMinorUnits(l.lineNetMinor),
+    })),
+    checks,
+    gobdSummary: {
+      structuredFormatCompliant: !complianceFailed,
+      retentionYearsRequired: 8,
+      wormFingerprintSha256: inv.rawXmlSha256,
+    },
+  };
+}
+
+export const DEMO_EN16931_SAMPLES = {
+  cleanXrechnung: {
+    id: 'clean-xrechnung',
+    label: 'Clean XRechnung 3.0 (Pass)',
+    expectedIban: 'DE89370400440532013000',
+    expectedPoNumber: 'PO-2027-00042',
+    expectedNetEur: '2000.00',
+    filename: '01-clean-xrechnung-3.0.xml',
+    mimeType: 'application/xml',
+    xml: `<?xml version="1.0" encoding="UTF-8"?>
+<Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"
+  xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"
+  xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2">
+  <cbc:CustomizationID>urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0</cbc:CustomizationID>
+  <cbc:ID>RE-2027-1042</cbc:ID>
+  <cbc:IssueDate>2027-01-12</cbc:IssueDate>
+  <cbc:InvoiceTypeCode>380</cbc:InvoiceTypeCode>
+  <cbc:DocumentCurrencyCode>EUR</cbc:DocumentCurrencyCode>
+  <cbc:BuyerReference>991-00042-88</cbc:BuyerReference>
+  <cac:OrderReference><cbc:ID>PO-2027-00042</cbc:ID></cac:OrderReference>
+  <cac:AccountingSupplierParty>
+    <cac:Party>
+      <cac:PartyTaxScheme>
+        <cbc:CompanyID>DE298765432</cbc:CompanyID>
+        <cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme>
+      </cac:PartyTaxScheme>
+    </cac:Party>
+  </cac:AccountingSupplierParty>
+  <cac:PaymentMeans>
+    <cbc:PaymentMeansCode>58</cbc:PaymentMeansCode>
+    <cac:PayeeFinancialAccount><cbc:ID>DE89370400440532013000</cbc:ID></cac:PayeeFinancialAccount>
+  </cac:PaymentMeans>
+  <cac:TaxTotal><cbc:TaxAmount currencyID="EUR">380.00</cbc:TaxAmount></cac:TaxTotal>
+  <cac:LegalMonetaryTotal>
+    <cbc:LineExtensionAmount currencyID="EUR">2000.00</cbc:LineExtensionAmount>
+    <cbc:TaxExclusiveAmount currencyID="EUR">2000.00</cbc:TaxExclusiveAmount>
+    <cbc:TaxInclusiveAmount currencyID="EUR">2380.00</cbc:TaxInclusiveAmount>
+    <cbc:PayableAmount currencyID="EUR">2380.00</cbc:PayableAmount>
+  </cac:LegalMonetaryTotal>
+  <cac:InvoiceLine>
+    <cbc:ID>1</cbc:ID>
+    <cbc:InvoicedQuantity unitCode="HUR">10</cbc:InvoicedQuantity>
+    <cbc:LineExtensionAmount currencyID="EUR">2000.00</cbc:LineExtensionAmount>
+    <cac:OrderLineReference><cbc:LineID>1</cbc:LineID></cac:OrderLineReference>
+    <cac:Item>
+      <cbc:Name>CNC Precision Enclosure Batch (EN 16931)</cbc:Name>
+      <cac:SellersItemIdentification><cbc:ID>CNC-2027-A</cbc:ID></cac:SellersItemIdentification>
+    </cac:Item>
+    <cac:Price><cbc:PriceAmount currencyID="EUR">200.00</cbc:PriceAmount></cac:Price>
+  </cac:InvoiceLine>
+</Invoice>`,
+  },
+  fraudIbanSwap: {
+    id: 'fraud-iban-swap',
+    label: 'BEC IBAN-Swap Attack (Halted)',
+    expectedIban: 'DE89370400440532013000',
+    expectedPoNumber: 'PO-2027-00042',
+    expectedNetEur: '2000.00',
+    filename: '02-fraud-iban-swap.xml',
+    mimeType: 'application/xml',
+    xml: `<?xml version="1.0" encoding="UTF-8"?>
+<Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"
+  xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"
+  xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2">
+  <cbc:CustomizationID>urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0</cbc:CustomizationID>
+  <cbc:ID>RE-2027-1042-REV</cbc:ID>
+  <cbc:IssueDate>2027-01-12</cbc:IssueDate>
+  <cbc:InvoiceTypeCode>380</cbc:InvoiceTypeCode>
+  <cbc:DocumentCurrencyCode>EUR</cbc:DocumentCurrencyCode>
+  <cbc:BuyerReference>991-00042-88</cbc:BuyerReference>
+  <cac:OrderReference><cbc:ID>PO-2027-00042</cbc:ID></cac:OrderReference>
+  <cac:AccountingSupplierParty>
+    <cac:Party>
+      <cac:PartyTaxScheme>
+        <cbc:CompanyID>DE298765432</cbc:CompanyID>
+        <cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme>
+      </cac:PartyTaxScheme>
+    </cac:Party>
+  </cac:AccountingSupplierParty>
+  <cac:PaymentMeans>
+    <cbc:PaymentMeansCode>58</cbc:PaymentMeansCode>
+    <cac:PayeeFinancialAccount><cbc:ID>DE02500105170137075030</cbc:ID></cac:PayeeFinancialAccount>
+  </cac:PaymentMeans>
+  <cac:TaxTotal><cbc:TaxAmount currencyID="EUR">494.00</cbc:TaxAmount></cac:TaxTotal>
+  <cac:LegalMonetaryTotal>
+    <cbc:LineExtensionAmount currencyID="EUR">2600.00</cbc:LineExtensionAmount>
+    <cbc:TaxExclusiveAmount currencyID="EUR">2600.00</cbc:TaxExclusiveAmount>
+    <cbc:TaxInclusiveAmount currencyID="EUR">3094.00</cbc:TaxInclusiveAmount>
+    <cbc:PayableAmount currencyID="EUR">3094.00</cbc:PayableAmount>
+  </cac:LegalMonetaryTotal>
+  <cac:InvoiceLine>
+    <cbc:ID>1</cbc:ID>
+    <cbc:InvoicedQuantity unitCode="HUR">10</cbc:InvoicedQuantity>
+    <cbc:LineExtensionAmount currencyID="EUR">2600.00</cbc:LineExtensionAmount>
+    <cac:OrderLineReference><cbc:LineID>1</cbc:LineID></cac:OrderLineReference>
+    <cac:Item>
+      <cbc:Name>CNC Precision Enclosure Batch (Updated Bank Details)</cbc:Name>
+      <cac:SellersItemIdentification><cbc:ID>CNC-2027-A</cbc:ID></cac:SellersItemIdentification>
+    </cac:Item>
+    <cac:Price><cbc:PriceAmount currencyID="EUR">260.00</cbc:PriceAmount></cac:Price>
+  </cac:InvoiceLine>
+</Invoice>`,
+  },
+  mathTamperedCii: {
+    id: 'math-tampered-cii',
+    label: 'Tampered ZUGFeRD/CII Math (Failed)',
+    expectedIban: 'DE89370400440532013000',
+    expectedPoNumber: 'PO-2027-00099',
+    expectedNetEur: '1000.00',
+    filename: '03-tampered-cii-br-co-15.xml',
+    mimeType: 'application/xml',
+    xml: `<?xml version="1.0" encoding="UTF-8"?>
+<rsm:CrossIndustryInvoice xmlns:rsm="urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100"
+  xmlns:ram="urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100"
+  xmlns:udt="urn:un:unece:uncefact:data:standard:UnqualifiedDataType:100">
+  <rsm:ExchangedDocumentContext>
+    <ram:GuidelineSpecifiedDocumentContextParameter>
+      <ram:ID>urn:cen.eu:en16931:2017#conformant#urn:factur-x.eu:1p0:extended</ram:ID>
+    </ram:GuidelineSpecifiedDocumentContextParameter>
+  </rsm:ExchangedDocumentContext>
+  <rsm:ExchangedDocument>
+    <ram:ID>ZF-2027-9001</ram:ID>
+    <ram:TypeCode>380</ram:TypeCode>
+    <ram:IssueDateTime><udt:DateTimeString format="102">20270115</udt:DateTimeString></ram:IssueDateTime>
+  </rsm:ExchangedDocument>
+  <rsm:SupplyChainTradeTransaction>
+    <ram:IncludedSupplyChainTradeLineItem>
+      <ram:AssociatedDocumentLineDocument><ram:LineID>1</ram:LineID></ram:AssociatedDocumentLineDocument>
+      <ram:SpecifiedTradeProduct><ram:Name>Cloud Security Retainer</ram:Name></ram:SpecifiedTradeProduct>
+      <ram:SpecifiedLineTradeAgreement>
+        <ram:BuyerOrderReferencedDocument><ram:LineID>1</ram:LineID></ram:BuyerOrderReferencedDocument>
+        <ram:NetPriceProductTradePrice><ram:ChargeAmount>1000.00</ram:ChargeAmount></ram:NetPriceProductTradePrice>
+      </ram:SpecifiedLineTradeAgreement>
+      <ram:SpecifiedLineTradeDelivery><ram:BilledQuantity unitCode="C62">1</ram:BilledQuantity></ram:SpecifiedLineTradeDelivery>
+      <ram:SpecifiedLineTradeSettlement>
+        <ram:SpecifiedTradeSettlementLineMonetarySummation><ram:LineTotalAmount>1000.00</ram:LineTotalAmount></ram:SpecifiedTradeSettlementLineMonetarySummation>
+      </ram:SpecifiedLineTradeSettlement>
+    </ram:IncludedSupplyChainTradeLineItem>
+    <ram:ApplicableHeaderTradeAgreement>
+      <ram:SellerTradeParty>
+        <ram:SpecifiedTaxRegistration><ram:ID schemeID="VA">DE298765432</ram:ID></ram:SpecifiedTaxRegistration>
+      </ram:SellerTradeParty>
+      <ram:BuyerOrderReferencedDocument><ram:IssuerAssignedID>PO-2027-00099</ram:IssuerAssignedID></ram:BuyerOrderReferencedDocument>
+    </ram:ApplicableHeaderTradeAgreement>
+    <ram:ApplicableHeaderTradeSettlement>
+      <ram:InvoiceCurrencyCode>EUR</ram:InvoiceCurrencyCode>
+      <ram:SpecifiedTradeSettlementPaymentMeans>
+        <ram:PayeePartyCreditorFinancialAccount><ram:IBANID>DE89370400440532013000</ram:IBANID></ram:PayeePartyCreditorFinancialAccount>
+      </ram:SpecifiedTradeSettlementPaymentMeans>
+      <ram:SpecifiedTradeSettlementHeaderMonetarySummation>
+        <ram:TaxBasisTotalAmount>1000.00</ram:TaxBasisTotalAmount>
+        <ram:TaxTotalAmount currencyID="EUR">190.00</ram:TaxTotalAmount>
+        <ram:GrandTotalAmount>1490.00</ram:GrandTotalAmount>
+      </ram:SpecifiedTradeSettlementHeaderMonetarySummation>
+    </ram:ApplicableHeaderTradeSettlement>
+  </rsm:SupplyChainTradeTransaction>
+</rsm:CrossIndustryInvoice>`,
+  },
+} as const;

@@ -1,0 +1,34 @@
+app = "openpo-api"
+primary_region = "fra"
+
+[build]
+  dockerfile = "../apps/api/Dockerfile"
+
+[env]
+  NODE_ENV = "production"
+  PORT = "8787"
+  OPENPO_APP_BASE_URL = "https://openpo.dev"
+  OPENPO_PUBLIC_PORTAL_BASE_URL = "https://po.openpo.dev"
+  OPENPO_ALLOWED_ORIGINS = "https://openpo.dev,https://www.openpo.dev,https://app.openpo.dev"
+  OPENPO_ALLOWED_HOSTS = "api.openpo.dev,mcp.openpo.dev"
+
+[deploy]
+  release_command = "node dist/migrate.js"
+
+[http_service]
+  internal_port = 8787
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    grace_period = "15s"
+    interval = "20s"
+    method = "GET"
+    path = "/ready"
+    timeout = "5s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"

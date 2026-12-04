@@ -3,11 +3,28 @@
   "version": "2.0.0",
   "license": "MIT",
   "type": "module",
-  "description": "MIT-licensed zero-dependency OpenPO v2 protocol constants and offline Ed25519 Spend Lease verifier.",
+  "description": "MIT-licensed zero-dependency OpenPO v2 offline Ed25519 Spend Lease verifier & Supplier Portal client.",
+  "homepage": "https://openpo.dev",
+  "bugs": {
+    "url": "https://github.com/subtract0/openpo/issues"
+  },
+  "keywords": [
+    "openpo",
+    "ed25519",
+    "spend-lease",
+    "procurement",
+    "en16931",
+    "xrechnung",
+    "zugferd",
+    "ai-agents"
+  ],
   "repository": {
     "type": "git",
     "url": "https://github.com/subtract0/openpo.git",
     "directory": "packages/sdk"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -18,7 +35,7 @@
       "default": "./dist/index.js"
     }
   },
-  "files": ["dist", "LICENSE"],
+  "files": ["dist", "LICENSE", "README.md"],
   "scripts": {
     "build": "tsup src/index.ts --format esm --dts --clean",
     "typecheck": "tsc --noEmit"

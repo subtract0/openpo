@@ -4,9 +4,21 @@ const PRIMARY_HOSTS = new Set([
   'openpo.dev',
   'www.openpo.dev',
   'app.openpo.dev',
-  'localhost:3000',
-  '127.0.0.1:3000',
+  'openpo-web.fly.dev',
 ]);
+
+function isPrimaryHost(rawHost: string): boolean {
+  const host = rawHost.toLowerCase().trim();
+  const hostname = host.split(':')[0] ?? '';
+  if (PRIMARY_HOSTS.has(host) || PRIMARY_HOSTS.has(hostname)) return true;
+  if (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1') return true;
+  if (host.endsWith('.vercel.app')) return true;
+  const extra = (process.env.OPENPO_PRIMARY_HOSTS ?? '')
+    .split(',')
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean);
+  return extra.includes(host) || extra.includes(hostname);
+}
 
 export function middleware(req: NextRequest) {
   const host = (req.headers.get('host') ?? '').toLowerCase();
@@ -24,7 +36,7 @@ export function middleware(req: NextRequest) {
   }
 
   // On po.openpo.dev or any white-label customer domain (po.acme.de), restrict strictly to /o/* routes
-  if (!PRIMARY_HOSTS.has(host) && !host.endsWith('.vercel.app')) {
+  if (!isPrimaryHost(host)) {
     if (
       pathname.startsWith('/o/') ||
       pathname.startsWith('/_next/') ||
