@@ -5,9 +5,9 @@ import { S3Client } from '@aws-sdk/client-s3';
 export function createPortalCors(allowedOrigin: string): MiddlewareHandler {
   return cors({
     origin: allowedOrigin.split(',').map((s) => s.trim()),
-    allowMethods: ['GET', 'POST', 'OPTIONS'],
+    allowMethods: ['GET', 'POST', 'PUT', 'OPTIONS'],
     allowHeaders: ['Content-Type', 'Authorization', 'Mcp-Session-Id'],
-    exposeHeaders: ['Mcp-Session-Id'],
+    exposeHeaders: ['Mcp-Session-Id', 'X-Request-Id'],
     maxAge: 600,
   });
 }

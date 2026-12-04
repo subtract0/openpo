@@ -1,4 +1,6 @@
+import crypto from 'node:crypto';
 import { Hono } from 'hono';
+import { sql } from 'drizzle-orm';
 import { ZodError } from 'zod';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import * as schema from '@openpo/db';
@@ -71,6 +73,19 @@ export function createOpenPoApp(deps: OpenPoAppDeps) {
     return c.json({ error: 'INTERNAL_SERVER_ERROR' }, 500);
   });
 
+  // Pass 9: Baseline HTTP security headers & request-id correlation on every response
+  app.use('*', async (c, next) => {
+    const reqId = c.req.header('x-request-id')?.slice(0, 64) || crypto.randomUUID();
+    await next();
+    c.header('x-request-id', reqId);
+    c.header('x-content-type-options', 'nosniff');
+    c.header('x-frame-options', 'DENY');
+    c.header('referrer-policy', 'no-referrer');
+    if (c.req.path.startsWith('/api/') || c.req.path.startsWith('/v1/')) {
+      c.header('cache-control', 'no-store');
+    }
+  });
+
   // Pass 6 Fix #2: Wildcard CORS (credentials: false) strictly on /portal/o/* for customer CNAME domains
   app.use('/portal/o/*', createPublicSupplierPortalCors());
   app.use('/portal/o/*', createPortalRateLimit(25, 5 * 60_000));
@@ -88,6 +103,21 @@ export function createOpenPoApp(deps: OpenPoAppDeps) {
       version: OPENPO_VERSION,
     })
   );
+
+  // Pass 9: Database-backed readiness probe for Fly.io / Kubernetes load balancers
+  app.get('/ready', async (c) => {
+    try {
+      await deps.db.execute(sql`SELECT 1`);
+      return c.json({
+        ok: true,
+        db: 'connected',
+        edition: deps.eeStatus.mode,
+        version: OPENPO_VERSION,
+      });
+    } catch {
+      return c.json({ ok: false, db: 'unreachable' }, 503);
+    }
+  });
 
   const authenticateBearer = deps.authenticateBearer ?? createDbBearerAuthenticator(deps.db);
   const authenticateHuman = deps.authenticateHuman ?? createHumanAdminAuthenticator(deps.db);

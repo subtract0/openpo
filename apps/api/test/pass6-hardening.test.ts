@@ -148,9 +148,13 @@ describe('OpenPO v2 API Pass 6 Hardening Suite', () => {
           : null,
     });
 
-    // 1. Health endpoint
+    // 1. Health endpoint + baseline security headers & request-id correlation
     const healthRes = await app.request('/health');
     expect(healthRes.status).toBe(200);
+    expect(healthRes.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(healthRes.headers.get('x-frame-options')).toBe('DENY');
+    expect(healthRes.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(healthRes.headers.get('x-request-id')).toBeTruthy();
     const health = (await healthRes.json()) as { ok: boolean; edition: string; version: string };
     expect(health).toEqual({
       ok: true,
@@ -158,6 +162,11 @@ describe('OpenPO v2 API Pass 6 Hardening Suite', () => {
       ee_features: [],
       version: '2.0.0',
     });
+
+    // /ready returns 503 when DB is unreachable (mocked empty db)
+    const readyDown = await app.request('/ready');
+    expect(readyDown.status).toBe(503);
+    expect(((await readyDown.json()) as { ok: boolean }).ok).toBe(false);
 
     // 2. Unauthenticated MCP blocked with 401
     const unauthMcp = await app.request('/v1/mcp', {

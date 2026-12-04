@@ -23,17 +23,17 @@ OpenPO v2 is an AGPLv3 procurement ledger with a **10-tool MIT MCP client** (`np
 * **Anti-Smurfing, Scoped Keys & Ed25519 Spend Leases:** Blocks rogue or prompt-injected agents from splitting purchases past single-PO, rolling 24h, and 7-day same-vendor velocity caps (row-locked per agent policy). Supports `mcp:read` / `mcp:write` key scoping and instant revocation; requisition approvals and PO issuance execute inside one atomic transaction.
 * **Deterministic EN 16931 3-Way Match (Zero LLM Math):** Extracts UBL 2.1, CII, and ZUGFeRD/Factur-X PDF/A-3 XML (with entity-expansion DoS protection, cycle-safe `/Kids` name-tree traversal, and BT-149 `BaseQuantity` scaling), enforces EN 16931 BR-CO-10/BR-CO-13/BR-CO-15 line, net, and gross arithmetic invariants, verifies vendor VAT & SHA-256 IBAN against fraud swaps, binds public supplier uploads to their PO token, enforces cumulative receipt & credit-note ceilings, and writes immutably to 8-year WORM storage (Cloudflare R2 EU Bucket Lock, S3/MinIO Compliance Object Lock, or read-only `local_fs` for CI/dev).
 * **Two-Sided Branded Supplier Portal (`po.yourdomain.com/o/<token>`):** Human suppliers upload XML/PDF for sub-2-second 3-way match clearance, while supplier billing agents read `?format=json`.
-* **Multi-Tenant Control Plane & Billing:** Next.js 15 Finance Dashboard (`/dashboard`), Self-Serve Stripe Billing (`/billing`, EU VAT Reverse Charge + `past_due` grace), encrypted per-workspace Slack/Telegram notifications, and a daily 60-day Renewal-Trap Watchdog binary.
+* **Multi-Tenant Control Plane & Billing:** Self-serve Next.js 15 Finance Dashboard (`/dashboard` — budgets, vendor Mod-97 IBAN onboarding, agent keys & revocation, SEPA XML & DATEV exports, audited overrides), Self-Serve Stripe Billing (`/billing`, EU VAT Reverse Charge + `past_due` grace + replay/out-of-order webhook deduplication), encrypted per-workspace Slack/Telegram notifications, `/ready` DB readiness probe, and a daily 60-day Renewal-Trap Watchdog binary.
 
 ## Architecture
 
 | Path | License | Responsibility |
 |---|---|---|
-| `packages/db` | AGPLv3 | Unified 20-table Drizzle schema, baseline + invariant SQL migrations, zero-devdep `migrate-prod.ts` |
-| `packages/einvoice` | AGPLv3 | Hardened EN 16931 UBL 2.1 / CII / ZUGFeRD 2.4 PDF/A-3 parser (XXE-hardened, BigInt decimals) |
+| `packages/db` | AGPLv3 | Unified 21-table Drizzle schema, baseline + GoBD immutability + operational SQL migrations, advisory-locked `migrate-prod.ts` |
+| `packages/einvoice` | AGPLv3 | Hardened EN 16931 UBL 2.1 / CII / ZUGFeRD 2.4 PDF/A-3 parser (XXE-hardened, BT-149 `BaseQuantity`, BigInt decimals) |
 | `packages/core` | AGPLv3 | Double-entry ledger, anti-smurfing, 6-gate 3-way matcher, reversals, Ed25519 leases, AES-256-GCM IBAN vault, SEPA `pain.001.001.09`, dual-mode WORM adapter, plan entitlements |
-| `packages/mcp-cli` | **MIT** | Stdio-to-Streamable-HTTP MCP bridge (`npx @openpo/mcp`), zero AGPL dependencies |
-| `packages/sdk` | **MIT** | Offline Ed25519 Spend Lease verifier & protocol constants, zero AGPL dependencies |
+| `packages/mcp-cli` | **MIT** | Ordered stdio-to-Streamable-HTTP MCP bridge (`npx @openpo/mcp`), zero AGPL dependencies |
+| `packages/sdk` | **MIT** | Offline Ed25519 Spend Lease verifier & typed Supplier Portal client (`fetchSupplierPo`, `acknowledgeSupplierPo`, `submitSupplierInvoice`), zero AGPL dependencies |
 | `apps/api` | AGPLv3 | Hono Streamable HTTP MCP server (10 tools + 2 resources), Finance Admin API, Stripe Billing & Webhooks, Slack/Telegram approval webhooks, Supplier Portal API, Renewal Watchdog job |
 | `apps/web` | AGPLv3 | Next.js 15 standalone Supplier Portal (`/o/[token]`), Finance Dashboard (`/dashboard`), Billing (`/billing`), custom-domain middleware, `/llms.txt` & `/.well-known/openpo.json` |
 | `ee/` | Commercial | Optional dynamic enterprise hooks (SIEM audit sink, ERP sync). Excluded from `pnpm-workspace.yaml`; `rm -rf ee/` keeps build, typecheck & tests 100% green |

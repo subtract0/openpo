@@ -9,6 +9,8 @@ interface OverviewData {
     costCenterCode: string;
     name: string;
     currency: string;
+    periodStart?: string;
+    periodEnd?: string;
     allocatedMinor: string;
     availableMinor: string;
     encumberedMinor: string;
@@ -55,6 +57,33 @@ interface OverviewData {
     renewalDate: string;
     cancelByDate: string;
   }>;
+  vendors?: Array<{
+    id: string;
+    legalName: string;
+    vatId: string | null;
+    status: string;
+    paymentTermsDays: number;
+    portalEmail: string;
+    hasVerifiedIban: boolean;
+  }>;
+  agentPolicies?: Array<{
+    id: string;
+    agentId: string;
+    maxSinglePoMinor: string;
+    maxRolling24hMinor: string;
+    maxSameVendor7dMinor: string;
+    allowedCostCenters: string[];
+    active: boolean;
+  }>;
+  agentKeys?: Array<{
+    id: string;
+    keyPrefix: string;
+    agentId: string;
+    role: string;
+    scopes: string[];
+    revokedAt: string | null;
+    lastUsedAt: string | null;
+  }>;
 }
 
 const fmtMinor = (minorStr: string, currency: string) => {
@@ -64,25 +93,63 @@ const fmtMinor = (minorStr: string, currency: string) => {
   return `${sign}${abs / 100n}.${(abs % 100n).toString().padStart(2, '0')} ${currency}`;
 };
 
+const parseMajorToMinorStr = (raw: string): string | null => {
+  const cleaned = raw.trim().replace(/,/g, '.');
+  const m = /^(\d+)(?:\.(\d{1,2}))?$/.exec(cleaned);
+  if (!m) return null;
+  const whole = BigInt(m[1]);
+  const frac = BigInt((m[2] ?? '').padEnd(2, '0'));
+  const total = whole * 100n + frac;
+  return total > 0n ? total.toString() : null;
+};
+
 export default function FinanceDashboardPage() {
   const apiBase = process.env.NEXT_PUBLIC_OPENPO_API_URL ?? 'http://localhost:8787';
   const [adminToken, setAdminToken] = useState<string>('');
   const [data, setData] = useState<OverviewData | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [ibanConfirmMap, setIbanConfirmMap] = useState<Record<string, boolean>>({});
+  const [overrideReasonMap, setOverrideReasonMap] = useState<Record<string, string>>({});
+
+  // SEPA XML export state
+  const [showSepaPanel, setShowSepaPanel] = useState(false);
+  const [debtorName, setDebtorName] = useState('');
+  const [debtorIban, setDebtorIban] = useState('');
+  const [debtorBic, setDebtorBic] = useState('');
+
+  // Budget creation state
+  const [showBudgetForm, setShowBudgetForm] = useState(false);
+  const [newCcCode, setNewCcCode] = useState('');
+  const [newCcName, setNewCcName] = useState('');
+  const [newCcAmount, setNewCcAmount] = useState('10000.00');
+
+  // Vendor IBAN verification inputs per vendor
+  const [vendorIbanMap, setVendorIbanMap] = useState<Record<string, string>>({});
+  const [vendorVatMap, setVendorVatMap] = useState<Record<string, string>>({});
+
+  // Agent key minting state
+  const [newAgentId, setNewAgentId] = useState('');
+  const [readOnlyKey, setReadOnlyKey] = useState(false);
+  const [mintedSecret, setMintedSecret] = useState<string | null>(null);
 
   const loadOverview = useCallback(
     async (token: string) => {
       if (!token) return;
-      const res = await fetch(`${apiBase}/api/v1/finance/overview`, {
-        headers: { authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) {
-        setStatusMsg(`Auth error (${res.status}) — verify Finance Admin Bearer token.`);
-        return;
+      try {
+        const res = await fetch(`${apiBase}/api/v1/finance/overview`, {
+          headers: { authorization: `Bearer ${token}` },
+        });
+        if (!res.ok) {
+          setStatusMsg(`Auth error (${res.status}) — verify Finance Admin Bearer token.`);
+          return;
+        }
+        const loaded = (await res.json()) as OverviewData;
+        setData(loaded);
+        setDebtorName((prev) => prev || loaded.workspace.name);
+        setStatusMsg(null);
+      } catch {
+        setStatusMsg('Network error — unable to reach OpenPO API.');
       }
-      setData(await res.json());
-      setStatusMsg(null);
     },
     [apiBase]
   );
@@ -96,23 +163,43 @@ export default function FinanceDashboardPage() {
     }
   }, [loadOverview]);
 
-  async function postAction(path: string, body: Record<string, unknown>, successNote: string) {
-    const res = await fetch(`${apiBase}${path}`, {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${adminToken}`,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify(body),
-    });
-    const out = await res.json();
-    if (!res.ok) {
-      setStatusMsg(`Blocked: ${out.error ?? res.statusText}`);
+  async function postAction(
+    path: string,
+    body: Record<string, unknown>,
+    successNote: string,
+    method: 'POST' | 'PUT' = 'POST'
+  ) {
+    try {
+      const res = await fetch(`${apiBase}${path}`, {
+        method,
+        headers: {
+          authorization: `Bearer ${adminToken}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      });
+      const out = await res.json();
+      if (!res.ok) {
+        setStatusMsg(`Blocked: ${out.error ?? res.statusText}`);
+        return null;
+      }
+      setStatusMsg(successNote);
+      await loadOverview(adminToken);
+      return out;
+    } catch {
+      setStatusMsg('Request failed — verify API connectivity.');
       return null;
     }
-    setStatusMsg(successNote);
-    await loadOverview(adminToken);
-    return out;
+  }
+
+  function triggerDownload(content: string, filename: string, mime: string) {
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
   }
 
   async function downloadDatev() {
@@ -122,13 +209,71 @@ export default function FinanceDashboardPage() {
       'DATEV batch exported atomically.'
     );
     if (!out?.payload) return;
-    const blob = new Blob([out.payload], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `openpo-datev-${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    triggerDownload(
+      out.payload,
+      `openpo-datev-${new Date().toISOString().slice(0, 10)}.csv`,
+      'text/csv;charset=utf-8'
+    );
+  }
+
+  async function downloadSepa() {
+    const out = await postAction(
+      '/api/v1/finance/exports/sepa',
+      {
+        debtorName,
+        debtorIban,
+        ...(debtorBic.trim() ? { debtorBic: debtorBic.trim() } : {}),
+      },
+      'SEPA pain.001.001.09 XML batch exported.'
+    );
+    if (!out?.xml) return;
+    triggerDownload(
+      out.xml,
+      `openpo-sepa-${new Date().toISOString().slice(0, 10)}.xml`,
+      'application/xml;charset=utf-8'
+    );
+    setShowSepaPanel(false);
+  }
+
+  async function handleCreateBudget() {
+    const minor = parseMajorToMinorStr(newCcAmount);
+    if (!minor) {
+      setStatusMsg('Enter a valid positive amount (e.g. 10000.00).');
+      return;
+    }
+    const year = new Date().getUTCFullYear();
+    const out = await postAction(
+      '/api/v1/finance/budgets',
+      {
+        costCenterCode: newCcCode.trim().toUpperCase(),
+        name: newCcName.trim(),
+        currency: data?.workspace.baseCurrency ?? 'EUR',
+        periodStart: `${year}-01-01`,
+        periodEnd: `${year}-12-31`,
+        allocatedMinor: minor,
+      },
+      `Cost-center budget ${newCcCode.trim().toUpperCase()} funded.`
+    );
+    if (out) {
+      setNewCcCode('');
+      setNewCcName('');
+      setShowBudgetForm(false);
+    }
+  }
+
+  async function handleMintAgentKey() {
+    const out = await postAction(
+      '/api/v1/finance/agent-keys',
+      {
+        agentId: newAgentId.trim(),
+        scopes: readOnlyKey ? ['mcp:read'] : ['mcp:read', 'mcp:write'],
+      },
+      `Minted API key for ${newAgentId.trim()} (copy now — shown once).`
+    );
+    if (out?.apiKey) {
+      setMintedSecret(out.apiKey);
+      setNewAgentId('');
+    }
   }
 
   if (!data) {
@@ -156,6 +301,10 @@ export default function FinanceDashboardPage() {
     );
   }
 
+  const vendors = data.vendors ?? [];
+  const agentKeys = data.agentKeys ?? [];
+  const agentPolicies = data.agentPolicies ?? [];
+
   return (
     <main className="mx-auto max-w-6xl space-y-8 p-6 font-sans text-neutral-900">
       <header className="flex flex-wrap items-center justify-between gap-4 border-b pb-4">
@@ -165,13 +314,19 @@ export default function FinanceDashboardPage() {
             Plan: {data.workspace.planTier} · Double-Entry Encumbrance Ledger
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <a
             href="/billing"
             className="rounded border border-neutral-300 px-3 py-1.5 text-xs font-medium hover:bg-neutral-50"
           >
             Billing &amp; Plan
           </a>
+          <button
+            onClick={() => setShowSepaPanel((v) => !v)}
+            className="rounded border border-neutral-300 px-3 py-1.5 text-xs font-medium hover:bg-neutral-50"
+          >
+            Export SEPA XML
+          </button>
           <button
             onClick={downloadDatev}
             className="rounded border border-neutral-300 px-3 py-1.5 text-xs font-medium hover:bg-neutral-50"
@@ -189,6 +344,7 @@ export default function FinanceDashboardPage() {
               window.localStorage.removeItem('openpo_admin_token');
               setAdminToken('');
               setData(null);
+              setMintedSecret(null);
               setStatusMsg(null);
             }}
             className="rounded border border-neutral-300 px-3 py-1.5 text-xs font-medium text-neutral-600 hover:bg-neutral-50"
@@ -198,17 +354,106 @@ export default function FinanceDashboardPage() {
         </div>
       </header>
 
+      {showSepaPanel && (
+        <section className="space-y-3 rounded-lg border bg-neutral-50 p-4">
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-neutral-600">
+            Export ISO 20022 SEPA pain.001.001.09 Batch (EUR Matched Invoices)
+          </h2>
+          <div className="grid gap-2 md:grid-cols-3">
+            <input
+              placeholder="Debtor Legal Name"
+              value={debtorName}
+              onChange={(e) => setDebtorName(e.target.value)}
+              className="rounded border bg-white px-2.5 py-1.5 text-xs"
+            />
+            <input
+              placeholder="Debtor IBAN (e.g. DE89370400440532013000)"
+              value={debtorIban}
+              onChange={(e) => setDebtorIban(e.target.value)}
+              className="rounded border bg-white px-2.5 py-1.5 font-mono text-xs"
+            />
+            <input
+              placeholder="Debtor BIC (optional)"
+              value={debtorBic}
+              onChange={(e) => setDebtorBic(e.target.value)}
+              className="rounded border bg-white px-2.5 py-1.5 font-mono text-xs"
+            />
+          </div>
+          <div className="flex gap-2">
+            <button
+              onClick={downloadSepa}
+              className="rounded bg-neutral-900 px-3 py-1.5 text-xs font-medium text-white"
+            >
+              Download Verified SEPA XML
+            </button>
+            <button
+              onClick={() => setShowSepaPanel(false)}
+              className="rounded border px-3 py-1.5 text-xs"
+            >
+              Cancel
+            </button>
+          </div>
+        </section>
+      )}
+
       {statusMsg && (
         <div className="rounded border border-neutral-300 bg-neutral-50 px-4 py-2 font-mono text-xs">
           {statusMsg}
         </div>
       )}
 
+      {mintedSecret && (
+        <div className="space-y-1 rounded border border-emerald-300 bg-emerald-50 p-3 text-xs text-emerald-950">
+          <div className="font-semibold">New Agent API Key (shown once — store safely):</div>
+          <code className="block break-all rounded bg-white px-2 py-1 font-mono text-xs">
+            {mintedSecret}
+          </code>
+        </div>
+      )}
+
       {/* 1. Double-Entry Cost Center Balances */}
       <section className="space-y-3">
-        <h2 className="text-sm font-semibold uppercase tracking-wider text-neutral-500">
-          Cost-Center Budgets
-        </h2>
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-semibold uppercase tracking-wider text-neutral-500">
+            Cost-Center Budgets
+          </h2>
+          <button
+            onClick={() => setShowBudgetForm((v) => !v)}
+            className="rounded border border-neutral-300 px-2.5 py-1 text-xs font-medium hover:bg-neutral-50"
+          >
+            {showBudgetForm ? 'Close' : '+ New Budget'}
+          </button>
+        </div>
+
+        {showBudgetForm && (
+          <div className="grid gap-2 rounded-lg border bg-neutral-50 p-3 md:grid-cols-4">
+            <input
+              placeholder="Code (e.g. ENG-CLOUD)"
+              value={newCcCode}
+              onChange={(e) => setNewCcCode(e.target.value)}
+              className="rounded border bg-white px-2.5 py-1.5 font-mono text-xs"
+            />
+            <input
+              placeholder="Budget Name"
+              value={newCcName}
+              onChange={(e) => setNewCcName(e.target.value)}
+              className="rounded border bg-white px-2.5 py-1.5 text-xs"
+            />
+            <input
+              placeholder="Amount (e.g. 25000.00)"
+              value={newCcAmount}
+              onChange={(e) => setNewCcAmount(e.target.value)}
+              className="rounded border bg-white px-2.5 py-1.5 font-mono text-xs"
+            />
+            <button
+              onClick={handleCreateBudget}
+              className="rounded bg-neutral-900 px-3 py-1.5 text-xs font-medium text-white"
+            >
+              Create &amp; Fund
+            </button>
+          </div>
+        )}
+
         <div className="grid gap-4 md:grid-cols-2">
           {data.budgets.map((b) => {
             const alloc = Number(BigInt(b.allocatedMinor)) || 1;
@@ -335,30 +580,42 @@ export default function FinanceDashboardPage() {
             {data.heldInvoices.map(({ invoice, match }) => {
               const exList = match?.exceptionsJson ?? [];
               const hasIbanMismatch = exList.some((e) => e.code === 'CRITICAL_IBAN_MISMATCH');
+              const reasonText =
+                overrideReasonMap[invoice.id] ??
+                '';
               return (
                 <div key={invoice.id} className="space-y-3 p-4">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="font-mono text-sm font-semibold">
                       {invoice.invoiceNumber} · PO: {invoice.poReferenceRaw ?? 'UNLINKED'} ·{' '}
                       {fmtMinor(invoice.totalGrossMinor, invoice.currency)}
                     </div>
                     <button
+                      disabled={reasonText.trim().length < 8}
                       onClick={() =>
                         postAction(
                           `/api/v1/finance/invoices/${invoice.id}/override`,
                           {
-                            overrideReason: 'Verified by finance controller via dashboard diff desk',
+                            overrideReason: reasonText.trim(),
                             closePoOnMatch: true,
                             confirmIbanVerifiedOutOfBand: Boolean(ibanConfirmMap[invoice.id]),
                           },
                           `Invoice ${invoice.invoiceNumber} overridden and liquidated.`
                         )
                       }
-                      className="rounded bg-amber-600 px-3 py-1.5 text-xs font-medium text-white"
+                      className="rounded bg-amber-600 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-40"
                     >
                       Approve Audited Override
                     </button>
                   </div>
+                  <input
+                    placeholder="Audit reason (min 8 chars, logged for GoBD review)…"
+                    value={reasonText}
+                    onChange={(e) =>
+                      setOverrideReasonMap((m) => ({ ...m, [invoice.id]: e.target.value }))
+                    }
+                    className="w-full rounded border px-2.5 py-1.5 text-xs"
+                  />
                   <ul className="space-y-1 font-mono text-xs text-red-800">
                     {exList.map((ex, i) => (
                       <li key={i}>
@@ -440,7 +697,160 @@ export default function FinanceDashboardPage() {
         </div>
       </section>
 
-      {/* 5. Upcoming Contract Renewal Traps (60-Day Watchdog) */}
+      {/* 5. Vendor Onboarding & IBAN Vault Desk */}
+      <section className="space-y-3">
+        <h2 className="text-sm font-semibold uppercase tracking-wider text-neutral-500">
+          Vendors &amp; IBAN Verification ({vendors.length})
+        </h2>
+        <div className="divide-y rounded-lg border">
+          {vendors.map((v) => (
+            <div key={v.id} className="space-y-2 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="text-sm font-semibold">{v.legalName}</span>{' '}
+                  <span className="rounded bg-neutral-100 px-2 py-0.5 font-mono text-[11px] uppercase">
+                    {v.status}
+                  </span>
+                  <p className="font-mono text-xs text-neutral-500">
+                    VAT: {v.vatId ?? 'unset'} · IBAN:{' '}
+                    {v.hasVerifiedIban ? 'AES-256-GCM verified' : 'missing'} · {v.portalEmail}
+                  </p>
+                </div>
+                {v.status === 'approved' && (
+                  <button
+                    onClick={() =>
+                      postAction(
+                        `/api/v1/finance/vendors/${v.id}/block`,
+                        {},
+                        `Vendor ${v.legalName} blocked.`
+                      )
+                    }
+                    className="rounded border border-red-300 px-2.5 py-1 text-xs text-red-700"
+                  >
+                    Block
+                  </button>
+                )}
+              </div>
+              {v.status !== 'approved' && (
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    placeholder="Verified IBAN (ISO 13616)"
+                    value={vendorIbanMap[v.id] ?? ''}
+                    onChange={(e) =>
+                      setVendorIbanMap((m) => ({ ...m, [v.id]: e.target.value }))
+                    }
+                    className="min-w-[240px] flex-1 rounded border px-2.5 py-1 font-mono text-xs"
+                  />
+                  <input
+                    placeholder="VAT ID (optional)"
+                    value={vendorVatMap[v.id] ?? v.vatId ?? ''}
+                    onChange={(e) =>
+                      setVendorVatMap((m) => ({ ...m, [v.id]: e.target.value }))
+                    }
+                    className="w-40 rounded border px-2.5 py-1 font-mono text-xs"
+                  />
+                  <button
+                    onClick={() =>
+                      postAction(
+                        `/api/v1/finance/vendors/${v.id}/approve`,
+                        {
+                          ...(vendorIbanMap[v.id]?.trim()
+                            ? { iban: vendorIbanMap[v.id].trim() }
+                            : {}),
+                          ...(vendorVatMap[v.id]?.trim()
+                            ? { vatId: vendorVatMap[v.id].trim() }
+                            : {}),
+                        },
+                        `Vendor ${v.legalName} approved with encrypted IBAN.`
+                      )
+                    }
+                    className="rounded bg-emerald-700 px-3 py-1 text-xs font-medium text-white"
+                  >
+                    Verify IBAN &amp; Approve
+                  </button>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* 6. Agent API Keys & Spend Guardrails */}
+      <section className="space-y-3">
+        <h2 className="text-sm font-semibold uppercase tracking-wider text-neutral-500">
+          Agent API Keys &amp; Spend Policies ({agentKeys.length} keys · {agentPolicies.length}{' '}
+          policies)
+        </h2>
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-neutral-50 p-3">
+          <input
+            placeholder="Agent ID (e.g. ops-agent-2)"
+            value={newAgentId}
+            onChange={(e) => setNewAgentId(e.target.value)}
+            className="rounded border bg-white px-2.5 py-1.5 font-mono text-xs"
+          />
+          <label className="flex items-center gap-1.5 text-xs">
+            <input
+              type="checkbox"
+              checked={readOnlyKey}
+              onChange={(e) => setReadOnlyKey(e.target.checked)}
+            />
+            Read-only (<code>mcp:read</code>)
+          </label>
+          <button
+            disabled={newAgentId.trim().length < 2}
+            onClick={handleMintAgentKey}
+            className="rounded bg-neutral-900 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-40"
+          >
+            Mint Agent Key
+          </button>
+        </div>
+
+        <div className="overflow-x-auto rounded-lg border">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-neutral-50 uppercase text-neutral-500">
+              <tr>
+                <th className="px-4 py-2">Prefix</th>
+                <th className="px-4 py-2">Agent / Role</th>
+                <th className="px-4 py-2">Scopes</th>
+                <th className="px-4 py-2 text-right">Status</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y font-mono">
+              {agentKeys.map((k) => (
+                <tr key={k.id}>
+                  <td className="px-4 py-2">{k.keyPrefix}…</td>
+                  <td className="px-4 py-2">
+                    {k.agentId} ({k.role})
+                  </td>
+                  <td className="px-4 py-2">{k.scopes.join(', ')}</td>
+                  <td className="px-4 py-2 text-right">
+                    {k.revokedAt ? (
+                      <span className="text-neutral-400">revoked</span>
+                    ) : k.role === 'agent' ? (
+                      <button
+                        onClick={() =>
+                          postAction(
+                            `/api/v1/finance/agent-keys/${k.id}/revoke`,
+                            {},
+                            `Revoked key ${k.keyPrefix}….`
+                          )
+                        }
+                        className="text-red-700 underline"
+                      >
+                        Revoke
+                      </button>
+                    ) : (
+                      <span className="text-emerald-700">active</span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* 7. Upcoming Contract Renewal Traps (60-Day Watchdog) */}
       {data.upcomingRenewals.length > 0 && (
         <section className="space-y-3">
           <h2 className="text-sm font-semibold uppercase tracking-wider text-neutral-500">

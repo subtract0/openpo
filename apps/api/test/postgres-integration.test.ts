@@ -658,4 +658,295 @@ describe.skipIf(!DATABASE_URL)('OpenPO v2 Live PostgreSQL Integration Suite', ()
     });
     expect(revokedMcpRes.status).toBe(401);
   });
+
+  it('supports full self-serve Finance Admin onboarding, budget quotas, encrypted channels, /ready, and Stripe replay/out-of-order protection', async () => {
+    const year = new Date().getUTCFullYear();
+    const [ws] = await db
+      .insert(schema.workspaces)
+      .values({ name: 'Self-Serve GmbH', baseCurrency: 'EUR', planTier: 'free' })
+      .returning();
+
+    const adminKey = generateAdminApiKey();
+    const [adminRow] = await db
+      .insert(schema.apiKeys)
+      .values({
+        workspaceId: ws.id,
+        keyPrefix: adminKey.keyPrefix,
+        keyHash: adminKey.keyHash,
+        agentId: 'cfo-owner',
+        requesterType: 'human',
+        role: 'owner',
+        scopes: ['finance:admin', 'mcp:read', 'mcp:write'],
+      })
+      .returning();
+
+    const wormStorage = createWormStorageAdapter({
+      provider: 'local_fs',
+      bucket: 'local',
+      region: 'local',
+      localDir: wormDir,
+    });
+
+    const app = createOpenPoApp({
+      db,
+      wormStorage,
+      leasePrivateKeyPem: keypair.privateKey,
+      masterKeyHex: masterKey,
+      eeStatus: { mode: 'community_agpl', features: [] },
+    });
+
+    const authHeaders = {
+      authorization: `Bearer ${adminKey.rawKey}`,
+      'content-type': 'application/json',
+    };
+
+    // 1. Live DB readiness probe & security headers
+    const readyRes = await app.request('/ready');
+    expect(readyRes.status).toBe(200);
+    expect(readyRes.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(await readyRes.json()).toMatchObject({ ok: true, db: 'connected' });
+
+    // 2. Self-serve budget creation enforces Free-tier 1-budget cap + idempotent top-up
+    const b1Res = await app.request('/api/v1/finance/budgets', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        costCenterCode: 'OPS-SELF',
+        name: 'Self-Serve Ops',
+        currency: 'EUR',
+        periodStart: `${year}-01-01`,
+        periodEnd: `${year}-12-31`,
+        allocatedMinor: '50000',
+      }),
+    });
+    expect(b1Res.status).toBe(201);
+    const b1 = (await b1Res.json()) as { budget: { id: string } };
+
+    const b2Res = await app.request('/api/v1/finance/budgets', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        costCenterCode: 'OPS-SECOND',
+        name: 'Blocked Free Budget',
+        currency: 'EUR',
+        periodStart: `${year}-01-01`,
+        periodEnd: `${year}-12-31`,
+        allocatedMinor: '10000',
+      }),
+    });
+    expect(b2Res.status).toBe(402);
+    expect(((await b2Res.json()) as { error: string }).error).toContain(
+      'PLAN_BUDGET_QUOTA_EXCEEDED'
+    );
+
+    const topup1 = await app.request(`/api/v1/finance/budgets/${b1.budget.id}/topup`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ amountMinor: '25000', idempotencyKey: `topup-${ws.id}-1` }),
+    });
+    expect(topup1.status).toBe(200);
+    expect(((await topup1.json()) as { alreadyApplied: boolean }).alreadyApplied).toBe(false);
+
+    const topupDup = await app.request(`/api/v1/finance/budgets/${b1.budget.id}/topup`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ amountMinor: '25000', idempotencyKey: `topup-${ws.id}-1` }),
+    });
+    expect(topupDup.status).toBe(200);
+    expect(((await topupDup.json()) as { alreadyApplied: boolean }).alreadyApplied).toBe(true);
+    expect((await getBudgetBalances(db, b1.budget.id)).availableMinor).toBe(75_000n);
+
+    // 3. Self-serve vendor onboarding, Mod-97 IBAN validation & AES-256-GCM encryption
+    const vCreateRes = await app.request('/api/v1/finance/vendors', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        legalName: 'Self-Serve Cloud GmbH',
+        portalEmail: 'ar@selfserve-cloud.example',
+        vatId: 'DE999888777',
+      }),
+    });
+    expect(vCreateRes.status).toBe(201);
+    const createdVendor = ((await vCreateRes.json()) as { vendor: { id: string; status: string } })
+      .vendor;
+    expect(createdVendor.status).toBe('pending_onboarding');
+
+    const badIbanRes = await app.request(`/api/v1/finance/vendors/${createdVendor.id}/approve`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ iban: 'DE89370400440532013001' }), // invalid Mod-97 check digit
+    });
+    expect(badIbanRes.status).toBe(400);
+
+    const goodApproveRes = await app.request(
+      `/api/v1/finance/vendors/${createdVendor.id}/approve`,
+      {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ iban: vendorIban }),
+      }
+    );
+    expect(goodApproveRes.status).toBe(200);
+    expect(
+      ((await goodApproveRes.json()) as { vendor: { status: string; hasVerifiedIban: boolean } })
+        .vendor
+    ).toMatchObject({ status: 'approved', hasVerifiedIban: true });
+
+    // 4. Agent policy upsert + self-lockout protection on admin key revocation
+    const polRes = await app.request('/api/v1/finance/agent-policies/selfserve-bot', {
+      method: 'PUT',
+      headers: authHeaders,
+      body: JSON.stringify({
+        maxSinglePoMinor: '20000',
+        maxRolling24hMinor: '50000',
+        maxSameVendor7dMinor: '40000',
+        allowedCostCenters: ['OPS-SELF'],
+      }),
+    });
+    expect(polRes.status).toBe(200);
+
+    const selfRevokeRes = await app.request(`/api/v1/finance/agent-keys/${adminRow.id}/revoke`, {
+      method: 'POST',
+      headers: authHeaders,
+    });
+    expect(selfRevokeRes.status).toBe(409);
+
+    // 5. Encrypted notification channel, approver matrix & renewal contract -> overview hydration
+    const chRes = await app.request('/api/v1/finance/notification-channels', {
+      method: 'PUT',
+      headers: authHeaders,
+      body: JSON.stringify({
+        channelType: 'slack',
+        targetId: 'C01FINANCE',
+        botToken: 'xoxb-fake-integration-token-123456',
+      }),
+    });
+    expect(chRes.status).toBe(200);
+    const chListRes = await app.request('/api/v1/finance/notification-channels', {
+      headers: authHeaders,
+    });
+    const chListText = await chListRes.text();
+    expect(chListText).toContain('C01FINANCE');
+    expect(chListText).not.toContain('xoxb-fake-integration-token');
+
+    const apprRes = await app.request('/api/v1/finance/approvers', {
+      method: 'PUT',
+      headers: authHeaders,
+      body: JSON.stringify({
+        channel: 'slack',
+        externalUserId: 'U_CFO_01',
+        maxApproveMinor: '500000',
+      }),
+    });
+    expect(apprRes.status).toBe(200);
+
+    const in20Days = new Date(Date.now() + 20 * 86_400_000).toISOString().slice(0, 10);
+    const contractRes = await app.request('/api/v1/finance/contracts', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        vendorId: createdVendor.id,
+        annualValueMinor: '600000',
+        renewalDate: in20Days,
+        noticePeriodDays: 30,
+      }),
+    });
+    expect(contractRes.status).toBe(201);
+
+    const overviewRes = await app.request('/api/v1/finance/overview', { headers: authHeaders });
+    expect(overviewRes.status).toBe(200);
+    const overview = (await overviewRes.json()) as {
+      vendors: unknown[];
+      agentPolicies: unknown[];
+      upcomingRenewals: unknown[];
+    };
+    expect(overview.vendors.length).toBeGreaterThanOrEqual(1);
+    expect(overview.agentPolicies.length).toBeGreaterThanOrEqual(1);
+    expect(overview.upcomingRenewals.length).toBeGreaterThanOrEqual(1);
+
+    // 6. Stripe webhook replay deduplication & out-of-order subscription monotonicity
+    const whSecret = 'whsec_pg_integration_secret';
+    process.env.STRIPE_WEBHOOK_SECRET = whSecret;
+    const signStripe = (payloadObj: Record<string, unknown>) => {
+      const raw = JSON.stringify(payloadObj);
+      const ts = Math.floor(Date.now() / 1000);
+      const sig = crypto
+        .createHmac('sha256', whSecret)
+        .update(`${ts}.${raw}`, 'utf8')
+        .digest('hex');
+      return { raw, header: `t=${ts},v1=${sig}` };
+    };
+
+    const baseTs = Math.floor(Date.now() / 1000);
+    const custId = `cus_int_${ws.id.slice(0, 8)}`;
+    const checkoutEv = signStripe({
+      id: `evt_checkout_${ws.id}`,
+      type: 'checkout.session.completed',
+      created: baseTs,
+      data: {
+        object: {
+          customer: custId,
+          subscription: `sub_${ws.id.slice(0, 8)}`,
+          metadata: { workspace_id: ws.id, plan_tier: 'growth' },
+        },
+      },
+    });
+    const wh1 = await app.request('/webhooks/stripe', {
+      method: 'POST',
+      headers: { 'stripe-signature': checkoutEv.header, 'content-type': 'application/json' },
+      body: checkoutEv.raw,
+    });
+    expect(wh1.status).toBe(200);
+    expect(await wh1.json()).toEqual({ received: true, duplicate: false });
+
+    // Exact replay must be deduplicated
+    const wh1Dup = await app.request('/webhooks/stripe', {
+      method: 'POST',
+      headers: { 'stripe-signature': checkoutEv.header, 'content-type': 'application/json' },
+      body: checkoutEv.raw,
+    });
+    expect(wh1Dup.status).toBe(200);
+    expect(await wh1Dup.json()).toEqual({ received: true, duplicate: true });
+
+    // Newer cancellation event (baseTs + 60) downgrades workspace to free/canceled
+    const cancelEv = signStripe({
+      id: `evt_cancel_${ws.id}`,
+      type: 'customer.subscription.deleted',
+      created: baseTs + 60,
+      data: { object: { customer: custId } },
+    });
+    const whCancel = await app.request('/webhooks/stripe', {
+      method: 'POST',
+      headers: { 'stripe-signature': cancelEv.header, 'content-type': 'application/json' },
+      body: cancelEv.raw,
+    });
+    expect(whCancel.status).toBe(200);
+
+    // Stale out-of-order update (baseTs + 30) must NOT resurrect cancelled subscription
+    const staleEv = signStripe({
+      id: `evt_stale_${ws.id}`,
+      type: 'customer.subscription.updated',
+      created: baseTs + 30,
+      data: {
+        object: {
+          id: `sub_${ws.id.slice(0, 8)}`,
+          customer: custId,
+          status: 'active',
+          metadata: { plan_tier: 'scale' },
+        },
+      },
+    });
+    const whStale = await app.request('/webhooks/stripe', {
+      method: 'POST',
+      headers: { 'stripe-signature': staleEv.header, 'content-type': 'application/json' },
+      body: staleEv.raw,
+    });
+    expect(whStale.status).toBe(200);
+
+    const [wsAfter] = await db
+      .select({ planTier: schema.workspaces.planTier, subscriptionStatus: schema.workspaces.subscriptionStatus })
+      .from(schema.workspaces)
+      .where(eq(schema.workspaces.id, ws.id));
+    expect(wsAfter).toEqual({ planTier: 'free', subscriptionStatus: 'canceled' });
+  });
 });

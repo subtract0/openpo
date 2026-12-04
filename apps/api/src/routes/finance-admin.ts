@@ -1,8 +1,10 @@
+import crypto from 'node:crypto';
 import { Hono } from 'hono';
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import * as schema from '@openpo/db';
+import { sha256Iban } from '@openpo/einvoice';
 import {
   getBudgetBalances,
   cancelPurchaseOrder,
@@ -11,6 +13,10 @@ import {
   approveAndIssueRequisitionV2,
   overrideHeldInvoiceMatch,
   exportSepaBatchVerified,
+  assertBudgetQuotaAvailable,
+  isValidIban,
+  normalizeIban,
+  encryptSensitiveField,
 } from '@openpo/core';
 import { generateAgentApiKey } from '../middleware/auth';
 
@@ -22,6 +28,12 @@ export interface HumanAdminPrincipal {
 
 const jsonSafe = (data: unknown) =>
   JSON.parse(JSON.stringify(data, (_, v) => (typeof v === 'bigint' ? v.toString() : v)));
+
+const isoDateStr = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Expected YYYY-MM-DD');
+const positiveMinorStr = z
+  .string()
+  .regex(/^\d+$/, 'Expected non-negative integer minor units')
+  .refine((v) => BigInt(v) > 0n, 'Must be > 0');
 
 export function createFinanceAdminRouter(deps: {
   db: PostgresJsDatabase<typeof schema>;
@@ -42,7 +54,17 @@ export function createFinanceAdminRouter(deps: {
   router.get('/api/v1/finance/overview', async (c) => {
     const { workspaceId } = c.get('admin');
 
-    const [workspace, periods, pendingReqs, openPos, heldInvoices, renewals] = await Promise.all([
+    const [
+      workspace,
+      periods,
+      pendingReqs,
+      openPos,
+      heldInvoices,
+      renewals,
+      vendorRows,
+      agentPolicies,
+      agentKeys,
+    ] = await Promise.all([
       db.query.workspaces.findFirst({ where: eq(schema.workspaces.id, workspaceId) }),
       db
         .select()
@@ -81,7 +103,10 @@ export function createFinanceAdminRouter(deps: {
           match: schema.threeWayMatches,
         })
         .from(schema.inboundInvoices)
-        .leftJoin(schema.threeWayMatches, eq(schema.threeWayMatches.invoiceId, schema.inboundInvoices.id))
+        .leftJoin(
+          schema.threeWayMatches,
+          eq(schema.threeWayMatches.invoiceId, schema.inboundInvoices.id)
+        )
         .where(
           and(
             eq(schema.inboundInvoices.workspaceId, workspaceId),
@@ -91,6 +116,42 @@ export function createFinanceAdminRouter(deps: {
         .orderBy(desc(schema.inboundInvoices.createdAt))
         .limit(50),
       scanUpcomingRenewalTraps(db, workspaceId, 60, { markAlerted: false }),
+      db
+        .select({
+          id: schema.vendors.id,
+          legalName: schema.vendors.legalName,
+          vatId: schema.vendors.vatId,
+          status: schema.vendors.status,
+          paymentTermsDays: schema.vendors.paymentTermsDays,
+          portalEmail: schema.vendors.portalEmail,
+          hasVerifiedIban: sql<boolean>`(${schema.vendors.ibanEncrypted} IS NOT NULL AND ${schema.vendors.ibanHash} IS NOT NULL)`,
+          createdAt: schema.vendors.createdAt,
+        })
+        .from(schema.vendors)
+        .where(eq(schema.vendors.workspaceId, workspaceId))
+        .orderBy(desc(schema.vendors.createdAt))
+        .limit(100),
+      db
+        .select()
+        .from(schema.agentSpendPolicies)
+        .where(eq(schema.agentSpendPolicies.workspaceId, workspaceId))
+        .limit(100),
+      db
+        .select({
+          id: schema.apiKeys.id,
+          keyPrefix: schema.apiKeys.keyPrefix,
+          agentId: schema.apiKeys.agentId,
+          requesterType: schema.apiKeys.requesterType,
+          role: schema.apiKeys.role,
+          scopes: schema.apiKeys.scopes,
+          revokedAt: schema.apiKeys.revokedAt,
+          lastUsedAt: schema.apiKeys.lastUsedAt,
+          createdAt: schema.apiKeys.createdAt,
+        })
+        .from(schema.apiKeys)
+        .where(eq(schema.apiKeys.workspaceId, workspaceId))
+        .orderBy(desc(schema.apiKeys.createdAt))
+        .limit(100),
     ]);
 
     const budgets = await db.transaction(async (tx) =>
@@ -100,6 +161,8 @@ export function createFinanceAdminRouter(deps: {
           costCenterCode: p.costCenterCode,
           name: p.name,
           currency: p.currency.trim(),
+          periodStart: p.periodStart,
+          periodEnd: p.periodEnd,
           allocatedMinor: p.allocatedMinor,
           ...(await getBudgetBalances(tx, p.id)),
         }))
@@ -118,8 +181,511 @@ export function createFinanceAdminRouter(deps: {
         openPurchaseOrders: openPos,
         heldInvoices,
         upcomingRenewals: renewals,
+        vendors: vendorRows,
+        agentPolicies,
+        agentKeys,
       })
     );
+  });
+
+  // ── POST /api/v1/finance/budgets (Quota-enforced cost center + initial funding) ──
+  router.post('/api/v1/finance/budgets', async (c) => {
+    const { workspaceId, userId } = c.get('admin');
+    const body = z
+      .object({
+        costCenterCode: z
+          .string()
+          .min(2)
+          .max(40)
+          .regex(/^[A-Za-z0-9._-]+$/, 'Alphanumeric, dot, dash, underscore only'),
+        name: z.string().min(2).max(120),
+        currency: z.string().length(3).default('EUR'),
+        periodStart: isoDateStr,
+        periodEnd: isoDateStr,
+        allocatedMinor: positiveMinorStr,
+      })
+      .parse(await c.req.json());
+
+    if (body.periodStart > body.periodEnd) {
+      return c.json({ error: 'INVALID_PERIOD_RANGE' }, 400);
+    }
+
+    const amount = BigInt(body.allocatedMinor);
+    try {
+      const created = await db.transaction(async (tx) => {
+        await assertBudgetQuotaAvailable(tx, workspaceId);
+
+        const [period] = await tx
+          .insert(schema.budgetPeriods)
+          .values({
+            workspaceId,
+            costCenterCode: body.costCenterCode.trim().toUpperCase(),
+            name: body.name.trim(),
+            currency: body.currency.trim().toUpperCase(),
+            periodStart: body.periodStart,
+            periodEnd: body.periodEnd,
+            allocatedMinor: amount,
+            ownerUserId: userId,
+          })
+          .returning();
+
+        const [batch] = await tx
+          .insert(schema.budgetJournalBatches)
+          .values({
+            workspaceId,
+            budgetPeriodId: period.id,
+            eventType: 'allocation',
+            referenceType: 'budget',
+            referenceId: period.id,
+            idempotencyKey: `budget-init:${period.id}`,
+          })
+          .returning();
+
+        await tx.insert(schema.budgetLedgerLines).values([
+          {
+            batchId: batch.id,
+            budgetPeriodId: period.id,
+            bucket: 'funding_source',
+            deltaMinor: -amount,
+          },
+          {
+            batchId: batch.id,
+            budgetPeriodId: period.id,
+            bucket: 'available',
+            deltaMinor: amount,
+          },
+        ]);
+
+        return { budget: period, batchId: batch.id };
+      });
+      return c.json(jsonSafe(created), 201);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'BUDGET_CREATE_FAILED';
+      if (msg.startsWith('PLAN_BUDGET_QUOTA_EXCEEDED')) {
+        return c.json({ error: msg }, 402);
+      }
+      throw err;
+    }
+  });
+
+  // ── POST /api/v1/finance/budgets/:id/topup (Idempotent double-entry budget top-up) ──
+  router.post('/api/v1/finance/budgets/:id/topup', async (c) => {
+    const { workspaceId } = c.get('admin');
+    const budgetPeriodId = c.req.param('id');
+    const body = z
+      .object({
+        amountMinor: positiveMinorStr,
+        idempotencyKey: z.string().min(6).max(128),
+      })
+      .parse(await c.req.json());
+
+    const amount = BigInt(body.amountMinor);
+    const result = await db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(schema.budgetJournalBatches)
+        .where(
+          and(
+            eq(schema.budgetJournalBatches.workspaceId, workspaceId),
+            eq(schema.budgetJournalBatches.idempotencyKey, body.idempotencyKey)
+          )
+        )
+        .limit(1);
+
+      if (existing) {
+        return { batchId: existing.id, alreadyApplied: true };
+      }
+
+      const [period] = await tx
+        .select()
+        .from(schema.budgetPeriods)
+        .where(
+          and(
+            eq(schema.budgetPeriods.id, budgetPeriodId),
+            eq(schema.budgetPeriods.workspaceId, workspaceId)
+          )
+        )
+        .for('update');
+
+      if (!period) return null;
+
+      await tx
+        .update(schema.budgetPeriods)
+        .set({ allocatedMinor: period.allocatedMinor + amount })
+        .where(eq(schema.budgetPeriods.id, period.id));
+
+      const [batch] = await tx
+        .insert(schema.budgetJournalBatches)
+        .values({
+          workspaceId,
+          budgetPeriodId: period.id,
+          eventType: 'allocation',
+          referenceType: 'budget',
+          referenceId: period.id,
+          idempotencyKey: body.idempotencyKey,
+        })
+        .returning();
+
+      await tx.insert(schema.budgetLedgerLines).values([
+        {
+          batchId: batch.id,
+          budgetPeriodId: period.id,
+          bucket: 'funding_source',
+          deltaMinor: -amount,
+        },
+        {
+          batchId: batch.id,
+          budgetPeriodId: period.id,
+          bucket: 'available',
+          deltaMinor: amount,
+        },
+      ]);
+
+      return {
+        batchId: batch.id,
+        alreadyApplied: false,
+        allocatedMinor: period.allocatedMinor + amount,
+      };
+    });
+
+    if (!result) return c.json({ error: 'BUDGET_PERIOD_NOT_FOUND' }, 404);
+    return c.json(jsonSafe(result));
+  });
+
+  // ── GET /api/v1/finance/vendors & onboarding approval/block desk ──────────
+  router.get('/api/v1/finance/vendors', async (c) => {
+    const { workspaceId } = c.get('admin');
+    const vendors = await db
+      .select({
+        id: schema.vendors.id,
+        legalName: schema.vendors.legalName,
+        vatId: schema.vendors.vatId,
+        bic: schema.vendors.bic,
+        status: schema.vendors.status,
+        paymentTermsDays: schema.vendors.paymentTermsDays,
+        portalEmail: schema.vendors.portalEmail,
+        hasVerifiedIban: sql<boolean>`(${schema.vendors.ibanEncrypted} IS NOT NULL AND ${schema.vendors.ibanHash} IS NOT NULL)`,
+        createdAt: schema.vendors.createdAt,
+      })
+      .from(schema.vendors)
+      .where(eq(schema.vendors.workspaceId, workspaceId))
+      .orderBy(desc(schema.vendors.createdAt))
+      .limit(200);
+    return c.json({ vendors });
+  });
+
+  router.post('/api/v1/finance/vendors', async (c) => {
+    const { workspaceId } = c.get('admin');
+    const body = z
+      .object({
+        legalName: z.string().min(2).max(160),
+        portalEmail: z.string().email(),
+        vatId: z.string().min(4).max(32).optional(),
+        iban: z.string().min(15).max(40).optional(),
+        bic: z.string().min(8).max(11).optional(),
+        paymentTermsDays: z.number().int().min(0).max(180).default(30),
+        approveImmediately: z.boolean().default(false),
+      })
+      .parse(await c.req.json());
+
+    let ibanHash: string | null = null;
+    let ibanEncrypted: Buffer | null = null;
+    if (body.iban) {
+      const normalized = normalizeIban(body.iban);
+      if (!isValidIban(normalized)) {
+        return c.json({ error: 'INVALID_IBAN_CHECKSUM' }, 400);
+      }
+      ibanHash = sha256Iban(normalized);
+      ibanEncrypted = encryptSensitiveField(normalized, deps.masterKeyHex, workspaceId);
+    }
+
+    if (body.approveImmediately && !ibanEncrypted) {
+      return c.json({ error: 'VERIFIED_IBAN_REQUIRED_FOR_APPROVAL' }, 400);
+    }
+
+    const [created] = await db
+      .insert(schema.vendors)
+      .values({
+        workspaceId,
+        legalName: body.legalName.trim(),
+        portalEmail: body.portalEmail.trim(),
+        vatId: body.vatId?.trim().toUpperCase() ?? null,
+        ibanHash,
+        ibanEncrypted,
+        bic: body.bic?.trim().toUpperCase() ?? null,
+        paymentTermsDays: body.paymentTermsDays,
+        status: body.approveImmediately ? 'approved' : 'pending_onboarding',
+      })
+      .returning({
+        id: schema.vendors.id,
+        legalName: schema.vendors.legalName,
+        vatId: schema.vendors.vatId,
+        status: schema.vendors.status,
+        portalEmail: schema.vendors.portalEmail,
+        paymentTermsDays: schema.vendors.paymentTermsDays,
+      });
+
+    return c.json({ vendor: { ...created, hasVerifiedIban: Boolean(ibanEncrypted) } }, 201);
+  });
+
+  router.post('/api/v1/finance/vendors/:id/approve', async (c) => {
+    const { workspaceId } = c.get('admin');
+    const vendorId = c.req.param('id');
+    const body = z
+      .object({
+        iban: z.string().min(15).max(40).optional(),
+        vatId: z.string().min(4).max(32).optional(),
+        bic: z.string().min(8).max(11).optional(),
+        paymentTermsDays: z.number().int().min(0).max(180).optional(),
+      })
+      .parse(await c.req.json());
+
+    const [existing] = await db
+      .select()
+      .from(schema.vendors)
+      .where(and(eq(schema.vendors.id, vendorId), eq(schema.vendors.workspaceId, workspaceId)))
+      .limit(1);
+
+    if (!existing) return c.json({ error: 'VENDOR_NOT_FOUND' }, 404);
+
+    let nextIbanHash = existing.ibanHash;
+    let nextIbanEncrypted = existing.ibanEncrypted;
+    if (body.iban) {
+      const normalized = normalizeIban(body.iban);
+      if (!isValidIban(normalized)) {
+        return c.json({ error: 'INVALID_IBAN_CHECKSUM' }, 400);
+      }
+      nextIbanHash = sha256Iban(normalized);
+      nextIbanEncrypted = encryptSensitiveField(normalized, deps.masterKeyHex, workspaceId);
+    }
+
+    if (!nextIbanHash || !nextIbanEncrypted) {
+      return c.json({ error: 'VERIFIED_IBAN_REQUIRED_FOR_APPROVAL' }, 400);
+    }
+
+    const [updated] = await db
+      .update(schema.vendors)
+      .set({
+        status: 'approved',
+        ibanHash: nextIbanHash,
+        ibanEncrypted: nextIbanEncrypted,
+        ...(body.vatId !== undefined ? { vatId: body.vatId.trim().toUpperCase() } : {}),
+        ...(body.bic !== undefined ? { bic: body.bic.trim().toUpperCase() } : {}),
+        ...(body.paymentTermsDays !== undefined
+          ? { paymentTermsDays: body.paymentTermsDays }
+          : {}),
+      })
+      .where(and(eq(schema.vendors.id, vendorId), eq(schema.vendors.workspaceId, workspaceId)))
+      .returning({
+        id: schema.vendors.id,
+        legalName: schema.vendors.legalName,
+        vatId: schema.vendors.vatId,
+        status: schema.vendors.status,
+        paymentTermsDays: schema.vendors.paymentTermsDays,
+      });
+
+    return c.json({ vendor: { ...updated, hasVerifiedIban: true } });
+  });
+
+  router.post('/api/v1/finance/vendors/:id/block', async (c) => {
+    const { workspaceId } = c.get('admin');
+    const vendorId = c.req.param('id');
+    const [updated] = await db
+      .update(schema.vendors)
+      .set({ status: 'blocked' })
+      .where(and(eq(schema.vendors.id, vendorId), eq(schema.vendors.workspaceId, workspaceId)))
+      .returning({
+        id: schema.vendors.id,
+        legalName: schema.vendors.legalName,
+        status: schema.vendors.status,
+      });
+    if (!updated) return c.json({ error: 'VENDOR_NOT_FOUND' }, 404);
+    return c.json({ vendor: updated });
+  });
+
+  // ── PUT /api/v1/finance/agent-policies/:agentId (Self-serve spend guardrails) ──
+  router.put('/api/v1/finance/agent-policies/:agentId', async (c) => {
+    const { workspaceId } = c.get('admin');
+    const agentId = c.req.param('agentId').trim();
+    if (agentId.length < 2 || agentId.length > 64) {
+      return c.json({ error: 'INVALID_AGENT_ID' }, 400);
+    }
+    const body = z
+      .object({
+        maxSinglePoMinor: positiveMinorStr,
+        maxRolling24hMinor: positiveMinorStr,
+        maxSameVendor7dMinor: positiveMinorStr,
+        allowedCostCenters: z.array(z.string().min(1).max(40)).min(1),
+        active: z.boolean().default(true),
+      })
+      .parse(await c.req.json());
+
+    const normalizedCenters = body.allowedCostCenters.map((cc) => cc.trim().toUpperCase());
+    const [policy] = await db
+      .insert(schema.agentSpendPolicies)
+      .values({
+        workspaceId,
+        agentId,
+        maxSinglePoMinor: BigInt(body.maxSinglePoMinor),
+        maxRolling24hMinor: BigInt(body.maxRolling24hMinor),
+        maxSameVendor7dMinor: BigInt(body.maxSameVendor7dMinor),
+        allowedCostCenters: normalizedCenters,
+        active: body.active,
+      })
+      .onConflictDoUpdate({
+        target: [schema.agentSpendPolicies.workspaceId, schema.agentSpendPolicies.agentId],
+        set: {
+          maxSinglePoMinor: BigInt(body.maxSinglePoMinor),
+          maxRolling24hMinor: BigInt(body.maxRolling24hMinor),
+          maxSameVendor7dMinor: BigInt(body.maxSameVendor7dMinor),
+          allowedCostCenters: normalizedCenters,
+          active: body.active,
+        },
+      })
+      .returning();
+
+    return c.json(jsonSafe({ policy }));
+  });
+
+  // ── Notification Channels & Human Approver Matrix (Multi-Tenant Encrypted) ─
+  router.get('/api/v1/finance/notification-channels', async (c) => {
+    const { workspaceId } = c.get('admin');
+    const channels = await db
+      .select({
+        id: schema.workspaceNotificationChannels.id,
+        channelType: schema.workspaceNotificationChannels.channelType,
+        targetId: schema.workspaceNotificationChannels.targetId,
+        active: schema.workspaceNotificationChannels.active,
+      })
+      .from(schema.workspaceNotificationChannels)
+      .where(eq(schema.workspaceNotificationChannels.workspaceId, workspaceId));
+    return c.json({ channels });
+  });
+
+  router.put('/api/v1/finance/notification-channels', async (c) => {
+    const { workspaceId } = c.get('admin');
+    const body = z
+      .object({
+        channelType: z.enum(['slack', 'telegram']),
+        targetId: z.string().min(1).max(128),
+        botToken: z.string().min(8).max(512),
+        active: z.boolean().default(true),
+      })
+      .parse(await c.req.json());
+
+    const encryptedBotToken = encryptSensitiveField(
+      body.botToken.trim(),
+      deps.masterKeyHex,
+      workspaceId
+    );
+
+    const [saved] = await db
+      .insert(schema.workspaceNotificationChannels)
+      .values({
+        workspaceId,
+        channelType: body.channelType,
+        targetId: body.targetId.trim(),
+        encryptedBotToken,
+        active: body.active,
+      })
+      .onConflictDoUpdate({
+        target: [
+          schema.workspaceNotificationChannels.workspaceId,
+          schema.workspaceNotificationChannels.channelType,
+        ],
+        set: {
+          targetId: body.targetId.trim(),
+          encryptedBotToken,
+          active: body.active,
+        },
+      })
+      .returning({
+        id: schema.workspaceNotificationChannels.id,
+        channelType: schema.workspaceNotificationChannels.channelType,
+        targetId: schema.workspaceNotificationChannels.targetId,
+        active: schema.workspaceNotificationChannels.active,
+      });
+
+    return c.json({ channel: saved });
+  });
+
+  router.put('/api/v1/finance/approvers', async (c) => {
+    const { workspaceId } = c.get('admin');
+    const body = z
+      .object({
+        channel: z.enum(['slack', 'telegram']),
+        externalUserId: z.string().min(1).max(128),
+        userId: z.string().uuid().optional(),
+        maxApproveMinor: positiveMinorStr.nullable().optional(),
+        active: z.boolean().default(true),
+      })
+      .parse(await c.req.json());
+
+    const userId = body.userId ?? crypto.randomUUID();
+    const maxApproveMinor =
+      body.maxApproveMinor !== undefined && body.maxApproveMinor !== null
+        ? BigInt(body.maxApproveMinor)
+        : null;
+
+    const [approver] = await db
+      .insert(schema.workspaceApprovers)
+      .values({
+        workspaceId,
+        userId,
+        channel: body.channel,
+        externalUserId: body.externalUserId.trim(),
+        maxApproveMinor,
+        active: body.active,
+      })
+      .onConflictDoUpdate({
+        target: [
+          schema.workspaceApprovers.workspaceId,
+          schema.workspaceApprovers.channel,
+          schema.workspaceApprovers.externalUserId,
+        ],
+        set: {
+          maxApproveMinor,
+          active: body.active,
+        },
+      })
+      .returning();
+
+    return c.json(jsonSafe({ approver }));
+  });
+
+  // ── POST /api/v1/finance/contracts (Register SaaS Renewal-Trap Watchdog) ──
+  router.post('/api/v1/finance/contracts', async (c) => {
+    const { workspaceId } = c.get('admin');
+    const body = z
+      .object({
+        vendorId: z.string().uuid(),
+        annualValueMinor: positiveMinorStr,
+        renewalDate: isoDateStr,
+        noticePeriodDays: z.number().int().min(0).max(365).default(30),
+        autoRenews: z.boolean().default(true),
+      })
+      .parse(await c.req.json());
+
+    const [vendor] = await db
+      .select({ id: schema.vendors.id })
+      .from(schema.vendors)
+      .where(and(eq(schema.vendors.id, body.vendorId), eq(schema.vendors.workspaceId, workspaceId)))
+      .limit(1);
+    if (!vendor) return c.json({ error: 'VENDOR_NOT_FOUND' }, 404);
+
+    const [contract] = await db
+      .insert(schema.vendorContracts)
+      .values({
+        workspaceId,
+        vendorId: vendor.id,
+        annualValueMinor: BigInt(body.annualValueMinor),
+        renewalDate: body.renewalDate,
+        noticePeriodDays: body.noticePeriodDays,
+        autoRenews: body.autoRenews,
+      })
+      .returning();
+
+    return c.json(jsonSafe({ contract }), 201);
   });
 
   // ── POST /api/v1/finance/requisitions/:id/decide ──────────────────────────
@@ -291,13 +857,20 @@ export function createFinanceAdminRouter(deps: {
 
   // ── POST /api/v1/finance/agent-keys/:id/revoke ────────────────────────────
   router.post('/api/v1/finance/agent-keys/:id/revoke', async (c) => {
-    const { workspaceId } = c.get('admin');
+    const { workspaceId, userId } = c.get('admin');
     const keyId = c.req.param('id');
+    if (keyId === userId) {
+      return c.json({ error: 'CANNOT_REVOKE_CURRENT_SESSION_KEY' }, 409);
+    }
     const [revoked] = await db
       .update(schema.apiKeys)
       .set({ revokedAt: new Date() })
       .where(and(eq(schema.apiKeys.id, keyId), eq(schema.apiKeys.workspaceId, workspaceId)))
-      .returning({ id: schema.apiKeys.id, agentId: schema.apiKeys.agentId, revokedAt: schema.apiKeys.revokedAt });
+      .returning({
+        id: schema.apiKeys.id,
+        agentId: schema.apiKeys.agentId,
+        revokedAt: schema.apiKeys.revokedAt,
+      });
     if (!revoked) return c.json({ error: 'API_KEY_NOT_FOUND' }, 404);
     return c.json({ revoked: true, ...revoked });
   });

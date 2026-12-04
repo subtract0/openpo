@@ -1,6 +1,28 @@
 #!/usr/bin/env node
 import readline from 'node:readline';
 
+const args = process.argv.slice(2);
+if (args.includes('--version') || args.includes('-v')) {
+  process.stdout.write('@openpo/mcp 2.0.0\n');
+  process.exit(0);
+}
+if (args.includes('--help') || args.includes('-h')) {
+  process.stdout.write(
+    [
+      '@openpo/mcp 2.0.0 — MIT stdio-to-Streamable-HTTP bridge for OpenPO v2',
+      '',
+      'Environment variables:',
+      '  OPENPO_API_KEY   Required. Scoped agent bearer token (opo_live_... or opo_test_...)',
+      '  OPENPO_MCP_URL   Optional. Defaults to https://mcp.openpo.dev/v1/mcp',
+      '',
+      'Flags:',
+      '  -v, --version    Print CLI version',
+      '  -h, --help       Show this help text',
+    ].join('\n') + '\n'
+  );
+  process.exit(0);
+}
+
 const endpoint = process.env.OPENPO_MCP_URL ?? 'https://mcp.openpo.dev/v1/mcp';
 const apiKey = process.env.OPENPO_API_KEY;
 

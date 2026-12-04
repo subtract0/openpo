@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { Hono } from 'hono';
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull, lte, or } from 'drizzle-orm';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import * as schema from '@openpo/db';
 import type { PlanTier } from '@openpo/core';
@@ -82,56 +82,97 @@ export function createStripeWebhookRouter(db: PostgresJsDatabase<typeof schema>)
       return c.text('Invalid Stripe signature', 401);
     }
 
-    const event = JSON.parse(rawBody) as { type: string; data: { object: any } };
-    const obj = event.data.object;
+    const event = JSON.parse(rawBody) as {
+      id?: string;
+      type: string;
+      created?: number;
+      data: { object: any };
+    };
+    const obj = event.data?.object ?? {};
+    const eventCreatedAt = new Date(
+      (typeof event.created === 'number' && Number.isFinite(event.created)
+        ? event.created
+        : Math.floor(Date.now() / 1000)) * 1000
+    );
 
-    if (event.type === 'checkout.session.completed' && obj.metadata?.workspace_id) {
-      const rawTier = obj.metadata.plan_tier;
-      const tier: PlanTier =
-        rawTier === 'free' || rawTier === 'growth' || rawTier === 'scale' || rawTier === 'enterprise'
-          ? rawTier
-          : 'growth';
-      await db
-        .update(schema.workspaces)
-        .set({
-          stripeCustomerId: obj.customer,
-          stripeSubscriptionId: obj.subscription ?? null,
-          planTier: tier,
-          subscriptionStatus: 'active',
-        })
-        .where(eq(schema.workspaces.id, obj.metadata.workspace_id));
-    }
+    const outcome = await db.transaction(async (tx) => {
+      // Pass 9: Deduplicate retried Stripe events atomically by event.id
+      if (event.id) {
+        const inserted = await tx
+          .insert(schema.stripeWebhookEvents)
+          .values({
+            eventId: event.id,
+            eventType: event.type,
+            eventCreatedAt,
+          })
+          .onConflictDoNothing()
+          .returning({ eventId: schema.stripeWebhookEvents.eventId });
+        if (inserted.length === 0) {
+          return { received: true, duplicate: true };
+        }
+      }
 
-    if (event.type === 'customer.subscription.updated' && obj.customer) {
-      const status = String(obj.status ?? 'active');
-      // Keep paid tier active during `active`, `trialing`, and `past_due` Smart Retries; downgrade only on terminal states
-      const keepPaidTier = status === 'active' || status === 'trialing' || status === 'past_due';
-      const tier: PlanTier = keepPaidTier ? resolveTierFromSubscription(obj) : 'free';
-      await db
-        .update(schema.workspaces)
-        .set({
-          stripeSubscriptionId: obj.id,
-          planTier: tier,
-          subscriptionStatus: status,
-        })
-        .where(eq(schema.workspaces.stripeCustomerId, obj.customer));
-    }
+      const freshGuard = or(
+        isNull(schema.workspaces.stripeLastEventAt),
+        lte(schema.workspaces.stripeLastEventAt, eventCreatedAt)
+      );
 
-    if (event.type === 'invoice.payment_failed' && obj.customer) {
-      await db
-        .update(schema.workspaces)
-        .set({ subscriptionStatus: 'past_due' })
-        .where(eq(schema.workspaces.stripeCustomerId, obj.customer));
-    }
+      if (event.type === 'checkout.session.completed' && obj.metadata?.workspace_id) {
+        const rawTier = obj.metadata.plan_tier;
+        const tier: PlanTier =
+          rawTier === 'free' || rawTier === 'growth' || rawTier === 'scale' || rawTier === 'enterprise'
+            ? rawTier
+            : 'growth';
+        await tx
+          .update(schema.workspaces)
+          .set({
+            stripeCustomerId: obj.customer,
+            stripeSubscriptionId: obj.subscription ?? null,
+            planTier: tier,
+            subscriptionStatus: 'active',
+            stripeLastEventAt: eventCreatedAt,
+          })
+          .where(and(eq(schema.workspaces.id, obj.metadata.workspace_id), freshGuard));
+      }
 
-    if (event.type === 'customer.subscription.deleted' && obj.customer) {
-      await db
-        .update(schema.workspaces)
-        .set({ planTier: 'free', subscriptionStatus: 'canceled' })
-        .where(eq(schema.workspaces.stripeCustomerId, obj.customer));
-    }
+      if (event.type === 'customer.subscription.updated' && obj.customer) {
+        const status = String(obj.status ?? 'active');
+        // Keep paid tier active during `active`, `trialing`, and `past_due` Smart Retries; downgrade only on terminal states
+        const keepPaidTier = status === 'active' || status === 'trialing' || status === 'past_due';
+        const tier: PlanTier = keepPaidTier ? resolveTierFromSubscription(obj) : 'free';
+        await tx
+          .update(schema.workspaces)
+          .set({
+            stripeSubscriptionId: obj.id,
+            planTier: tier,
+            subscriptionStatus: status,
+            stripeLastEventAt: eventCreatedAt,
+          })
+          .where(and(eq(schema.workspaces.stripeCustomerId, obj.customer), freshGuard));
+      }
 
-    return c.json({ received: true });
+      if (event.type === 'invoice.payment_failed' && obj.customer) {
+        await tx
+          .update(schema.workspaces)
+          .set({ subscriptionStatus: 'past_due', stripeLastEventAt: eventCreatedAt })
+          .where(and(eq(schema.workspaces.stripeCustomerId, obj.customer), freshGuard));
+      }
+
+      if (event.type === 'customer.subscription.deleted' && obj.customer) {
+        await tx
+          .update(schema.workspaces)
+          .set({
+            planTier: 'free',
+            subscriptionStatus: 'canceled',
+            stripeLastEventAt: eventCreatedAt,
+          })
+          .where(and(eq(schema.workspaces.stripeCustomerId, obj.customer), freshGuard));
+      }
+
+      return { received: true, duplicate: false };
+    });
+
+    return c.json(outcome);
   });
 
   return router;

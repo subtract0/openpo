@@ -34,13 +34,20 @@ async function uploadFixture(filename: string, mime: string) {
 }
 
 async function run() {
-  // 1. Health & edition verification
-  const health = (await (await fetch(`${API}/health`)).json()) as {
+  // 1. Health, DB readiness & edition verification
+  const healthRes = await fetch(`${API}/health`);
+  assert.equal(healthRes.headers.get('x-content-type-options'), 'nosniff');
+  const health = (await healthRes.json()) as {
     ok: boolean;
     edition: string;
   };
   assert.equal(health.ok, true);
-  console.log(`[PASS 1/6] /health ok (${health.edition})`);
+  const readyRes = await fetch(`${API}/ready`);
+  assert.equal(readyRes.status, 200);
+  const ready = (await readyRes.json()) as { ok: boolean; db: string };
+  assert.equal(ready.ok, true);
+  assert.equal(ready.db, 'connected');
+  console.log(`[PASS 1/6] /health & /ready ok (${health.edition}, db=${ready.db})`);
 
   // 2. MCP Streamable HTTP exposes all 10 tools
   const toolsRes = (await mcpCall(1, 'tools/list')) as {

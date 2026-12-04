@@ -45,6 +45,7 @@ export const workspaces = pgTable('workspaces', {
   stripeCustomerId: text('stripe_customer_id').unique(),
   stripeSubscriptionId: text('stripe_subscription_id').unique(),
   subscriptionStatus: text('subscription_status').notNull().default('active'),
+  stripeLastEventAt: timestamp('stripe_last_event_at', { withTimezone: true }),
   autoApproveMaxMinor: minor('auto_approve_max_minor').notNull().default(25000n),
   priceTolBps: integer('price_tol_bps').notNull().default(100),
   qtyTolBps: integer('qty_tol_bps').notNull().default(0),
@@ -421,4 +422,12 @@ export const threeWayMatches = pgTable('three_way_matches', {
   exceptionsJson: jsonb('exceptions_json').notNull().default([]),
   budgetBatchId: uuid('budget_batch_id').references(() => budgetJournalBatches.id),
   evaluatedAt: timestamp('evaluated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+// 17. Stripe Webhook Replay Idempotency Ledger (Pass 9)
+export const stripeWebhookEvents = pgTable('stripe_webhook_events', {
+  eventId: text('event_id').primaryKey(),
+  eventType: text('event_type').notNull(),
+  eventCreatedAt: timestamp('event_created_at', { withTimezone: true }).notNull(),
+  processedAt: timestamp('processed_at', { withTimezone: true }).notNull().defaultNow(),
 });
