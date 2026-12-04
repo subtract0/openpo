@@ -4,6 +4,7 @@ import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import * as schema from '@openpo/db';
 import { sha256Iban } from '@openpo/einvoice';
 import {
+  approveAndIssueRequisitionV2,
   encryptSensitiveField,
   isValidIanaTimezone,
   issuePurchaseOrderV2,
@@ -202,7 +203,7 @@ export function createPublicSignupRouter(deps: {
     } | null = null;
 
     if (body.seedDemoWalkthrough && created.demoVendorId) {
-      // 1. Auto-approved €200 PO + full receipt (ready for immediate Supplier Portal 3-way match!)
+      // 1. Owner-approved €2,000 PO + full receipt (ready for immediate Supplier Portal 3-way match!)
       const req1 = await submitRequisitionWithAntiSmurfing(db, {
         workspaceId: created.ws.id,
         costCenterCode: 'GENERAL',
@@ -222,10 +223,17 @@ export function createPublicSignupRouter(deps: {
           },
         ],
       });
-      const po1 = await issuePurchaseOrderV2(db, {
-        workspaceId: created.ws.id,
-        requisitionId: req1.id,
-      });
+      const po1 =
+        req1.status === 'pending_approval'
+          ? await approveAndIssueRequisitionV2(db, {
+              workspaceId: created.ws.id,
+              requisitionId: req1.id,
+              approverUserId: created.ownerUserId,
+            })
+          : await issuePurchaseOrderV2(db, {
+              workspaceId: created.ws.id,
+              requisitionId: req1.id,
+            });
       await logValidatedReceipt(db, {
         workspaceId: created.ws.id,
         poNumber: po1.poNumber,
