@@ -1326,8 +1326,12 @@ describe.skipIf(!DATABASE_URL)('OpenPO v2 Live PostgreSQL Integration Suite', ()
       body: invForm,
     });
     expect(portalMatchRes.status).toBe(200);
-    const portalMatch = (await portalMatchRes.json()) as { outcome: string };
-    expect(portalMatch.outcome).toBe('matched_auto');
+    const portalMatch = (await portalMatchRes.json()) as {
+      outcome: string;
+      fast_track_payment_approved: boolean;
+    };
+    expect(portalMatch.outcome).toBe('pass');
+    expect(portalMatch.fast_track_payment_approved).toBe(true);
 
     // Respects OPENPO_ALLOW_PUBLIC_SIGNUP=false kill-switch
     const prevFlag = process.env.OPENPO_ALLOW_PUBLIC_SIGNUP;
