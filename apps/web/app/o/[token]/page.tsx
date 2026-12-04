@@ -186,7 +186,22 @@ export default function SupplierPoPortalPage() {
         {uploading && (
           <p className="text-xs text-neutral-600">Running 6-gate deterministic 3-way match…</p>
         )}
-        {error && <p className="text-xs text-red-700">{error}</p>}
+        {error && (
+          <div className="rounded-md border border-red-200 bg-red-50 p-3 text-xs text-red-800">
+            <p className="font-mono">{error}</p>
+            <p className="mt-1 text-red-700">
+              Need to inspect your XML/PDF math or BT-13 PO reference?{' '}
+              <a
+                href="https://openpo.dev/check"
+                target="_blank"
+                rel="noreferrer"
+                className="font-semibold underline"
+              >
+                Run free stateless EN 16931 check →
+              </a>
+            </p>
+          </div>
+        )}
 
         {matchResult && (
           <div
@@ -211,6 +226,19 @@ export default function SupplierPoPortalPage() {
                 ))}
               </ul>
             )}
+            {!matchResult.fast_track_payment_approved && (
+              <p className="mt-2 text-[11px]">
+                Validate your corrected XRechnung/ZUGFeRD file before re-uploading:{' '}
+                <a
+                  href="https://openpo.dev/check"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-semibold underline"
+                >
+                  openpo.dev/check →
+                </a>
+              </p>
+            )}
           </div>
         )}
 
@@ -228,17 +256,37 @@ export default function SupplierPoPortalPage() {
       </section>
 
       {po.powered_by && (
-        <footer className="border-t pt-4 text-center text-xs text-neutral-500">
-          Powered by{' '}
-          <a
-            href="https://openpo.dev"
-            className="font-medium text-neutral-800 underline"
-            target="_blank"
-            rel="noreferrer"
-          >
-            OpenPO
-          </a>{' '}
-          — Open-source agent-first procurement &amp; EN 16931 3-way matching
+        <footer className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 text-center text-xs text-neutral-700">
+          <div className="font-semibold text-neutral-900">
+            Powered by{' '}
+            <a
+              href="https://openpo.dev"
+              className="text-emerald-800 underline"
+              target="_blank"
+              rel="noreferrer"
+            >
+              OpenPO
+            </a>{' '}
+            — Automated EN 16931 XRechnung/ZUGFeRD 3-Way Match &amp; IBAN-Fraud Guard
+          </div>
+          <div className="mt-1.5 flex flex-wrap items-center justify-center gap-4">
+            <a
+              href="https://openpo.dev/check"
+              target="_blank"
+              rel="noreferrer"
+              className="font-medium text-emerald-800 underline"
+            >
+              Free E-Invoice Checker
+            </a>
+            <a
+              href="https://openpo.dev/dashboard"
+              target="_blank"
+              rel="noreferrer"
+              className="rounded bg-emerald-700 px-3 py-1 font-semibold text-white hover:bg-emerald-800"
+            >
+              Get Your Own Portal Free (10 sec) →
+            </a>
+          </div>
         </footer>
       )}
     </main>

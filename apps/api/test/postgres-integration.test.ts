@@ -1348,4 +1348,66 @@ describe.skipIf(!DATABASE_URL)('OpenPO v2 Live PostgreSQL Integration Suite', ()
       else process.env.OPENPO_ALLOW_PUBLIC_SIGNUP = prevFlag;
     }
   });
+
+  it('provisions a 1-click interactive demo walkthrough workspace with open PO, escalated req & renewal trap (Pass 14)', async () => {
+    const wormStorage = createWormStorageAdapter({
+      provider: 'local_fs',
+      bucket: 'local',
+      region: 'local',
+      localDir: wormDir,
+    });
+    const app = createOpenPoApp({
+      db,
+      wormStorage,
+      leasePrivateKeyPem: keypair.privateKey,
+      masterKeyHex: masterKey,
+      eeStatus: { mode: 'community_agpl', features: [] },
+      appBaseUrl: 'https://openpo.dev',
+    });
+
+    const demoRes = await app.request('/api/v1/public/workspaces', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.44' },
+      body: JSON.stringify({
+        companyName: 'Instant Demo GmbH',
+        baseCurrency: 'EUR',
+        timezone: 'Europe/Berlin',
+        seedStarterData: true,
+        seedDemoWalkthrough: true,
+      }),
+    });
+    expect(demoRes.status).toBe(201);
+    const demo = (await demoRes.json()) as {
+      credentials: { adminApiKey: string };
+      demoWalkthrough: { poNumber: string; supplierPortalPath: string; escalatedRequisitionId: string } | null;
+    };
+    expect(demo.demoWalkthrough).toBeTruthy();
+    expect(demo.demoWalkthrough!.poNumber).toMatch(/^PO-\d{4}-00001$/);
+    expect(demo.demoWalkthrough!.supplierPortalPath.startsWith('/o/')).toBe(true);
+
+    const ovRes = await app.request('/api/v1/finance/overview', {
+      headers: { authorization: `Bearer ${demo.credentials.adminApiKey}` },
+    });
+    expect(ovRes.status).toBe(200);
+    const ov = (await ovRes.json()) as {
+      openPurchaseOrders: Array<{ poNumber: string; status: string }>;
+      pendingRequisitions: Array<{ id: string }>;
+      upcomingRenewals: Array<{ vendorName: string }>;
+    };
+    expect(ov.openPurchaseOrders.some((p) => p.poNumber === demo.demoWalkthrough!.poNumber && p.status === 'received')).toBe(
+      true
+    );
+    expect(ov.pendingRequisitions.some((r) => r.id === demo.demoWalkthrough!.escalatedRequisitionId)).toBe(
+      true
+    );
+    expect(ov.upcomingRenewals.length).toBeGreaterThanOrEqual(1);
+
+    // Supplier portal JSON endpoint for demo PO is live and shows Free-tier viral powered_by badge
+    const demoToken = demo.demoWalkthrough!.supplierPortalPath.replace(/^\/o\//, '');
+    const portalRes = await app.request(`/portal/o/${demoToken}`);
+    expect(portalRes.status).toBe(200);
+    const portalJson = (await portalRes.json()) as { po_number: string; powered_by: string | null };
+    expect(portalJson.po_number).toBe(demo.demoWalkthrough!.poNumber);
+    expect(portalJson.powered_by).toBeTruthy();
+  });
 });

@@ -2,7 +2,15 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import * as schema from '@openpo/db';
-import { isValidIanaTimezone, withDeadlockRetry } from '@openpo/core';
+import { sha256Iban } from '@openpo/einvoice';
+import {
+  encryptSensitiveField,
+  isValidIanaTimezone,
+  issuePurchaseOrderV2,
+  logValidatedReceipt,
+  submitRequisitionWithAntiSmurfing,
+  withDeadlockRetry,
+} from '@openpo/core';
 import { generateAdminApiKey, generateAgentApiKey } from '../middleware/auth';
 import { createPortalRateLimit } from '../middleware/portal-guard';
 
@@ -11,21 +19,29 @@ const signupSchema = z.object({
   baseCurrency: z.enum(['EUR', 'USD', 'GBP', 'CHF']).default('EUR'),
   timezone: z.string().trim().min(1).max(64).default('Europe/Berlin'),
   seedStarterData: z.boolean().default(true),
+  seedDemoWalkthrough: z.boolean().default(false),
 });
 
+function isoDateDaysFromNow(days: number): string {
+  const d = new Date(Date.now() + days * 24 * 60 * 60_000);
+  return d.toISOString().slice(0, 10);
+}
+
 /**
- * Self-serve Free Workspace Provisioning (Pass 12 PLG Onboarding):
+ * Self-serve Free Workspace Provisioning (Pass 12/14 PLG Onboarding):
  * - Rate-limited per IP (5 signups / 15 min)
  * - Can be disabled for private single-tenant deployments via OPENPO_ALLOW_PUBLIC_SIGNUP=false
  * - Atomically creates workspace, owner admin key (opo_admin_*), starter MCP agent key (opo_live_*),
- *   conservative anti-smurfing velocity policy, and an optional starter €10,000 GENERAL budget
- *   funded with a balanced zero-sum double-entry allocation batch.
+ *   conservative anti-smurfing velocity policy, and an optional starter €10,000 GENERAL budget.
+ * - When seedDemoWalkthrough=true, also seeds 1 IBAN-verified demo vendor, 1 received open PO with
+ *   live Supplier Portal link, 1 escalated anti-smurfing requisition, and 1 upcoming renewal trap.
  */
 export function createPublicSignupRouter(deps: {
   db: PostgresJsDatabase<typeof schema>;
   appBaseUrl: string;
+  masterKeyHex: string;
 }) {
-  const { db } = deps;
+  const { db, masterKeyHex } = deps;
   const router = new Hono();
 
   router.use('/api/v1/public/workspaces', createPortalRateLimit(5, 15 * 60_000));
@@ -43,6 +59,7 @@ export function createPublicSignupRouter(deps: {
     const adminKey = generateAdminApiKey();
     const agentKey = generateAgentApiKey('opo_live_');
     const currentYear = new Date().getUTCFullYear();
+    const needsBudget = body.seedStarterData || body.seedDemoWalkthrough;
 
     const created = await withDeadlockRetry(db, async (tx) => {
       const [ws] = await tx
@@ -99,7 +116,7 @@ export function createPublicSignupRouter(deps: {
       });
 
       let starterBudgetId: string | null = null;
-      if (body.seedStarterData) {
+      if (needsBudget) {
         const starterAmountMinor = 1_000_000n; // 10,000.00
         const [period] = await tx
           .insert(schema.budgetPeriods)
@@ -145,8 +162,105 @@ export function createPublicSignupRouter(deps: {
         starterBudgetId = period.id;
       }
 
-      return { ws, starterBudgetId };
+      let demoVendorId: string | null = null;
+      if (body.seedDemoWalkthrough) {
+        const demoIban = 'DE89370400440532013000';
+        const [vendor] = await tx
+          .insert(schema.vendors)
+          .values({
+            workspaceId: ws.id,
+            legalName: 'NordCloud Rechenzentrum GmbH',
+            vatId: 'DE298765432',
+            ibanHash: sha256Iban(demoIban),
+            ibanEncrypted: encryptSensitiveField(demoIban, masterKeyHex, ws.id),
+            bic: 'COBADEFFXXX',
+            portalEmail: 'billing@nordcloud-demo.example',
+            paymentTermsDays: 30,
+            status: 'approved',
+          })
+          .returning({ id: schema.vendors.id });
+        demoVendorId = vendor.id;
+
+        // Upcoming 60-day renewal trap (renews in 45 days, 30-day cancel notice -> cancel in 15 days!)
+        await tx.insert(schema.vendorContracts).values({
+          workspaceId: ws.id,
+          vendorId: vendor.id,
+          annualValueMinor: 1_800_000n, // 18,000.00/yr
+          renewalDate: isoDateDaysFromNow(45),
+          noticePeriodDays: 30,
+          autoRenews: true,
+        });
+      }
+
+      return { ws, ownerUserId: ownerKeyRow.id, starterBudgetId, demoVendorId };
     });
+
+    let demoWalkthrough: {
+      poNumber: string;
+      supplierPortalPath: string;
+      escalatedRequisitionId: string;
+    } | null = null;
+
+    if (body.seedDemoWalkthrough && created.demoVendorId) {
+      // 1. Auto-approved €200 PO + full receipt (ready for immediate Supplier Portal 3-way match!)
+      const req1 = await submitRequisitionWithAntiSmurfing(db, {
+        workspaceId: created.ws.id,
+        costCenterCode: 'GENERAL',
+        vendorId: created.demoVendorId,
+        requesterType: 'human',
+        requesterId: created.ownerUserId,
+        justification: 'Demo EU NVMe Cluster — Ready for EN 16931 3-Way Match',
+        currency: body.baseCurrency,
+        idempotencyKey: `demo-po:${created.ws.id}`,
+        lines: [
+          {
+            sku: 'SRV-EU-NVME',
+            description: 'Managed EU Bare-Metal Node Cluster',
+            uomCode: 'C62',
+            qtyMicro: 10_000_000n,
+            unitPriceMinor: 20_000n, // 200.00 x 10 = 2,000.00
+          },
+        ],
+      });
+      const po1 = await issuePurchaseOrderV2(db, {
+        workspaceId: created.ws.id,
+        requisitionId: req1.id,
+      });
+      await logValidatedReceipt(db, {
+        workspaceId: created.ws.id,
+        poNumber: po1.poNumber,
+        recordedByType: 'human',
+        recordedById: created.ownerUserId,
+        lines: [{ lineNumber: 1, qtyAcceptedMicro: 10_000_000n, qtyRejectedMicro: 0n }],
+      });
+
+      // 2. Escalated agent requisition (€650 > €500 maxSinglePoMinor -> pending approval queue!)
+      const reqEscalated = await submitRequisitionWithAntiSmurfing(db, {
+        workspaceId: created.ws.id,
+        costCenterCode: 'GENERAL',
+        vendorId: created.demoVendorId,
+        requesterType: 'agent',
+        requesterId: 'agent-primary',
+        justification: 'Agent requested extra GPU reserve capacity (exceeds €500 single-PO cap)',
+        currency: body.baseCurrency,
+        idempotencyKey: `demo-escalated:${created.ws.id}`,
+        lines: [
+          {
+            sku: 'GPU-RESERVE-01',
+            description: 'Dedicated Inference GPU Capacity (Monthly)',
+            uomCode: 'C62',
+            qtyMicro: 1_000_000n,
+            unitPriceMinor: 65_000n, // 650.00
+          },
+        ],
+      });
+
+      demoWalkthrough = {
+        poNumber: po1.poNumber,
+        supplierPortalPath: `/o/${po1.supplierPortalToken}`,
+        escalatedRequisitionId: reqEscalated.id,
+      };
+    }
 
     const apiPublicUrl = (
       process.env.OPENPO_PUBLIC_API_URL ??
@@ -163,6 +277,7 @@ export function createPublicSignupRouter(deps: {
           planTier: created.ws.planTier,
         },
         starterBudgetId: created.starterBudgetId,
+        demoWalkthrough,
         credentials: {
           adminApiKey: adminKey.rawKey,
           agentApiKey: agentKey.rawKey,

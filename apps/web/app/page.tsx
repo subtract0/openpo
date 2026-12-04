@@ -19,6 +19,9 @@ export default function HomePage() {
             <a href="/docs" className="hidden hover:text-neutral-950 sm:inline">
               Docs
             </a>
+            <a href="/de" className="font-mono text-neutral-500 hover:text-neutral-950">
+              DE
+            </a>
             <a href="#pricing" className="hidden hover:text-neutral-950 sm:inline">
               Pricing
             </a>

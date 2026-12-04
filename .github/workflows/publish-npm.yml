@@ -1,0 +1,48 @@
+name: Publish MIT Packages (@openpo/sdk & @openpo/mcp)
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish-mit-npm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: 'https://registry.npmjs.org'
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Verify MIT packages build, typecheck, test & have zero AGPL deps
+        run: |
+          pnpm --filter @openpo/sdk build
+          pnpm --filter @openpo/sdk typecheck
+          pnpm --filter @openpo/mcp build
+          pnpm --filter @openpo/mcp typecheck
+          pnpm vitest run packages/sdk/test/sdk.test.ts packages/mcp-cli/test/cli.test.ts
+          node -e "
+            for (const dir of ['packages/sdk', 'packages/mcp-cli']) {
+              const pkg = JSON.parse(require('fs').readFileSync(dir + '/package.json', 'utf8'));
+              if (pkg.license !== 'MIT') throw new Error(dir + ' must be MIT');
+              const deps = Object.keys({ ...(pkg.dependencies || {}), ...(pkg.peerDependencies || {}) });
+              if (deps.some(d => d.startsWith('@openpo/'))) throw new Error(dir + ' must not depend on AGPL @openpo/*');
+            }
+            console.log('MIT boundary verified cleanly');
+          "
+      - name: Publish @openpo/sdk with provenance
+        run: pnpm --filter @openpo/sdk publish --access public --provenance --no-git-checks
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Publish @openpo/mcp with provenance
+        run: pnpm --filter @openpo/mcp publish --access public --provenance --no-git-checks
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

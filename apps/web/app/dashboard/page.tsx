@@ -148,17 +148,36 @@ export default function FinanceDashboardPage() {
   const [poQty, setPoQty] = useState('1');
   const [poUnitPrice, setPoUnitPrice] = useState('200.00');
 
-  // Pass 12: Self-serve Free Workspace signup state
+  // Pass 12/14: Self-serve Free Workspace signup, quota paywall & settings state
   const [authTab, setAuthTab] = useState<'create' | 'connect'>('create');
   const [signupCompany, setSignupCompany] = useState('');
   const [signupCurrency, setSignupCurrency] = useState<'EUR' | 'USD' | 'GBP' | 'CHF'>('EUR');
   const [signupTimezone, setSignupTimezone] = useState('Europe/Berlin');
   const [signupBusy, setSignupBusy] = useState(false);
+  const [quotaPaywallMsg, setQuotaPaywallMsg] = useState<string | null>(null);
   const [signupWelcome, setSignupWelcome] = useState<{
+    workspaceName: string;
     adminApiKey: string;
     agentApiKey: string;
     mcpConfigText: string;
   } | null>(null);
+
+  // Pass 14: Budget top-up, Velocity policy, Slack/Telegram alerts, Renewal contract & Timezone UI
+  const [topupMap, setTopupMap] = useState<Record<string, string>>({});
+  const [showSettingsDesk, setShowSettingsDesk] = useState(false);
+  const [wsTimezoneInput, setWsTimezoneInput] = useState('Europe/Berlin');
+  const [alertChannelType, setAlertChannelType] = useState<'slack' | 'telegram'>('slack');
+  const [alertTargetId, setAlertTargetId] = useState('');
+  const [alertBotToken, setAlertBotToken] = useState('');
+  const [policyAgentId, setPolicyAgentId] = useState('agent-primary');
+  const [policySinglePo, setPolicySinglePo] = useState('500.00');
+  const [policy24h, setPolicy24h] = useState('1500.00');
+  const [policy7dVendor, setPolicy7dVendor] = useState('2500.00');
+  const [policyCenters, setPolicyCenters] = useState('GENERAL');
+  const [contractVendorId, setContractVendorId] = useState('');
+  const [contractAnnualEur, setContractAnnualEur] = useState('12000.00');
+  const [contractRenewalDate, setContractRenewalDate] = useState('2027-02-15');
+  const [contractNoticeDays, setContractNoticeDays] = useState('30');
 
   const loadOverview = useCallback(
     async (token: string) => {
@@ -208,9 +227,14 @@ export default function FinanceDashboardPage() {
       });
       const out = await res.json();
       if (!res.ok) {
-        setStatusMsg(`Blocked: ${out.error ?? res.statusText}`);
+        const errText = String(out.error ?? res.statusText);
+        if (res.status === 402 || errText.includes('PLAN_QUOTA_EXCEEDED')) {
+          setQuotaPaywallMsg(errText);
+        }
+        setStatusMsg(`Blocked: ${errText}`);
         return null;
       }
+      setQuotaPaywallMsg(null);
       setStatusMsg(successNote);
       await loadOverview(adminToken);
       return out;
@@ -374,8 +398,11 @@ export default function FinanceDashboardPage() {
     }
   }
 
-  async function handleCreateWorkspace() {
-    if (signupCompany.trim().length < 2) {
+  async function handleCreateWorkspace(demoWalkthrough = false) {
+    const company = demoWalkthrough
+      ? signupCompany.trim() || 'Nordlicht Sandbox GmbH'
+      : signupCompany.trim();
+    if (company.length < 2) {
       setStatusMsg('Enter a company or workspace name (at least 2 characters).');
       return;
     }
@@ -386,10 +413,11 @@ export default function FinanceDashboardPage() {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
-          companyName: signupCompany.trim(),
+          companyName: company,
           baseCurrency: signupCurrency,
           timezone: signupTimezone.trim() || 'Europe/Berlin',
           seedStarterData: true,
+          seedDemoWalkthrough: demoWalkthrough,
         }),
       });
       const json = await res.json();
@@ -402,16 +430,89 @@ export default function FinanceDashboardPage() {
       window.localStorage.setItem('openpo_admin_token', newAdminKey);
       setAdminToken(newAdminKey);
       setSignupWelcome({
+        workspaceName: String(json.workspace?.name ?? company),
         adminApiKey: newAdminKey,
         agentApiKey: newAgentKey,
         mcpConfigText: JSON.stringify(json.mcpConfig, null, 2),
       });
+      if (json.demoWalkthrough?.poNumber && json.demoWalkthrough?.supplierPortalPath) {
+        setFreshPortalLink({
+          poNumber: json.demoWalkthrough.poNumber,
+          path: json.demoWalkthrough.supplierPortalPath,
+        });
+      }
       await loadOverview(newAdminKey);
     } catch {
       setStatusMsg('Network error — unable to reach OpenPO API.');
     } finally {
       setSignupBusy(false);
     }
+  }
+
+  async function handleSaveVelocityPolicy() {
+    const singleMinor = parseMajorToMinorStr(policySinglePo);
+    const h24Minor = parseMajorToMinorStr(policy24h);
+    const d7Minor = parseMajorToMinorStr(policy7dVendor);
+    const centers = policyCenters
+      .split(',')
+      .map((s) => s.trim().toUpperCase())
+      .filter(Boolean);
+    if (!policyAgentId.trim() || !singleMinor || !h24Minor || !d7Minor || centers.length === 0) {
+      setStatusMsg('Fill valid agent ID, positive caps, and at least one cost-center code.');
+      return;
+    }
+    await postAction(
+      `/api/v1/finance/agent-policies/${encodeURIComponent(policyAgentId.trim())}`,
+      {
+        maxSinglePoMinor: singleMinor,
+        maxRolling24hMinor: h24Minor,
+        maxSameVendor7dMinor: d7Minor,
+        allowedCostCenters: centers,
+        active: true,
+      },
+      `Anti-smurfing velocity policy saved for ${policyAgentId.trim()}.`,
+      'PUT'
+    );
+  }
+
+  async function handleSaveAlertChannel() {
+    if (!alertTargetId.trim() || alertBotToken.trim().length < 8) {
+      setStatusMsg('Enter channel/chat ID and bot token (encrypted with AES-256-GCM).');
+      return;
+    }
+    const out = await postAction(
+      '/api/v1/finance/notification-channels',
+      {
+        channelType: alertChannelType,
+        targetId: alertTargetId.trim(),
+        botToken: alertBotToken.trim(),
+        active: true,
+      },
+      `Encrypted ${alertChannelType.toUpperCase()} approval & watchdog channel saved.`,
+      'PUT'
+    );
+    if (out) setAlertBotToken('');
+  }
+
+  async function handleAddRenewalContract() {
+    const vId = contractVendorId || (data?.vendors ?? [])[0]?.id || '';
+    const annualMinor = parseMajorToMinorStr(contractAnnualEur);
+    const notice = Number(contractNoticeDays);
+    if (!vId || !annualMinor || !/^\d{4}-\d{2}-\d{2}$/.test(contractRenewalDate) || !Number.isFinite(notice)) {
+      setStatusMsg('Select a vendor, positive annual value, YYYY-MM-DD renewal date, and notice days.');
+      return;
+    }
+    await postAction(
+      '/api/v1/finance/contracts',
+      {
+        vendorId: vId,
+        annualValueMinor: annualMinor,
+        renewalDate: contractRenewalDate,
+        noticePeriodDays: Math.max(0, Math.min(365, Math.round(notice))),
+        autoRenews: true,
+      },
+      'Renewal-trap watchdog contract registered.'
+    );
   }
 
   if (!data) {
@@ -503,11 +604,21 @@ export default function FinanceDashboardPage() {
             <button
               type="button"
               disabled={signupBusy}
-              onClick={handleCreateWorkspace}
+              onClick={() => handleCreateWorkspace(false)}
               className="w-full rounded-md bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-60"
             >
               {signupBusy ? 'Provisioning Workspace…' : 'Create Free Workspace →'}
             </button>
+            <div className="border-t pt-3">
+              <button
+                type="button"
+                disabled={signupBusy}
+                onClick={() => handleCreateWorkspace(true)}
+                className="w-full rounded-md border border-neutral-900 bg-neutral-50 px-4 py-2 text-xs font-semibold text-neutral-900 transition hover:bg-neutral-900 hover:text-white disabled:opacity-60"
+              >
+                Or Launch 1-Click Live Interactive Demo (Pre-Loaded PO, Fraud Queue &amp; Renewal Trap)
+              </button>
+            </div>
           </div>
         ) : (
           <div className="space-y-4 rounded-xl border bg-white p-6 shadow-sm">
@@ -536,7 +647,7 @@ export default function FinanceDashboardPage() {
           </div>
         )}
 
-        {statusMsg && (
+      {statusMsg && (
           <p className="rounded-md border border-red-200 bg-red-50 p-3 font-mono text-xs text-red-800">
             {statusMsg}
           </p>
@@ -559,6 +670,12 @@ export default function FinanceDashboardPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => setShowSettingsDesk((v) => !v)}
+            className="rounded border border-neutral-300 px-3 py-1.5 text-xs font-medium hover:bg-neutral-50"
+          >
+            Alerts &amp; Settings
+          </button>
           <a
             href="/docs"
             className="rounded border border-neutral-300 px-3 py-1.5 text-xs font-medium hover:bg-neutral-50"
@@ -647,6 +764,21 @@ export default function FinanceDashboardPage() {
         </section>
       )}
 
+      {quotaPaywallMsg && (
+        <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-400 bg-emerald-50 p-4 text-xs text-emerald-950">
+          <div>
+            <div className="font-bold">Plan Quota Reached — Upgrade Self-Serve in 30 Seconds</div>
+            <p className="mt-0.5 font-mono text-[11px]">{quotaPaywallMsg}</p>
+          </div>
+          <a
+            href="/billing"
+            className="shrink-0 rounded-md bg-emerald-600 px-4 py-2 font-semibold text-white hover:bg-emerald-700"
+          >
+            Upgrade to Growth (€139) / Scale (€369) →
+          </a>
+        </section>
+      )}
+
       {statusMsg && (
         <div className="rounded border border-neutral-300 bg-neutral-50 px-4 py-2 font-mono text-xs">
           {statusMsg}
@@ -655,17 +787,41 @@ export default function FinanceDashboardPage() {
 
       {signupWelcome && (
         <section className="space-y-3 rounded-xl border border-emerald-400 bg-emerald-50 p-5 text-xs text-emerald-950">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-bold">
               Workspace Ready — Save Your One-Time Keys Now
             </h2>
-            <button
-              type="button"
-              onClick={() => setSignupWelcome(null)}
-              className="rounded border border-emerald-400 px-2 py-0.5 text-[11px] font-medium hover:bg-emerald-100"
-            >
-              Dismiss
-            </button>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  triggerDownload(
+                    JSON.stringify(
+                      {
+                        workspace: signupWelcome.workspaceName,
+                        adminApiKey: signupWelcome.adminApiKey,
+                        agentApiKey: signupWelcome.agentApiKey,
+                        mcpConfig: JSON.parse(signupWelcome.mcpConfigText),
+                      },
+                      null,
+                      2
+                    ),
+                    'openpo-workspace-keys.json',
+                    'application/json'
+                  )
+                }
+                className="rounded bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800"
+              >
+                Download Keys Backup (.json)
+              </button>
+              <button
+                type="button"
+                onClick={() => setSignupWelcome(null)}
+                className="rounded border border-emerald-400 px-2 py-0.5 text-[11px] font-medium hover:bg-emerald-100"
+              >
+                Dismiss
+              </button>
+            </div>
           </div>
           <p>
             Only SHA-256 hashes are stored in PostgreSQL. Save your Admin token (to reconnect later)
@@ -865,6 +1021,36 @@ export default function FinanceDashboardPage() {
                   <div>
                     Actual: <strong>{fmtMinor(b.actualMinor, b.currency)}</strong>
                   </div>
+                </div>
+                <div className="flex items-center gap-2 border-t pt-2">
+                  <input
+                    placeholder="Top-up amount (e.g. 5000.00)"
+                    value={topupMap[b.id] ?? ''}
+                    onChange={(e) => setTopupMap((m) => ({ ...m, [b.id]: e.target.value }))}
+                    className="flex-1 rounded border px-2 py-1 font-mono text-[11px]"
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const minor = parseMajorToMinorStr(topupMap[b.id] ?? '');
+                      if (!minor) {
+                        setStatusMsg('Enter a positive top-up amount (e.g. 2500.00).');
+                        return;
+                      }
+                      const out = await postAction(
+                        `/api/v1/finance/budgets/${b.id}/topup`,
+                        {
+                          amountMinor: minor,
+                          idempotencyKey: `ui-topup-${b.id}-${Date.now()}`,
+                        },
+                        `Topped up ${b.costCenterCode}.`
+                      );
+                      if (out) setTopupMap((m) => ({ ...m, [b.id]: '' }));
+                    }}
+                    className="rounded border border-neutral-300 px-2.5 py-1 text-[11px] font-medium hover:bg-neutral-50"
+                  >
+                    + Top-Up
+                  </button>
                 </div>
               </div>
             );
@@ -1392,6 +1578,181 @@ export default function FinanceDashboardPage() {
                 </span>
               </div>
             ))}
+          </div>
+        </section>
+      )}
+      {/* 8. Self-Serve Velocity Policies, Encrypted Slack/Telegram Alerts, Renewal Contracts & Timezone */}
+      {showSettingsDesk && (
+        <section className="space-y-6 rounded-xl border bg-neutral-50 p-5">
+          <div className="flex items-center justify-between border-b pb-3">
+            <h2 className="text-sm font-semibold uppercase tracking-wider text-neutral-800">
+              Self-Serve Workspace Settings, Guardrails &amp; Alerts
+            </h2>
+            <button
+              type="button"
+              onClick={() => setShowSettingsDesk(false)}
+              className="rounded border bg-white px-2.5 py-1 text-xs"
+            >
+              Close
+            </button>
+          </div>
+
+          {/* Anti-Smurfing Velocity Policy */}
+          <div className="space-y-2">
+            <h3 className="text-xs font-semibold uppercase text-neutral-600">
+              Anti-Smurfing Agent Spend Policy (Single PO / 24h / 7d Same-Vendor)
+            </h3>
+            <div className="grid gap-2 md:grid-cols-6">
+              <input
+                placeholder="Agent ID"
+                value={policyAgentId}
+                onChange={(e) => setPolicyAgentId(e.target.value)}
+                className="rounded border bg-white px-2.5 py-1.5 font-mono text-xs"
+              />
+              <input
+                placeholder="Max Single PO"
+                value={policySinglePo}
+                onChange={(e) => setPolicySinglePo(e.target.value)}
+                className="rounded border bg-white px-2.5 py-1.5 font-mono text-xs"
+              />
+              <input
+                placeholder="Max Rolling 24h"
+                value={policy24h}
+                onChange={(e) => setPolicy24h(e.target.value)}
+                className="rounded border bg-white px-2.5 py-1.5 font-mono text-xs"
+              />
+              <input
+                placeholder="Max 7d / Vendor"
+                value={policy7dVendor}
+                onChange={(e) => setPolicy7dVendor(e.target.value)}
+                className="rounded border bg-white px-2.5 py-1.5 font-mono text-xs"
+              />
+              <input
+                placeholder="Cost Centers (CSV)"
+                value={policyCenters}
+                onChange={(e) => setPolicyCenters(e.target.value)}
+                className="rounded border bg-white px-2.5 py-1.5 font-mono text-xs"
+              />
+              <button
+                type="button"
+                onClick={handleSaveVelocityPolicy}
+                className="rounded bg-neutral-900 px-3 py-1.5 text-xs font-medium text-white"
+              >
+                Save Policy
+              </button>
+            </div>
+          </div>
+
+          {/* Encrypted Slack / Telegram Alerts */}
+          <div className="space-y-2">
+            <h3 className="text-xs font-semibold uppercase text-neutral-600">
+              Slack / Telegram Approval &amp; Renewal Watchdog Channel (AES-256-GCM Encrypted)
+            </h3>
+            <div className="grid gap-2 md:grid-cols-4">
+              <select
+                value={alertChannelType}
+                onChange={(e) => setAlertChannelType(e.target.value as 'slack' | 'telegram')}
+                className="rounded border bg-white px-2.5 py-1.5 text-xs"
+              >
+                <option value="slack">Slack Bot</option>
+                <option value="telegram">Telegram Bot</option>
+              </select>
+              <input
+                placeholder={alertChannelType === 'slack' ? 'Slack Channel ID (C01...)' : 'Telegram Chat ID'}
+                value={alertTargetId}
+                onChange={(e) => setAlertTargetId(e.target.value)}
+                className="rounded border bg-white px-2.5 py-1.5 font-mono text-xs"
+              />
+              <input
+                type="password"
+                placeholder="Bot Token (stored encrypted)"
+                value={alertBotToken}
+                onChange={(e) => setAlertBotToken(e.target.value)}
+                className="rounded border bg-white px-2.5 py-1.5 font-mono text-xs"
+              />
+              <button
+                type="button"
+                onClick={handleSaveAlertChannel}
+                className="rounded bg-neutral-900 px-3 py-1.5 text-xs font-medium text-white"
+              >
+                Save Encrypted Channel
+              </button>
+            </div>
+          </div>
+
+          {/* Register 60-Day Renewal-Trap Watchdog Contract */}
+          <div className="space-y-2">
+            <h3 className="text-xs font-semibold uppercase text-neutral-600">
+              Register SaaS Contract (60-Day Renewal-Trap Watchdog)
+            </h3>
+            <div className="grid gap-2 md:grid-cols-5">
+              <select
+                value={contractVendorId || vendors[0]?.id || ''}
+                onChange={(e) => setContractVendorId(e.target.value)}
+                className="rounded border bg-white px-2.5 py-1.5 text-xs"
+              >
+                <option value="">Select vendor…</option>
+                {vendors.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.legalName}
+                  </option>
+                ))}
+              </select>
+              <input
+                placeholder="Annual Value (e.g. 12000.00)"
+                value={contractAnnualEur}
+                onChange={(e) => setContractAnnualEur(e.target.value)}
+                className="rounded border bg-white px-2.5 py-1.5 font-mono text-xs"
+              />
+              <input
+                type="date"
+                value={contractRenewalDate}
+                onChange={(e) => setContractRenewalDate(e.target.value)}
+                className="rounded border bg-white px-2.5 py-1.5 font-mono text-xs"
+              />
+              <input
+                placeholder="Notice days (e.g. 30)"
+                value={contractNoticeDays}
+                onChange={(e) => setContractNoticeDays(e.target.value)}
+                className="rounded border bg-white px-2.5 py-1.5 font-mono text-xs"
+              />
+              <button
+                type="button"
+                onClick={handleAddRenewalContract}
+                className="rounded bg-neutral-900 px-3 py-1.5 text-xs font-medium text-white"
+              >
+                Track Renewal
+              </button>
+            </div>
+          </div>
+
+          {/* Workspace IANA Fiscal Timezone */}
+          <div className="space-y-2">
+            <h3 className="text-xs font-semibold uppercase text-neutral-600">
+              Workspace Fiscal-Year IANA Timezone
+            </h3>
+            <div className="flex flex-wrap gap-2">
+              <input
+                value={wsTimezoneInput}
+                onChange={(e) => setWsTimezoneInput(e.target.value)}
+                placeholder="Europe/Berlin"
+                className="w-60 rounded border bg-white px-2.5 py-1.5 font-mono text-xs"
+              />
+              <button
+                type="button"
+                onClick={() =>
+                  postAction(
+                    '/api/v1/finance/workspace',
+                    { timezone: wsTimezoneInput.trim() },
+                    `Workspace timezone updated to ${wsTimezoneInput.trim()}.`,
+                    'PUT'
+                  )
+                }
+                className="rounded bg-neutral-900 px-3 py-1.5 text-xs font-medium text-white"
+              >
+                Update Timezone
+              </button>
+            </div>
           </div>
         </section>
       )}

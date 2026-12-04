@@ -171,7 +171,14 @@ export function createOpenPoApp(deps: OpenPoAppDeps) {
   app.route('/', createStripeWebhookRouter(deps.db));
   app.route('/', createSupplierPortalRouter({ db: deps.db, wormStorage: deps.wormStorage }));
   app.route('/', createPublicCheckerRouter());
-  app.route('/', createPublicSignupRouter({ db: deps.db, appBaseUrl: appBase }));
+  app.route(
+    '/',
+    createPublicSignupRouter({
+      db: deps.db,
+      appBaseUrl: appBase,
+      masterKeyHex: deps.masterKeyHex,
+    })
+  );
 
   return app;
 }
