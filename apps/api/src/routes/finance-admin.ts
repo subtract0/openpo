@@ -229,24 +229,77 @@ export function createFinanceAdminRouter(deps: {
     return c.json(batch);
   });
 
+  // ── GET /api/v1/finance/agent-keys (List workspace keys without hashes) ───
+  router.get('/api/v1/finance/agent-keys', async (c) => {
+    const { workspaceId } = c.get('admin');
+    const keys = await db
+      .select({
+        id: schema.apiKeys.id,
+        keyPrefix: schema.apiKeys.keyPrefix,
+        agentId: schema.apiKeys.agentId,
+        requesterType: schema.apiKeys.requesterType,
+        role: schema.apiKeys.role,
+        scopes: schema.apiKeys.scopes,
+        revokedAt: schema.apiKeys.revokedAt,
+        lastUsedAt: schema.apiKeys.lastUsedAt,
+        createdAt: schema.apiKeys.createdAt,
+      })
+      .from(schema.apiKeys)
+      .where(eq(schema.apiKeys.workspaceId, workspaceId))
+      .orderBy(desc(schema.apiKeys.createdAt))
+      .limit(100);
+    return c.json({ keys });
+  });
+
   // ── POST /api/v1/finance/agent-keys (Mint scoped opo_live_... token) ──────
   router.post('/api/v1/finance/agent-keys', async (c) => {
     const { workspaceId } = c.get('admin');
-    const body = z.object({ agentId: z.string().min(2).max(64) }).parse(await c.req.json());
+    const body = z
+      .object({
+        agentId: z.string().min(2).max(64),
+        scopes: z
+          .array(z.enum(['mcp:read', 'mcp:write']))
+          .min(1)
+          .default(['mcp:read', 'mcp:write']),
+      })
+      .parse(await c.req.json());
     const generated = generateAgentApiKey();
-    await db.insert(schema.apiKeys).values({
-      workspaceId,
-      keyPrefix: generated.keyPrefix,
-      keyHash: generated.keyHash,
-      agentId: body.agentId,
-      requesterType: 'agent',
-      role: 'agent',
-    });
+    const [created] = await db
+      .insert(schema.apiKeys)
+      .values({
+        workspaceId,
+        keyPrefix: generated.keyPrefix,
+        keyHash: generated.keyHash,
+        agentId: body.agentId,
+        requesterType: 'agent',
+        role: 'agent',
+        scopes: body.scopes,
+      })
+      .returning({ id: schema.apiKeys.id });
     // Raw key returned ONCE; only SHA-256 hash is persisted
     return c.json(
-      { agentId: body.agentId, apiKey: generated.rawKey, keyPrefix: generated.keyPrefix },
+      {
+        id: created.id,
+        agentId: body.agentId,
+        apiKey: generated.rawKey,
+        keyPrefix: generated.keyPrefix,
+        scopes: body.scopes,
+      },
       201
     );
+  });
+
+  // ── POST /api/v1/finance/agent-keys/:id/revoke ────────────────────────────
+  router.post('/api/v1/finance/agent-keys/:id/revoke', async (c) => {
+    const { workspaceId } = c.get('admin');
+    const keyId = c.req.param('id');
+    const [revoked] = await db
+      .update(schema.apiKeys)
+      .set({ revokedAt: new Date() })
+      .where(and(eq(schema.apiKeys.id, keyId), eq(schema.apiKeys.workspaceId, workspaceId)))
+      .returning({ id: schema.apiKeys.id, agentId: schema.apiKeys.agentId, revokedAt: schema.apiKeys.revokedAt });
+    if (!revoked) return c.json({ error: 'API_KEY_NOT_FOUND' }, 404);
+    return c.json({ revoked: true, ...revoked });
   });
 
   return router;

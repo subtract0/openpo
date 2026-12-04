@@ -50,9 +50,11 @@ function resolvePriceId(
     'growth:month:usd': process.env.STRIPE_PRICE_GROWTH,
     'growth:year:usd': process.env.STRIPE_PRICE_GROWTH_ANNUAL,
     'growth:month:eur': process.env.STRIPE_PRICE_GROWTH_EUR,
+    'growth:year:eur': process.env.STRIPE_PRICE_GROWTH_ANNUAL_EUR,
     'scale:month:usd': process.env.STRIPE_PRICE_SCALE,
     'scale:year:usd': process.env.STRIPE_PRICE_SCALE_ANNUAL,
     'scale:month:eur': process.env.STRIPE_PRICE_SCALE_EUR,
+    'scale:year:eur': process.env.STRIPE_PRICE_SCALE_ANNUAL_EUR,
   };
   const priceId = map[`${tier}:${interval}:${currency}`];
   if (!priceId) throw new Error(`PRICE_NOT_CONFIGURED:${tier}:${interval}:${currency}`);

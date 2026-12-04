@@ -45,14 +45,13 @@ export default function BillingPage() {
     setBusy(true);
     setErr(null);
     try {
-      const effectiveInterval = currency === 'eur' ? 'month' : interval;
       const res = await fetch(`${apiBase}/api/v1/finance/billing/checkout`, {
         method: 'POST',
         headers: {
           authorization: `Bearer ${token}`,
           'content-type': 'application/json',
         },
-        body: JSON.stringify({ tier, interval: effectiveInterval, currency }),
+        body: JSON.stringify({ tier, interval, currency }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? 'Checkout failed');
@@ -188,21 +187,19 @@ export default function BillingPage() {
           ))}
         </div>
 
-        {currency === 'usd' && (
-          <div className="inline-flex rounded border p-0.5">
-            {(['month', 'year'] as const).map((i) => (
-              <button
-                key={i}
-                onClick={() => setInterval(i)}
-                className={`rounded px-3 py-1 font-medium ${
-                  interval === i ? 'bg-neutral-900 text-white' : 'text-neutral-600'
-                }`}
-              >
-                {i === 'month' ? 'Monthly' : 'Annual (2 mo free)'}
-              </button>
-            ))}
-          </div>
-        )}
+        <div className="inline-flex rounded border p-0.5">
+          {(['month', 'year'] as const).map((i) => (
+            <button
+              key={i}
+              onClick={() => setInterval(i)}
+              className={`rounded px-3 py-1 font-medium ${
+                interval === i ? 'bg-neutral-900 text-white' : 'text-neutral-600'
+              }`}
+            >
+              {i === 'month' ? 'Monthly' : 'Annual (2 mo free)'}
+            </button>
+          ))}
+        </div>
       </div>
 
       <section className="grid gap-6 md:grid-cols-2">
@@ -210,7 +207,13 @@ export default function BillingPage() {
           <div className="space-y-2">
             <h2 className="text-lg font-semibold">Growth</h2>
             <p className="font-mono text-2xl font-bold">
-              {currency === 'eur' ? '€139/mo' : interval === 'year' ? '$1,490/yr' : '$149/mo'}
+              {currency === 'eur'
+                ? interval === 'year'
+                  ? '€1,390/yr'
+                  : '€139/mo'
+                : interval === 'year'
+                  ? '$1,490/yr'
+                  : '$149/mo'}
             </p>
             <ul className="space-y-1.5 pt-2 text-xs text-neutral-700">
               <li>• Unlimited human &amp; autonomous agent seats</li>
@@ -232,7 +235,13 @@ export default function BillingPage() {
           <div className="space-y-2">
             <h2 className="text-lg font-semibold">Scale</h2>
             <p className="font-mono text-2xl font-bold">
-              {currency === 'eur' ? '€369/mo' : interval === 'year' ? '$3,990/yr' : '$399/mo'}
+              {currency === 'eur'
+                ? interval === 'year'
+                  ? '€3,690/yr'
+                  : '€369/mo'
+                : interval === 'year'
+                  ? '$3,990/yr'
+                  : '$399/mo'}
             </p>
             <ul className="space-y-1.5 pt-2 text-xs text-neutral-700">
               <li>• Unlimited Purchase Orders &amp; cost-center budgets</li>

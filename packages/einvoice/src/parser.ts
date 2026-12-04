@@ -134,11 +134,33 @@ function normalizeIsoDate(raw: string | null): string {
   throw new Error(`UNSUPPORTED_INVOICE_DATE_FORMAT:${trimmed}`);
 }
 
-/** Pass 3 Fix: recursively walk ISO 32000 /Names and /Kids trees (SAP/DATEV ZUGFeRD PDFs) */
+const MAX_PDF_NAME_TREE_DEPTH = 32;
+const MAX_PG_INT32 = 2_147_483_647;
+
+function parsePositiveInt32(raw: string | null): number | null {
+  if (!raw || !/^\d+$/.test(raw)) return null;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) && n >= 1 && n <= MAX_PG_INT32 ? n : null;
+}
+
+function scaleUnitPriceByBaseQty(priceMinor: bigint, baseQtyRaw: string | null): bigint {
+  if (!baseQtyRaw) return priceMinor;
+  const baseQtyMicro = decimalToScaledBigInt(baseQtyRaw, 6);
+  if (baseQtyMicro <= 0n || baseQtyMicro === 1_000_000n) return priceMinor;
+  const absPrice = priceMinor < 0n ? -priceMinor : priceMinor;
+  const scaled = (absPrice * 1_000_000n + baseQtyMicro / 2n) / baseQtyMicro;
+  return priceMinor < 0n ? -scaled : scaled;
+}
+
+/** Pass 3/8 Fix: recursively walk ISO 32000 /Names and /Kids trees with cycle & depth protection */
 function collectEmbeddedNameEntries(
   node: PDFDict,
-  out: Array<{ name: string; spec: PDFDict }>
+  out: Array<{ name: string; spec: PDFDict }>,
+  visited = new Set<PDFDict>(),
+  depth = 0
 ): void {
+  if (depth > MAX_PDF_NAME_TREE_DEPTH || visited.has(node)) return;
+  visited.add(node);
   const namesArr = node.lookupMaybe(PDFName.of('Names'), PDFArray);
   if (namesArr) {
     for (let i = 0; i < namesArr.size(); i += 2) {
@@ -153,7 +175,7 @@ function collectEmbeddedNameEntries(
   if (kidsArr) {
     for (let i = 0; i < kidsArr.size(); i++) {
       const kid = kidsArr.lookupMaybe(i, PDFDict);
-      if (kid) collectEmbeddedNameEntries(kid, out);
+      if (kid) collectEmbeddedNameEntries(kid, out, visited, depth + 1);
     }
   }
 }
@@ -215,9 +237,13 @@ function parseUbl21(doc: Record<string, any>, isCreditNote: boolean, rawXmlSha25
     .find((v): v is string => Boolean(v));
   const sellerIbanHash = rawIban ? sha256Iban(rawIban) : null;
 
-  // Monetary totals
+  // Monetary totals (match TaxTotal in document currency first per EN 16931 multi-currency rules)
   const taxTotals = asArray(doc.TaxTotal);
-  const totalVatMinor = decimalToScaledBigInt(textVal(taxTotals[0]?.TaxAmount) ?? '0', 2);
+  const docTaxTotal =
+    taxTotals.find(
+      (t) => String(t?.TaxAmount?.['@_currencyID'] ?? '').toUpperCase() === currency
+    ) ?? taxTotals[0];
+  const totalVatMinor = decimalToScaledBigInt(textVal(docTaxTotal?.TaxAmount) ?? '0', 2);
   const monetary = doc.LegalMonetaryTotal ?? {};
   const totalNetMinor = decimalToScaledBigInt(textVal(monetary.TaxExclusiveAmount) ?? '0', 2);
   const totalGrossMinor = decimalToScaledBigInt(
@@ -230,7 +256,7 @@ function parseUbl21(doc: Record<string, any>, isCreditNote: boolean, rawXmlSha25
   const lines: CanonicalInvoiceLine[] = rawLines.map((line, idx) => {
     const invoiceLineId = textVal(line.ID) ?? String(idx + 1);
     const poLineRaw = textVal(line.OrderLineReference?.LineID);
-    const poLineRef = poLineRaw && /^\d+$/.test(poLineRaw) ? Number(poLineRaw) : null;
+    const poLineRef = parsePositiveInt32(poLineRaw);
 
     const qtyNode = isCreditNote ? line.CreditedQuantity : line.InvoicedQuantity;
     const uomCode =
@@ -238,7 +264,8 @@ function parseUbl21(doc: Record<string, any>, isCreditNote: boolean, rawXmlSha25
         ? String(qtyNode['@_unitCode'])
         : null;
     const qtyInvoicedMicro = decimalToScaledBigInt(textVal(qtyNode) ?? '0', 6);
-    const unitPriceMinor = decimalToScaledBigInt(textVal(line.Price?.PriceAmount) ?? '0', 2);
+    const rawUnitPriceMinor = decimalToScaledBigInt(textVal(line.Price?.PriceAmount) ?? '0', 2);
+    const unitPriceMinor = scaleUnitPriceByBaseQty(rawUnitPriceMinor, textVal(line.Price?.BaseQuantity));
     const lineNetMinor = decimalToScaledBigInt(textVal(line.LineExtensionAmount) ?? '0', 2);
     const sku = textVal(line.Item?.SellersItemIdentification?.ID);
     const description = sanitizeProse(textVal(line.Item?.Name) ?? textVal(line.Item?.Description));
@@ -326,11 +353,14 @@ function parseCii(
     .find((v): v is string => Boolean(v));
   const sellerIbanHash = rawIban ? sha256Iban(rawIban) : null;
 
-  // Monetary summation
+  // Monetary summation (prefer TaxTotalAmount matching invoice currency)
   const summation = settlement.SpecifiedTradeSettlementHeaderMonetarySummation ?? {};
   const totalNetMinor = decimalToScaledBigInt(textVal(summation.TaxBasisTotalAmount) ?? '0', 2);
   const taxAmounts = asArray(summation.TaxTotalAmount);
-  const totalVatMinor = decimalToScaledBigInt(textVal(taxAmounts[0]) ?? '0', 2);
+  const docTaxAmount =
+    taxAmounts.find((t) => String(t?.['@_currencyID'] ?? '').toUpperCase() === currency) ??
+    taxAmounts[0];
+  const totalVatMinor = decimalToScaledBigInt(textVal(docTaxAmount) ?? '0', 2);
   const totalGrossMinor = decimalToScaledBigInt(textVal(summation.GrandTotalAmount) ?? '0', 2);
 
   // Lines
@@ -340,7 +370,7 @@ function parseCii(
 
     // Pass 1 Defect #4 Fix: strictly read BT-132; NEVER fall back to seller line ID (BT-126)
     const poLineRaw = textVal(item.SpecifiedLineTradeAgreement?.BuyerOrderReferencedDocument?.LineID);
-    const poLineRef = poLineRaw && /^\d+$/.test(poLineRaw) ? Number(poLineRaw) : null;
+    const poLineRef = parsePositiveInt32(poLineRaw);
 
     const qtyNode = item.SpecifiedLineTradeDelivery?.BilledQuantity;
     const uomCode =
@@ -348,9 +378,11 @@ function parseCii(
         ? String(qtyNode['@_unitCode'])
         : null;
     const qtyInvoicedMicro = decimalToScaledBigInt(textVal(qtyNode) ?? '0', 6);
-    const unitPriceMinor = decimalToScaledBigInt(
-      textVal(item.SpecifiedLineTradeAgreement?.NetPriceProductTradePrice?.ChargeAmount) ?? '0',
-      2
+    const netPriceNode = item.SpecifiedLineTradeAgreement?.NetPriceProductTradePrice;
+    const rawUnitPriceMinor = decimalToScaledBigInt(textVal(netPriceNode?.ChargeAmount) ?? '0', 2);
+    const unitPriceMinor = scaleUnitPriceByBaseQty(
+      rawUnitPriceMinor,
+      textVal(netPriceNode?.BasisQuantity)
     );
     const lineNetMinor = decimalToScaledBigInt(
       textVal(item.SpecifiedLineTradeSettlement?.SpecifiedTradeSettlementLineMonetarySummation?.LineTotalAmount) ??

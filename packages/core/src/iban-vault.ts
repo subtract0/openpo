@@ -47,6 +47,9 @@ export function decryptSensitiveField(
   if (key.length !== 32) {
     throw new Error('OPENPO_MASTER_KEY_HEX must be 32 bytes (64 hex chars)');
   }
+  if (blob.length < IV_LEN + TAG_LEN) {
+    throw new Error('INVALID_ENCRYPTED_BLOB');
+  }
   const iv = blob.subarray(0, IV_LEN);
   const authTag = blob.subarray(IV_LEN, IV_LEN + TAG_LEN);
   const ciphertext = blob.subarray(IV_LEN + TAG_LEN);
@@ -70,11 +73,15 @@ const escapeXml = (s: string) =>
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+
+/** Truncates to SEPA XSD MaxNText character length BEFORE XML escaping so entities are never split. */
+const xmlText = (s: string, maxChars: number) => escapeXml(s.trim().slice(0, maxChars));
 
 /**
  * Generates EPC / German DFÜ v3.9 compliant ISO 20022 pain.001.001.09 XML.
- * Validates both debtor and every creditor IBAN before emitting XML.
+ * Validates both debtor and every creditor IBAN, execution date, and BIC before emitting XML.
  */
 export function buildSepaPain001v09Xml(params: {
   messageId: string;
@@ -87,8 +94,15 @@ export function buildSepaPain001v09Xml(params: {
   if (params.transfers.length === 0) {
     throw new Error('SEPA batch requires at least 1 transfer');
   }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(params.executionDateIso)) {
+    throw new Error(`INVALID_EXECUTION_DATE:${params.executionDateIso}`);
+  }
   const debtorIban = normalizeIban(params.debtorIban);
   if (!isValidIban(debtorIban)) throw new Error(`INVALID_DEBTOR_IBAN:${debtorIban}`);
+  const cleanBic = params.debtorBic?.trim().toUpperCase();
+  if (cleanBic && !/^[A-Z0-9]{8}([A-Z0-9]{3})?$/.test(cleanBic)) {
+    throw new Error(`INVALID_DEBTOR_BIC:${cleanBic}`);
+  }
 
   let ctrlSumMinor = 0n;
   const txBlocks = params.transfers.map((t, idx) => {
@@ -96,42 +110,44 @@ export function buildSepaPain001v09Xml(params: {
     if (!isValidIban(creditorIban)) throw new Error(`INVALID_CREDITOR_IBAN:tx_${idx}`);
     if (t.amountMinor <= 0n) throw new Error(`NON_POSITIVE_TRANSFER_AMOUNT:tx_${idx}`);
     ctrlSumMinor += t.amountMinor;
+    const rawE2e = t.endToEndId.replace(/[^a-zA-Z0-9/-?:().,'+ ]/g, '').trim() || 'NOTPROVIDED';
     return `      <CdtTrfTxInf>
         <PmtId>
-          <EndToEndId>${escapeXml(t.endToEndId.replace(/[^a-zA-Z0-9/-?:().,'+ ]/g, '')).slice(0, 35)}</EndToEndId>
+          <EndToEndId>${xmlText(rawE2e, 35)}</EndToEndId>
         </PmtId>
         <Amt>
           <InstdAmt Ccy="EUR">${formatMinorBigInt(t.amountMinor, '.')}</InstdAmt>
         </Amt>
         <Cdtr>
-          <Nm>${escapeXml(t.creditorName).slice(0, 70)}</Nm>
+          <Nm>${xmlText(t.creditorName, 70)}</Nm>
         </Cdtr>
         <CdtrAcct>
           <Id><IBAN>${creditorIban}</IBAN></Id>
         </CdtrAcct>
         <RmtInf>
-          <Ustrd>${escapeXml(t.remittanceText).slice(0, 140)}</Ustrd>
+          <Ustrd>${xmlText(t.remittanceText, 140)}</Ustrd>
         </RmtInf>
       </CdtTrfTxInf>`;
   });
 
   const ctrlSumFormatted = formatMinorBigInt(ctrlSumMinor, '.');
-  const dbtrAgtXml = params.debtorBic
-    ? `<BICFI>${escapeXml(params.debtorBic)}</BICFI>`
+  const dbtrAgtXml = cleanBic
+    ? `<BICFI>${escapeXml(cleanBic)}</BICFI>`
     : `<Othr><Id>NOTPROVIDED</Id></Othr>`;
+  const safeMsgId = params.messageId.trim().slice(0, 32) || 'OPENPO';
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.001.001.09" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
   <CstmrCdtTrfInitn>
     <GrpHdr>
-      <MsgId>${escapeXml(params.messageId).slice(0, 35)}</MsgId>
+      <MsgId>${xmlText(safeMsgId, 35)}</MsgId>
       <CreDtTm>${new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')}</CreDtTm>
       <NbOfTxs>${params.transfers.length}</NbOfTxs>
       <CtrlSum>${ctrlSumFormatted}</CtrlSum>
-      <InitgPty><Nm>${escapeXml(params.debtorName).slice(0, 70)}</Nm></InitgPty>
+      <InitgPty><Nm>${xmlText(params.debtorName, 70)}</Nm></InitgPty>
     </GrpHdr>
     <PmtInf>
-      <PmtInfId>${escapeXml(`${params.messageId}-P1`).slice(0, 35)}</PmtInfId>
+      <PmtInfId>${xmlText(`${safeMsgId}-P1`, 35)}</PmtInfId>
       <PmtMtd>TRF</PmtMtd>
       <BtchBookg>true</BtchBookg>
       <NbOfTxs>${params.transfers.length}</NbOfTxs>
@@ -140,7 +156,7 @@ export function buildSepaPain001v09Xml(params: {
         <SvcLvl><Cd>SEPA</Cd></SvcLvl>
       </PmtTpInf>
       <ReqdExctnDt><Dt>${params.executionDateIso}</Dt></ReqdExctnDt>
-      <Dbtr><Nm>${escapeXml(params.debtorName).slice(0, 70)}</Nm></Dbtr>
+      <Dbtr><Nm>${xmlText(params.debtorName, 70)}</Nm></Dbtr>
       <DbtrAcct><Id><IBAN>${debtorIban}</IBAN></Id></DbtrAcct>
       <DbtrAgt><FinInstnId>${dbtrAgtXml}</FinInstnId></DbtrAgt>
       <ChrgBr>SLEV</ChrgBr>

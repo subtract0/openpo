@@ -16,7 +16,12 @@ function normalizePem(raw: string | undefined, envName: string): string {
 
 function resolveWormProvider(): WormProviderMode {
   const explicit = process.env.WORM_PROVIDER?.trim();
-  if (explicit === 'r2_bucket_lock' || explicit === 's3_object_lock' || explicit === 'none') {
+  if (
+    explicit === 'r2_bucket_lock' ||
+    explicit === 's3_object_lock' ||
+    explicit === 'local_fs' ||
+    explicit === 'none'
+  ) {
     return explicit;
   }
   return process.env.WORM_OBJECT_LOCK_ENABLED === 'true' ? 's3_object_lock' : 'none';
@@ -47,6 +52,7 @@ async function main() {
     secretAccessKey: process.env.WORM_S3_SECRET_KEY,
     forcePathStyle: true,
     keyPrefix: process.env.WORM_KEY_PREFIX ?? 'invoices/',
+    localDir: process.env.WORM_LOCAL_DIR,
   });
 
   const app = createOpenPoApp({

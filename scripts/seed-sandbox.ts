@@ -180,15 +180,16 @@ async function seed() {
       .returning();
 
     const ownerId = crypto.randomUUID();
+    const fiscalYear = new Date().getUTCFullYear();
     const [period] = await db
       .insert(schema.budgetPeriods)
       .values({
         workspaceId: ws.id,
         costCenterCode: 'ENG-INFRA',
-        name: 'Engineering Cloud & Compute FY2026',
+        name: `Engineering Cloud & Compute FY${fiscalYear}`,
         currency: 'EUR',
-        periodStart: '2026-01-01',
-        periodEnd: '2026-12-31',
+        periodStart: `${fiscalYear}-01-01`,
+        periodEnd: `${fiscalYear}-12-31`,
         allocatedMinor: 5_000_000n, // €50,000.00
         ownerUserId: ownerId,
       })

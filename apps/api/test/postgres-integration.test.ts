@@ -1,0 +1,661 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import postgres from 'postgres';
+import { drizzle } from 'drizzle-orm/postgres-js';
+import { eq } from 'drizzle-orm';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import * as schema from '@openpo/db';
+import { runProdMigrations } from '../../../packages/db/src/migrate-prod';
+import { sha256Iban, parseEn16931Document } from '@openpo/einvoice';
+import {
+  fundBudgetPeriod,
+  getBudgetBalances,
+  submitRequisitionWithAntiSmurfing,
+  issuePurchaseOrderV2,
+  approveAndIssueRequisitionV2,
+  logValidatedReceipt,
+  mintSpendLeaseForPo,
+  redeemSpendLease,
+  ingestAndRunThreeWayMatch,
+  overrideHeldInvoiceMatch,
+  exportSepaBatchVerified,
+  exportApprovedVouchersAtomic,
+  cancelPurchaseOrder,
+  scanUpcomingRenewalTraps,
+  markRenewalContractsAlerted,
+  encryptSensitiveField,
+  generateEd25519KeypairPem,
+  createWormStorageAdapter,
+} from '@openpo/core';
+import { createOpenPoApp } from '../src/app';
+import { generateAdminApiKey, generateAgentApiKey } from '../src/middleware/auth';
+
+const DATABASE_URL = process.env.DATABASE_URL;
+
+function buildUblInvoice(params: {
+  invoiceNumber: string;
+  poNumber: string;
+  vatId: string;
+  iban: string;
+  qty: string;
+  unitPrice: string;
+  net: string;
+  vat: string;
+  gross: string;
+  typeCode?: '380' | '381';
+  precedingInvoiceNumber?: string;
+}): string {
+  const isCredit = params.typeCode === '381';
+  const root = isCredit ? 'CreditNote' : 'Invoice';
+  const typeTag = isCredit ? 'CreditNoteTypeCode' : 'InvoiceTypeCode';
+  const lineTag = isCredit ? 'CreditNoteLine' : 'InvoiceLine';
+  const qtyTag = isCredit ? 'CreditedQuantity' : 'InvoicedQuantity';
+  const billingRef = params.precedingInvoiceNumber
+    ? `<cac:BillingReference><cac:InvoiceDocumentReference><cbc:ID>${params.precedingInvoiceNumber}</cbc:ID></cac:InvoiceDocumentReference></cac:BillingReference>`
+    : '';
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<ubl:${root} xmlns:ubl="urn:oasis:names:specification:ubl:schema:xsd:${root}-2"
+  xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"
+  xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2">
+  <cbc:ID>${params.invoiceNumber}</cbc:ID>
+  <cbc:IssueDate>${new Date().toISOString().slice(0, 10)}</cbc:IssueDate>
+  <cbc:${typeTag}>${params.typeCode ?? '380'}</cbc:${typeTag}>
+  <cbc:DocumentCurrencyCode>EUR</cbc:DocumentCurrencyCode>
+  <cac:OrderReference><cbc:ID>${params.poNumber}</cbc:ID></cac:OrderReference>
+  ${billingRef}
+  <cac:AccountingSupplierParty><cac:Party><cac:PartyTaxScheme>
+    <cbc:CompanyID>${params.vatId}</cbc:CompanyID>
+    <cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme>
+  </cac:PartyTaxScheme></cac:Party></cac:AccountingSupplierParty>
+  <cac:PaymentMeans><cac:PayeeFinancialAccount><cbc:ID>${params.iban}</cbc:ID></cac:PayeeFinancialAccount></cac:PaymentMeans>
+  <cac:TaxTotal><cbc:TaxAmount currencyID="EUR">${params.vat}</cbc:TaxAmount></cac:TaxTotal>
+  <cac:LegalMonetaryTotal>
+    <cbc:TaxExclusiveAmount currencyID="EUR">${params.net}</cbc:TaxExclusiveAmount>
+    <cbc:TaxInclusiveAmount currencyID="EUR">${params.gross}</cbc:TaxInclusiveAmount>
+  </cac:LegalMonetaryTotal>
+  <cac:${lineTag}>
+    <cbc:ID>1</cbc:ID>
+    <cbc:${qtyTag} unitCode="C62">${params.qty}</cbc:${qtyTag}>
+    <cbc:LineExtensionAmount currencyID="EUR">${params.net}</cbc:LineExtensionAmount>
+    <cac:OrderLineReference><cbc:LineID>1</cbc:LineID></cac:OrderLineReference>
+    <cac:Item><cbc:Name>Compute Node</cbc:Name><cac:SellersItemIdentification><cbc:ID>NODE-01</cbc:ID></cac:SellersItemIdentification></cac:Item>
+    <cac:Price><cbc:PriceAmount currencyID="EUR">${params.unitPrice}</cbc:PriceAmount></cac:Price>
+  </cac:${lineTag}>
+</ubl:${root}>`;
+}
+
+describe.skipIf(!DATABASE_URL)('OpenPO v2 Live PostgreSQL Integration Suite', () => {
+  let sqlClient: ReturnType<typeof postgres>;
+  let db: ReturnType<typeof drizzle<typeof schema>>;
+  let wormDir: string;
+  const masterKey = crypto.randomBytes(32).toString('hex');
+  const keypair = generateEd25519KeypairPem();
+  const vendorVat = 'DE812871812';
+  const vendorIban = 'DE89370400440532013000';
+  const fraudIban = 'DE44500105175407324931';
+
+  beforeAll(async () => {
+    // Run migrations twice to verify advisory-locked idempotency
+    await runProdMigrations();
+    await runProdMigrations();
+
+    sqlClient = postgres(DATABASE_URL!, { max: 5 });
+    db = drizzle(sqlClient, { schema });
+    wormDir = await fs.mkdtemp(path.join(os.tmpdir(), 'openpo-pg-worm-'));
+  });
+
+  afterAll(async () => {
+    await sqlClient?.end({ timeout: 5 });
+    if (wormDir) await fs.rm(wormDir, { recursive: true, force: true });
+  });
+
+  it('enforces PostgreSQL zero-sum double-entry and GoBD append-only immutability triggers', async () => {
+    const year = new Date().getUTCFullYear();
+    const [ws] = await db
+      .insert(schema.workspaces)
+      .values({ name: 'Trigger Test GmbH', baseCurrency: 'EUR', planTier: 'scale' })
+      .returning();
+
+    const [period] = await db
+      .insert(schema.budgetPeriods)
+      .values({
+        workspaceId: ws.id,
+        costCenterCode: 'TRIG-01',
+        name: `FY${year} Trigger Check`,
+        currency: 'EUR',
+        periodStart: `${year}-01-01`,
+        periodEnd: `${year}-12-31`,
+        allocatedMinor: 100_000n,
+        ownerUserId: crypto.randomUUID(),
+      })
+      .returning();
+
+    // Unbalanced batch must be rejected by DEFERRABLE trg_budget_batch_balanced on COMMIT
+    await expect(
+      db.transaction(async (tx) => {
+        const [batch] = await tx
+          .insert(schema.budgetJournalBatches)
+          .values({
+            workspaceId: ws.id,
+            budgetPeriodId: period.id,
+            eventType: 'allocation',
+            referenceType: 'budget',
+            referenceId: period.id,
+            idempotencyKey: `unbalanced-${crypto.randomUUID()}`,
+          })
+          .returning();
+        await tx.insert(schema.budgetLedgerLines).values([
+          { batchId: batch.id, budgetPeriodId: period.id, bucket: 'funding_source', deltaMinor: -1000n },
+          { batchId: batch.id, budgetPeriodId: period.id, bucket: 'available', deltaMinor: 999n },
+        ]);
+      })
+    ).rejects.toThrow(/Unbalanced budget journal batch/);
+
+    // Balanced funding succeeds and becomes append-only (UPDATE & DELETE blocked by GoBD trigger)
+    const funded = await fundBudgetPeriod(db, {
+      workspaceId: ws.id,
+      budgetPeriodId: period.id,
+      amountMinor: 100_000n,
+      idempotencyKey: `fund-${period.id}`,
+    });
+    expect(funded.alreadyFunded).toBe(false);
+
+    await expect(
+      db
+        .update(schema.budgetLedgerLines)
+        .set({ deltaMinor: 999_999n })
+        .where(eq(schema.budgetLedgerLines.batchId, funded.batchId))
+    ).rejects.toThrow(/append-only/);
+
+    await expect(
+      db.delete(schema.budgetJournalBatches).where(eq(schema.budgetJournalBatches.id, funded.batchId))
+    ).rejects.toThrow(/append-only/);
+  });
+
+  it('runs the full hardened procurement, matching, credit-note, SEPA, DATEV, lease, cancellation, watchdog, and scope-revocation lifecycle', async () => {
+    const year = new Date().getUTCFullYear();
+    const [ws] = await db
+      .insert(schema.workspaces)
+      .values({ name: 'Integration Robotics GmbH', baseCurrency: 'EUR', planTier: 'scale' })
+      .returning();
+
+    const [period] = await db
+      .insert(schema.budgetPeriods)
+      .values({
+        workspaceId: ws.id,
+        costCenterCode: 'ENG-CORE',
+        name: `Engineering FY${year}`,
+        currency: 'EUR',
+        periodStart: `${year}-01-01`,
+        periodEnd: `${year}-12-31`,
+        allocatedMinor: 100_000n, // €1,000.00
+        ownerUserId: crypto.randomUUID(),
+      })
+      .returning();
+
+    await fundBudgetPeriod(db, {
+      workspaceId: ws.id,
+      budgetPeriodId: period.id,
+      amountMinor: 100_000n,
+      idempotencyKey: `int-fund-${period.id}`,
+    });
+
+    await db.insert(schema.agentSpendPolicies).values({
+      workspaceId: ws.id,
+      agentId: 'ops-agent-int',
+      maxSinglePoMinor: 25_000n,
+      maxRolling24hMinor: 40_000n,
+      maxSameVendor7dMinor: 35_000n,
+      allowedCostCenters: ['ENG-CORE'],
+    });
+
+    const [vendor] = await db
+      .insert(schema.vendors)
+      .values({
+        workspaceId: ws.id,
+        legalName: 'Hetzner Integration GmbH',
+        vatId: vendorVat,
+        ibanHash: sha256Iban(vendorIban),
+        ibanEncrypted: encryptSensitiveField(vendorIban, masterKey, ws.id),
+        status: 'approved',
+        portalEmail: 'billing@hetzner.example',
+      })
+      .returning();
+
+    const adminKey = generateAdminApiKey();
+    const agentKey = generateAgentApiKey();
+    const [adminRow] = await db
+      .insert(schema.apiKeys)
+      .values({
+        workspaceId: ws.id,
+        keyPrefix: adminKey.keyPrefix,
+        keyHash: adminKey.keyHash,
+        agentId: 'finance-lead',
+        requesterType: 'human',
+        role: 'owner',
+        scopes: ['finance:admin', 'mcp:read', 'mcp:write'],
+      })
+      .returning();
+    await db.insert(schema.apiKeys).values({
+      workspaceId: ws.id,
+      keyPrefix: agentKey.keyPrefix,
+      keyHash: agentKey.keyHash,
+      agentId: 'ops-agent-int',
+      requesterType: 'agent',
+      role: 'agent',
+      scopes: ['mcp:read', 'mcp:write'],
+    });
+
+    const wormStorage = createWormStorageAdapter({
+      provider: 'local_fs',
+      bucket: 'local',
+      region: 'local',
+      localDir: wormDir,
+    });
+
+    const app = createOpenPoApp({
+      db,
+      wormStorage,
+      leasePrivateKeyPem: keypair.privateKey,
+      masterKeyHex: masterKey,
+      eeStatus: { mode: 'community_agpl', features: [] },
+    });
+
+    // 1. Auto-approved €200 requisition -> PO #1
+    const req1 = await submitRequisitionWithAntiSmurfing(db, {
+      workspaceId: ws.id,
+      costCenterCode: 'ENG-CORE',
+      vendorId: vendor.id,
+      requesterType: 'agent',
+      requesterId: 'ops-agent-int',
+      justification: '10 compute nodes',
+      currency: 'EUR',
+      idempotencyKey: `req-1-${ws.id}`,
+      lines: [
+        {
+          sku: 'NODE-01',
+          description: 'Compute Node',
+          qtyMicro: 10_000_000n,
+          unitPriceMinor: 2_000n,
+        },
+      ],
+    });
+    expect(req1.status).toBe('approved');
+    const po1 = await issuePurchaseOrderV2(db, { workspaceId: ws.id, requisitionId: req1.id });
+    expect(po1.poNumber).toBe(`PO-${year}-00001`);
+
+    // 2. Anti-smurfing escalates 2nd €200 req (200+200=400 > €350 7d same-vendor cap)
+    const req2 = await submitRequisitionWithAntiSmurfing(db, {
+      workspaceId: ws.id,
+      costCenterCode: 'ENG-CORE',
+      vendorId: vendor.id,
+      requesterType: 'agent',
+      requesterId: 'ops-agent-int',
+      justification: 'Split order exceeding 7d vendor cap',
+      currency: 'EUR',
+      idempotencyKey: `req-2-${ws.id}`,
+      lines: [
+        {
+          sku: 'NODE-01',
+          description: 'Compute Node',
+          qtyMicro: 10_000_000n,
+          unitPriceMinor: 2_000n,
+        },
+      ],
+    });
+    expect(req2.status).toBe('pending_approval');
+    expect(req2.escalationReasons.some((r) => r.startsWith('ANTI_SMURF_7D_VENDOR_CAP'))).toBe(true);
+
+    // Approve & issue req2 atomically via single-tx helper
+    const po2 = await approveAndIssueRequisitionV2(db, {
+      workspaceId: ws.id,
+      requisitionId: req2.id,
+      approverUserId: adminRow.id,
+    });
+    expect(po2.poNumber).toBe(`PO-${year}-00002`);
+
+    // 3. Mint & redeem single-use Ed25519 Spend Lease on PO #1; replay must fail
+    const minted = await mintSpendLeaseForPo(db, {
+      workspaceId: ws.id,
+      poId: po1.id,
+      privateKeyPem: keypair.privateKey,
+    });
+    const redeemed = await redeemSpendLease(db, {
+      workspaceId: ws.id,
+      token: minted.token,
+      publicKeyPem: keypair.publicKey,
+      vendorVatId: vendorVat,
+      amountMinor: 20_000n,
+      currency: 'EUR',
+    });
+    expect(redeemed.lease.status).toBe('redeemed');
+    await expect(
+      redeemSpendLease(db, {
+        workspaceId: ws.id,
+        token: minted.token,
+        publicKeyPem: keypair.publicKey,
+        vendorVatId: vendorVat,
+        amountMinor: 20_000n,
+        currency: 'EUR',
+      })
+    ).rejects.toThrow('SPEND_LEASE_ALREADY_REDEEMED_OR_REVOKED');
+
+    // 4. Receipt logging + over-receipt guard
+    await logValidatedReceipt(db, {
+      workspaceId: ws.id,
+      poNumber: po1.poNumber,
+      recordedByType: 'agent',
+      recordedById: 'ops-agent-int',
+      lines: [{ lineNumber: 1, qtyAcceptedMicro: 10_000_000n, qtyRejectedMicro: 0n }],
+    });
+    await expect(
+      logValidatedReceipt(db, {
+        workspaceId: ws.id,
+        poNumber: po1.poNumber,
+        recordedByType: 'agent',
+        recordedById: 'ops-agent-int',
+        lines: [{ lineNumber: 1, qtyAcceptedMicro: 1_000_000n, qtyRejectedMicro: 0n }],
+      })
+    ).rejects.toThrow('OVER_RECEIPT_BLOCKED');
+
+    // 5. Supplier portal blocks cross-PO reference spoofing BEFORE WORM write
+    const spoofForm = new FormData();
+    spoofForm.append(
+      'invoice',
+      new Blob(
+        [
+          buildUblInvoice({
+            invoiceNumber: 'INV-SPOOF-PO',
+            poNumber: po2.poNumber, // wrong PO for po1's portal token!
+            vatId: vendorVat,
+            iban: vendorIban,
+            qty: '10',
+            unitPrice: '20.00',
+            net: '200.00',
+            vat: '38.00',
+            gross: '238.00',
+          }),
+        ],
+        { type: 'application/xml' }
+      ),
+      'spoof.xml'
+    );
+    const spoofRes = await app.request(`/portal/o/${po1.supplierPortalToken}/invoices`, {
+      method: 'POST',
+      body: spoofForm,
+    });
+    expect(spoofRes.status).toBe(422);
+    expect(((await spoofRes.json()) as { error: string }).error).toBe('PO_REFERENCE_MISMATCH');
+
+    // 6. Fraud IBAN swap held on exception_hold; credit note against held invoice MUST FAIL
+    const fraudXml = buildUblInvoice({
+      invoiceNumber: 'INV-FRAUD-01',
+      poNumber: po1.poNumber,
+      vatId: vendorVat,
+      iban: fraudIban,
+      qty: '10',
+      unitPrice: '20.00',
+      net: '200.00',
+      vat: '38.00',
+      gross: '238.00',
+    });
+    const fraudForm = new FormData();
+    fraudForm.append('invoice', new Blob([fraudXml], { type: 'application/xml' }), 'fraud.xml');
+    const fraudRes = await app.request(`/portal/o/${po1.supplierPortalToken}/invoices`, {
+      method: 'POST',
+      body: fraudForm,
+    });
+    expect(fraudRes.status).toBe(422);
+    const fraudParsed = (await fraudRes.json()) as { exceptions: Array<{ code: string }> };
+    expect(fraudParsed.exceptions.map((e) => e.code)).toContain('CRITICAL_IBAN_MISMATCH');
+
+    // Override on IBAN fraud MUST fail without confirmIbanVerifiedOutOfBand: true
+    const [heldInv] = await db
+      .select()
+      .from(schema.inboundInvoices)
+      .where(eq(schema.inboundInvoices.invoiceNumber, 'INV-FRAUD-01'));
+    await expect(
+      overrideHeldInvoiceMatch(db, {
+        workspaceId: ws.id,
+        invoiceId: heldInv.id,
+        approverUserId: adminRow.id,
+        overrideReason: 'Attempting override without callback check',
+        closePoOnMatch: false,
+      })
+    ).rejects.toThrow('IBAN_FRAUD_HOLD');
+
+    // Credit note targeting the UNMATCHED (exception_hold) invoice must fail!
+    const cnAgainstHeld = await parseEn16931Document(
+      Buffer.from(
+        buildUblInvoice({
+          invoiceNumber: 'CN-HELD-01',
+          poNumber: po1.poNumber,
+          vatId: vendorVat,
+          iban: vendorIban,
+          qty: '1',
+          unitPrice: '20.00',
+          net: '20.00',
+          vat: '3.80',
+          gross: '23.80',
+          typeCode: '381',
+          precedingInvoiceNumber: 'INV-FRAUD-01',
+        }),
+        'utf8'
+      ),
+      'application/xml'
+    );
+    const cnHeldRes = await ingestAndRunThreeWayMatch(db, {
+      workspaceId: ws.id,
+      invoice: cnAgainstHeld,
+      wormArchiveUri: 'file:///tmp/cn-held',
+    });
+    expect(cnHeldRes.outcome).toBe('fail');
+    expect(cnHeldRes.exceptions[0]?.actual).toContain('PRECEDING_INVOICE_NOT_MATCHED');
+
+    // 7. Clean XRechnung matches & liquidates PO #1
+    const cleanXml = buildUblInvoice({
+      invoiceNumber: 'INV-CLEAN-01',
+      poNumber: po1.poNumber,
+      vatId: vendorVat,
+      iban: vendorIban,
+      qty: '10',
+      unitPrice: '20.00',
+      net: '200.00',
+      vat: '38.00',
+      gross: '238.00',
+    });
+    const cleanForm = new FormData();
+    cleanForm.append('invoice', new Blob([cleanXml], { type: 'application/xml' }), 'clean.xml');
+    const cleanRes = await app.request(`/portal/o/${po1.supplierPortalToken}/invoices`, {
+      method: 'POST',
+      body: cleanForm,
+    });
+    expect(cleanRes.status).toBe(200);
+
+    // Re-serialized duplicate invoice number (extra whitespace -> different SHA-256) blocked pre-WORM with 409!
+    const dupNumForm = new FormData();
+    dupNumForm.append(
+      'invoice',
+      new Blob([`${cleanXml}\n<!-- re-serialized -->`], { type: 'application/xml' }),
+      'clean-dup.xml'
+    );
+    const dupNumRes = await app.request(`/portal/o/${po1.supplierPortalToken}/invoices`, {
+      method: 'POST',
+      body: dupNumForm,
+    });
+    expect(dupNumRes.status).toBe(409);
+
+    // 8. Partial Credit Note (€120) against INV-CLEAN-01 (€200) succeeds; 2nd CN (€100) exceeds remaining €80 and FAILS!
+    const cn1 = await parseEn16931Document(
+      Buffer.from(
+        buildUblInvoice({
+          invoiceNumber: 'CN-VALID-01',
+          poNumber: po1.poNumber,
+          vatId: vendorVat,
+          iban: vendorIban,
+          qty: '6',
+          unitPrice: '20.00',
+          net: '120.00',
+          vat: '22.80',
+          gross: '142.80',
+          typeCode: '381',
+          precedingInvoiceNumber: 'INV-CLEAN-01',
+        }),
+        'utf8'
+      ),
+      'application/xml'
+    );
+    const cn1Res = await ingestAndRunThreeWayMatch(db, {
+      workspaceId: ws.id,
+      invoice: cn1,
+      wormArchiveUri: 'file:///tmp/cn-valid-1',
+    });
+    expect(cn1Res.outcome).toBe('pass');
+
+    const cn2Overflow = await parseEn16931Document(
+      Buffer.from(
+        buildUblInvoice({
+          invoiceNumber: 'CN-OVERFLOW-02',
+          poNumber: po1.poNumber,
+          vatId: vendorVat,
+          iban: vendorIban,
+          qty: '5',
+          unitPrice: '20.00',
+          net: '100.00',
+          vat: '19.00',
+          gross: '119.00',
+          typeCode: '381',
+          precedingInvoiceNumber: 'INV-CLEAN-01',
+        }),
+        'utf8'
+      ),
+      'application/xml'
+    );
+    const cn2Res = await ingestAndRunThreeWayMatch(db, {
+      workspaceId: ws.id,
+      invoice: cn2Overflow,
+      wormArchiveUri: 'file:///tmp/cn-overflow-2',
+    });
+    expect(cn2Res.outcome).toBe('fail');
+    expect(cn2Res.exceptions[0]?.actual).toContain('CREDIT_EXCEEDS_PARENT_INVOICE');
+
+    // Verify exact double-entry balances: 100k alloc - 20k PO1(liquidated) - 20k PO2(encumbered) + 12k CN1 = 72k avail, 20k encumb, 8k actual
+    const balMid = await getBudgetBalances(db, period.id);
+    expect(balMid).toEqual({
+      availableMinor: 72_000n,
+      encumberedMinor: 20_000n,
+      actualMinor: 8_000n,
+    });
+
+    // 9. SEPA export wires ONLY positive INV-CLEAN-01 (€238.00), excluding matched credit note CN-VALID-01!
+    const sepaBatch = await exportSepaBatchVerified(db, {
+      workspaceId: ws.id,
+      masterKeyHex: masterKey,
+      debtorName: 'Integration Robotics GmbH',
+      debtorIban: vendorIban,
+    });
+    expect(sepaBatch.count).toBe(1);
+    expect(sepaBatch.xml).toContain('<CtrlSum>238.00</CtrlSum>');
+    expect(sepaBatch.xml).not.toContain('CN-VALID-01');
+
+    // Second SEPA export returns 0 (atomic skip-locked export)
+    const sepaSecond = await exportSepaBatchVerified(db, {
+      workspaceId: ws.id,
+      masterKeyHex: masterKey,
+      debtorName: 'Integration Robotics GmbH',
+      debtorIban: vendorIban,
+    });
+    expect(sepaSecond.count).toBe(0);
+
+    // DATEV export picks up the remaining matched credit note CN-VALID-01 as Soll ('S')
+    const datevBatch = await exportApprovedVouchersAtomic(db, {
+      workspaceId: ws.id,
+      format: 'datev_csv',
+    });
+    expect(datevBatch.count).toBe(1);
+    expect(String(datevBatch.payload)).toContain('142,80;S;EUR;');
+
+    // 10. Cancel PO #2 (with an active lease): releases €200 encumbrance & revokes lease
+    const lease2 = await mintSpendLeaseForPo(db, {
+      workspaceId: ws.id,
+      poId: po2.id,
+      privateKeyPem: keypair.privateKey,
+    });
+    const cancelled = await cancelPurchaseOrder(db, {
+      workspaceId: ws.id,
+      poId: po2.id,
+      reason: 'Project cancelled',
+    });
+    expect(cancelled.releasedMinor).toBe(20_000n);
+    const [revokedLease] = await db
+      .select()
+      .from(schema.spendLeases)
+      .where(eq(schema.spendLeases.id, lease2.lease.id));
+    expect(revokedLease.status).toBe('revoked');
+
+    const balFinal = await getBudgetBalances(db, period.id);
+    expect(balFinal).toEqual({
+      availableMinor: 92_000n,
+      encumberedMinor: 0n,
+      actualMinor: 8_000n,
+    });
+
+    // 11. Renewal-Trap Watchdog detects 90-day notice contract renewing in 100 days (cancel deadline in 10 days!)
+    const in100Days = new Date(Date.now() + 100 * 86_400_000).toISOString().slice(0, 10);
+    await db.insert(schema.vendorContracts).values({
+      workspaceId: ws.id,
+      vendorId: vendor.id,
+      annualValueMinor: 1_200_000n,
+      renewalDate: in100Days,
+      noticePeriodDays: 90,
+      autoRenews: true,
+    });
+    const trapsBefore = await scanUpcomingRenewalTraps(db, ws.id, 60, { markAlerted: false });
+    expect(trapsBefore).toHaveLength(1);
+    await markRenewalContractsAlerted(
+      db,
+      ws.id,
+      trapsBefore.map((t) => t.contractId)
+    );
+    const trapsAfter = await scanUpcomingRenewalTraps(db, ws.id, 60, { markAlerted: true });
+    expect(trapsAfter).toHaveLength(0);
+
+    // 12. Finance Admin key mint (read-only) + list + revoke immediately blocks MCP access
+    const mintRes = await app.request('/api/v1/finance/agent-keys', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${adminKey.rawKey}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ agentId: 'readonly-bot', scopes: ['mcp:read'] }),
+    });
+    expect(mintRes.status).toBe(201);
+    const mintedKey = (await mintRes.json()) as { id: string; apiKey: string };
+
+    const listRes = await app.request('/api/v1/finance/agent-keys', {
+      headers: { authorization: `Bearer ${adminKey.rawKey}` },
+    });
+    expect(listRes.status).toBe(200);
+    const listBody = (await listRes.json()) as { keys: Array<{ id: string }> };
+    expect(listBody.keys.some((k) => k.id === mintedKey.id)).toBe(true);
+
+    const revokeRes = await app.request(`/api/v1/finance/agent-keys/${mintedKey.id}/revoke`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${adminKey.rawKey}` },
+    });
+    expect(revokeRes.status).toBe(200);
+
+    const revokedMcpRes = await app.request('/v1/mcp', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${mintedKey.apiKey}`,
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+    });
+    expect(revokedMcpRes.status).toBe(401);
+  });
+});

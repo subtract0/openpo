@@ -50,6 +50,7 @@ export function createDbBearerAuthenticator(db: PostgresJsDatabase<typeof schema
       workspaceId: record.workspaceId,
       agentId: record.agentId,
       requesterType: record.requesterType as 'agent' | 'human',
+      scopes: record.scopes,
     };
   };
 }

@@ -19,9 +19,9 @@ OpenPO v2 is an AGPLv3 procurement ledger with a **10-tool MIT MCP client** (`np
 
 ## Core Guarantees
 
-* **Zero Floating-Point Math:** All money in PostgreSQL `BIGINT` minor units, all quantities in `BIGINT` micro-units (`1e6`), enforced by a `DEFERRABLE` zero-sum double-entry ledger trigger (`SUM(delta_minor) = 0`).
-* **Anti-Smurfing & Ed25519 Spend Leases:** Blocks rogue or prompt-injected agents from splitting purchases past single-PO, rolling 24h, and 7-day same-vendor velocity caps. Requisition approvals and PO issuance execute inside one atomic database transaction.
-* **Deterministic EN 16931 3-Way Match (Zero LLM Math):** Extracts UBL 2.1, CII, and ZUGFeRD/Factur-X PDF/A-3 XML (with entity-expansion DoS protection and `/Kids` name-tree traversal), enforces EN 16931 BR-CO-13/BR-CO-15 net & gross arithmetic invariants, verifies vendor VAT & SHA-256 IBAN against fraud swaps, enforces cumulative receipt ceilings, handles BT-3=381 credit notes and BG-20/BG-21 allowances/charges, and writes immutably to 8-year WORM storage (Cloudflare R2 EU Bucket Lock or S3/MinIO Compliance Object Lock).
+* **Zero Floating-Point Math & GoBD Immutability:** All money in PostgreSQL `BIGINT` minor units, all quantities in `BIGINT` micro-units (`1e6`), enforced by a `DEFERRABLE` zero-sum double-entry ledger trigger (`SUM(delta_minor) = 0`) and append-only `BEFORE UPDATE OR DELETE` immutability triggers.
+* **Anti-Smurfing, Scoped Keys & Ed25519 Spend Leases:** Blocks rogue or prompt-injected agents from splitting purchases past single-PO, rolling 24h, and 7-day same-vendor velocity caps (row-locked per agent policy). Supports `mcp:read` / `mcp:write` key scoping and instant revocation; requisition approvals and PO issuance execute inside one atomic transaction.
+* **Deterministic EN 16931 3-Way Match (Zero LLM Math):** Extracts UBL 2.1, CII, and ZUGFeRD/Factur-X PDF/A-3 XML (with entity-expansion DoS protection, cycle-safe `/Kids` name-tree traversal, and BT-149 `BaseQuantity` scaling), enforces EN 16931 BR-CO-10/BR-CO-13/BR-CO-15 line, net, and gross arithmetic invariants, verifies vendor VAT & SHA-256 IBAN against fraud swaps, binds public supplier uploads to their PO token, enforces cumulative receipt & credit-note ceilings, and writes immutably to 8-year WORM storage (Cloudflare R2 EU Bucket Lock, S3/MinIO Compliance Object Lock, or read-only `local_fs` for CI/dev).
 * **Two-Sided Branded Supplier Portal (`po.yourdomain.com/o/<token>`):** Human suppliers upload XML/PDF for sub-2-second 3-way match clearance, while supplier billing agents read `?format=json`.
 * **Multi-Tenant Control Plane & Billing:** Next.js 15 Finance Dashboard (`/dashboard`), Self-Serve Stripe Billing (`/billing`, EU VAT Reverse Charge + `past_due` grace), encrypted per-workspace Slack/Telegram notifications, and a daily 60-day Renewal-Trap Watchdog binary.
 
@@ -49,6 +49,8 @@ pnpm verify:agpl          # Proves build + typecheck + Vitest pass even after rm
 docker compose up -d --build
 DATABASE_URL=postgres://openpo:openpo_dev_pw@localhost:5432/openpo pnpm seed
 ```
+
+CI continuously verifies three gates on every push: (1) full monorepo + `rm -rf ee/` AGPLv3 clean deletion, (2) live PostgreSQL 16 migrations, trigger/accounting integration tests, 6-step HTTP/MCP/ZUGFeRD/SEPA E2E, and compiled watchdog execution, and (3) production Docker image builds for both `@openpo/api` and `@openpo/web`.
 
 Connect Claude Code, Codex, OpenClaw, or Hermes via the MIT CLI bridge:
 

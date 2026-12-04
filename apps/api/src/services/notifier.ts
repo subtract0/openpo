@@ -14,10 +14,27 @@ export interface WorkspaceApprovalCardInput {
   escalationReasons: string[];
 }
 
+async function postJsonChecked(url: string, headers: Record<string, string>, body: unknown): Promise<boolean> {
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers,
+      signal: AbortSignal.timeout(10_000),
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) return false;
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean };
+    return data.ok !== false;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Pass 6 Multi-Tenant Encrypted Notifier:
+ * Pass 6/8 Multi-Tenant Encrypted Notifier:
  * Decrypts per-workspace Slack/Telegram tokens from workspace_notification_channels with workspace AAD,
- * falling back to .env only for single-tenant self-hosted deployments.
+ * verifies remote HTTP & API `ok` responses with a 10s timeout, and falls back to .env only for
+ * single-tenant self-hosted deployments.
  */
 export async function sendWorkspaceAlert(
   db: PostgresJsDatabase<typeof schema>,
@@ -43,42 +60,42 @@ export async function sendWorkspaceAlert(
       params.workspaceId
     );
     if (ch.channelType === 'slack') {
-      await fetch('https://slack.com/api/chat.postMessage', {
-        method: 'POST',
-        headers: { authorization: `Bearer ${botToken}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ channel: ch.targetId, text }),
-      });
-      sent += 1;
+      const ok = await postJsonChecked(
+        'https://slack.com/api/chat.postMessage',
+        { authorization: `Bearer ${botToken}`, 'content-type': 'application/json' },
+        { channel: ch.targetId, text }
+      );
+      if (ok) sent += 1;
     } else if (ch.channelType === 'telegram') {
-      await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ chat_id: ch.targetId, text }),
-      });
-      sent += 1;
+      const ok = await postJsonChecked(
+        `https://api.telegram.org/bot${botToken}/sendMessage`,
+        { 'content-type': 'application/json' },
+        { chat_id: ch.targetId, text }
+      );
+      if (ok) sent += 1;
     }
   }
 
   // Self-hosted single-tenant fallback when no DB channels are registered
   if (channels.length === 0) {
     if (process.env.SLACK_BOT_TOKEN && process.env.SLACK_APPROVAL_CHANNEL_ID) {
-      await fetch('https://slack.com/api/chat.postMessage', {
-        method: 'POST',
-        headers: {
+      const ok = await postJsonChecked(
+        'https://slack.com/api/chat.postMessage',
+        {
           authorization: `Bearer ${process.env.SLACK_BOT_TOKEN}`,
           'content-type': 'application/json',
         },
-        body: JSON.stringify({ channel: process.env.SLACK_APPROVAL_CHANNEL_ID, text }),
-      });
-      sent += 1;
+        { channel: process.env.SLACK_APPROVAL_CHANNEL_ID, text }
+      );
+      if (ok) sent += 1;
     }
     if (process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_APPROVAL_CHAT_ID) {
-      await fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ chat_id: process.env.TELEGRAM_APPROVAL_CHAT_ID, text }),
-      });
-      sent += 1;
+      const ok = await postJsonChecked(
+        `https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/sendMessage`,
+        { 'content-type': 'application/json' },
+        { chat_id: process.env.TELEGRAM_APPROVAL_CHAT_ID, text }
+      );
+      if (ok) sent += 1;
     }
   }
 
@@ -107,14 +124,14 @@ export async function sendWorkspaceApprovalCard(
       )
     );
 
-  const postSlack = async (botToken: string, channelId: string) => {
-    await fetch('https://slack.com/api/chat.postMessage', {
-      method: 'POST',
-      headers: {
+  const postSlack = (botToken: string, channelId: string) =>
+    postJsonChecked(
+      'https://slack.com/api/chat.postMessage',
+      {
         authorization: `Bearer ${botToken}`,
         'content-type': 'application/json',
       },
-      body: JSON.stringify({
+      {
         channel: channelId,
         text: `Approval needed: ${amountStr} (${card.costCenterCode})`,
         blocks: [
@@ -145,11 +162,10 @@ export async function sendWorkspaceApprovalCard(
             ],
           },
         ],
-      }),
-    });
-  };
+      }
+    );
 
-  const postTelegram = async (botToken: string, chatId: string) => {
+  const postTelegram = (botToken: string, chatId: string) => {
     const text = [
       'Spend Approval Required',
       `Amount: ${amountStr}`,
@@ -158,10 +174,10 @@ export async function sendWorkspaceApprovalCard(
       `Flags: ${reasons}`,
       `Reason: ${card.justification}`,
     ].join('\n');
-    await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
+    return postJsonChecked(
+      `https://api.telegram.org/bot${botToken}/sendMessage`,
+      { 'content-type': 'application/json' },
+      {
         chat_id: chatId,
         text,
         reply_markup: {
@@ -172,8 +188,8 @@ export async function sendWorkspaceApprovalCard(
             ],
           ],
         },
-      }),
-    });
+      }
+    );
   };
 
   let sent = 0;
@@ -184,22 +200,24 @@ export async function sendWorkspaceApprovalCard(
       card.workspaceId
     );
     if (ch.channelType === 'slack') {
-      await postSlack(botToken, ch.targetId);
-      sent += 1;
+      if (await postSlack(botToken, ch.targetId)) sent += 1;
     } else if (ch.channelType === 'telegram') {
-      await postTelegram(botToken, ch.targetId);
-      sent += 1;
+      if (await postTelegram(botToken, ch.targetId)) sent += 1;
     }
   }
 
   if (channels.length === 0) {
     if (process.env.SLACK_BOT_TOKEN && process.env.SLACK_APPROVAL_CHANNEL_ID) {
-      await postSlack(process.env.SLACK_BOT_TOKEN, process.env.SLACK_APPROVAL_CHANNEL_ID);
-      sent += 1;
+      if (await postSlack(process.env.SLACK_BOT_TOKEN, process.env.SLACK_APPROVAL_CHANNEL_ID)) {
+        sent += 1;
+      }
     }
     if (process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_APPROVAL_CHAT_ID) {
-      await postTelegram(process.env.TELEGRAM_BOT_TOKEN, process.env.TELEGRAM_APPROVAL_CHAT_ID);
-      sent += 1;
+      if (
+        await postTelegram(process.env.TELEGRAM_BOT_TOKEN, process.env.TELEGRAM_APPROVAL_CHAT_ID)
+      ) {
+        sent += 1;
+      }
     }
   }
 

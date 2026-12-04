@@ -1,7 +1,10 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
 import type { WormStorageAdapter } from './hooks';
 
-export type WormProviderMode = 'r2_bucket_lock' | 's3_object_lock' | 'none';
+export type WormProviderMode = 'r2_bucket_lock' | 's3_object_lock' | 'local_fs' | 'none';
 
 export interface WormAdapterConfig {
   provider: WormProviderMode;
@@ -12,12 +15,35 @@ export interface WormAdapterConfig {
   secretAccessKey?: string;
   forcePathStyle?: boolean;
   keyPrefix?: string; // Default "invoices/" to match R2 8-year GoBD Bucket Lock prefix
+  localDir?: string; // Used only when provider === "local_fs" (dev/CI without S3/MinIO)
 }
 
 export function createWormStorageAdapter(
   cfg: WormAdapterConfig,
   injectedClient?: Pick<S3Client, 'send'>
 ): WormStorageAdapter {
+  const normalizedPrefix = (cfg.keyPrefix ?? 'invoices/').replace(/^\/+/, '');
+
+  if (cfg.provider === 'local_fs') {
+    const rootDir = path.resolve(cfg.localDir ?? '.openpo-worm-local');
+    return {
+      async putImmutable({ key, bytes, sha256Hex }) {
+        const computedSha = crypto.createHash('sha256').update(bytes).digest('hex');
+        if (computedSha !== sha256Hex.toLowerCase()) {
+          throw new Error('WORM_SHA256_MISMATCH');
+        }
+        const fullKey = key.startsWith(normalizedPrefix) ? key : `${normalizedPrefix}${key}`;
+        const dest = path.resolve(rootDir, fullKey);
+        if (!dest.startsWith(`${rootDir}${path.sep}`)) {
+          throw new Error('WORM_INVALID_KEY_PATH');
+        }
+        await fs.mkdir(path.dirname(dest), { recursive: true });
+        await fs.writeFile(dest, bytes, { flag: 'wx', mode: 0o444 });
+        return `file://${dest}`;
+      },
+    };
+  }
+
   const client =
     injectedClient ??
     new S3Client({
@@ -32,8 +58,6 @@ export function createWormStorageAdapter(
           }
         : {}),
     });
-
-  const normalizedPrefix = (cfg.keyPrefix ?? 'invoices/').replace(/^\/+/, '');
 
   return {
     async putImmutable({ key, bytes, contentType, sha256Hex, retentionYears }) {

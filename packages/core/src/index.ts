@@ -57,6 +57,7 @@ export {
   exportApprovedVouchersAtomic,
   verifyAuthorizedApprover,
   scanUpcomingRenewalTraps,
+  markRenewalContractsAlerted,
 } from './hardened-services';
 
 // 7. Single-use Ed25519 Spend Leases

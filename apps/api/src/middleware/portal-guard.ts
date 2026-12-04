@@ -31,7 +31,7 @@ export function createPortalRateLimit(maxHits = 20, windowMs = 5 * 60_000): Midd
   const buckets = new Map<string, { count: number; resetAt: number }>();
 
   return async (c, next) => {
-    const token = c.req.param('token') ?? 'global';
+    const token = c.req.param('token') || c.req.path.split('/')[3] || 'global';
     const ip = c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ?? 'local';
     const key = `${token}:${ip}`;
     const now = Date.now();

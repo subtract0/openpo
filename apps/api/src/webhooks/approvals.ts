@@ -134,7 +134,8 @@ export function createApprovalWebhookRouter(
     const rawBody = await c.req.text();
     const ts = c.req.header('x-slack-request-timestamp') ?? '';
     const sig = c.req.header('x-slack-signature') ?? '';
-    if (!ts || Math.abs(Math.floor(Date.now() / 1000) - Number(ts)) > 300) {
+    const tsNum = Number(ts);
+    if (!ts || !Number.isFinite(tsNum) || Math.abs(Math.floor(Date.now() / 1000) - tsNum) > 300) {
       return c.text('Stale Slack timestamp', 401);
     }
 
@@ -156,6 +157,9 @@ export function createApprovalWebhookRouter(
     };
     const action = payload.actions?.[0];
     if (!action?.value) return c.text('Missing action', 400);
+    if (action.action_id !== 'openpo_approve' && action.action_id !== 'openpo_reject') {
+      return c.text('Unsupported action_id', 400);
+    }
 
     const decision = action.action_id === 'openpo_approve' ? 'approve' : 'reject';
     const result = await resolveRequisitionDecision(db, {
@@ -179,10 +183,11 @@ export function createApprovalWebhookRouter(
                 ? `Approved by <@${payload.user.id}> — Issued *${result.poNumber}*`
                 : `Rejected by <@${payload.user.id}>`;
 
-    if (payload.response_url) {
+    if (payload.response_url && payload.response_url.startsWith('https://hooks.slack.com/')) {
       await fetch(payload.response_url, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
+        signal: AbortSignal.timeout(10_000),
         body: JSON.stringify({
           replace_original: !keepOriginalCard,
           response_type: keepOriginalCard ? 'ephemeral' : 'in_channel',
@@ -250,6 +255,7 @@ export function createApprovalWebhookRouter(
       await fetch(`https://api.telegram.org/bot${botToken}/answerCallbackQuery`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
+        signal: AbortSignal.timeout(10_000),
         body: JSON.stringify({
           callback_query_id: cq.id,
           text: statusLine.slice(0, 195),
@@ -260,6 +266,7 @@ export function createApprovalWebhookRouter(
         await fetch(`https://api.telegram.org/bot${botToken}/editMessageText`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
+          signal: AbortSignal.timeout(10_000),
           body: JSON.stringify({
             chat_id: cq.message.chat.id,
             message_id: cq.message.message_id,

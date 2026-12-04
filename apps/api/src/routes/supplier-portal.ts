@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { Hono } from 'hono';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import * as schema from '@openpo/db';
 import { parseEn16931Document } from '@openpo/einvoice';
@@ -103,6 +103,11 @@ export function createSupplierPortalRouter(deps: {
       return c.json({ error: `PO_NOT_ACCEPTING_INVOICES:${po.status}` }, 409);
     }
 
+    const declaredLength = Number(c.req.header('content-length') ?? '0');
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_INVOICE_BYTES + 1_048_576) {
+      return c.json({ error: 'FILE_SIZE_OUT_OF_BOUNDS', max_bytes: MAX_INVOICE_BYTES }, 413);
+    }
+
     const body = await c.req.parseBody();
     const file = body['invoice'];
     if (!(file instanceof File)) {
@@ -130,7 +135,19 @@ export function createSupplierPortalRouter(deps: {
       );
     }
 
-    // Pass 2 WORM Pre-Flight Deduplication: reject duplicate bytes BEFORE locking an 8-year WORM object
+    // Pass 8 Security Fix: Bind supplier portal uploads strictly to this token's PO (prevents cross-PO probing)
+    if (canonical.poReferenceRaw && canonical.poReferenceRaw.trim() !== po.poNumber) {
+      return c.json(
+        {
+          error: 'PO_REFERENCE_MISMATCH',
+          expected_po_number: po.poNumber,
+          received_po_reference: canonical.poReferenceRaw.trim(),
+        },
+        422
+      );
+    }
+
+    // Pass 2 & Pass 8 WORM Pre-Flight Deduplication: reject duplicate bytes OR duplicate (seller, invoiceNumber) BEFORE locking an 8-year WORM object
     const existingHash = await db.query.inboundInvoices.findFirst({
       where: and(
         eq(schema.inboundInvoices.workspaceId, po.workspaceId),
@@ -143,6 +160,31 @@ export function createSupplierPortalRouter(deps: {
           error: 'DUPLICATE_INVOICE_FILE',
           invoice_id: existingHash.id,
           match_status: existingHash.matchStatus,
+        },
+        409
+      );
+    }
+
+    const [existingNum] = await db
+      .select({ id: schema.inboundInvoices.id, matchStatus: schema.inboundInvoices.matchStatus })
+      .from(schema.inboundInvoices)
+      .where(
+        and(
+          eq(schema.inboundInvoices.workspaceId, po.workspaceId),
+          canonical.sellerVatId
+            ? eq(schema.inboundInvoices.sellerVatId, canonical.sellerVatId)
+            : isNull(schema.inboundInvoices.sellerVatId),
+          eq(schema.inboundInvoices.invoiceNumber, canonical.invoiceNumber)
+        )
+      )
+      .limit(1);
+    if (existingNum) {
+      return c.json(
+        {
+          error: 'DUPLICATE_INVOICE',
+          invoice_id: existingNum.id,
+          invoice_number: canonical.invoiceNumber,
+          match_status: existingNum.matchStatus,
         },
         409
       );

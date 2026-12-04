@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import * as schema from '@openpo/db';
 
@@ -74,6 +74,9 @@ export async function logValidatedReceipt(
     lines: Array<{ lineNumber: number; qtyAcceptedMicro: bigint; qtyRejectedMicro: bigint }>;
   }
 ) {
+  if (params.lines.length === 0) {
+    throw new Error('RECEIPT_REQUIRES_AT_LEAST_ONE_LINE');
+  }
   return db.transaction(async (tx) => {
     const [po] = await tx
       .select()
@@ -213,6 +216,7 @@ export async function exportApprovedVouchersAtomic(
       return {
         invoiceId: inv.id,
         invoiceNumber: inv.invoiceNumber,
+        invoiceTypeCode: inv.invoiceTypeCode,
         issueDate: inv.issueDate, // YYYY-MM-DD
         currency: inv.currency.trim(),
         totalNetMinor: inv.totalNetMinor,
@@ -228,18 +232,21 @@ export async function exportApprovedVouchersAtomic(
     if (params.format === 'datev_csv') {
       const header =
         'Umsatz;Soll/Haben;WKZ;Belegdatum;Belegfeld1;Belegfeld2;Buchungstext;Archiv_URI';
+      const cleanCsv = (v: string) => v.replace(/[;\r\n]+/g, ' ').trim();
       const lines = records.map((r) => {
         const [, mm, dd] = r.issueDate.split('-');
         const datevDate = `${dd}${mm}`; // DATEV DDMM format
+        const isCreditNote = r.invoiceTypeCode === '381';
+        const grossMagnitude = r.totalGrossMinor < 0n ? -r.totalGrossMinor : r.totalGrossMinor;
         return [
-          formatMinorBigInt(r.totalGrossMinor, ','),
-          'H',
+          formatMinorBigInt(grossMagnitude, ','),
+          isCreditNote ? 'S' : 'H',
           r.currency,
           datevDate,
-          r.invoiceNumber,
-          r.poNumber,
-          `${r.vendorName} (${r.vendorVatId})`.replace(/;/g, ' '),
-          r.wormArchiveUri,
+          cleanCsv(r.invoiceNumber),
+          cleanCsv(r.poNumber),
+          cleanCsv(`${r.vendorName} (${r.vendorVatId})`),
+          cleanCsv(r.wormArchiveUri),
         ].join(';');
       });
       return { count: records.length, payload: [header, ...lines].join('\n') };
@@ -284,10 +291,28 @@ export async function verifyAuthorizedApprover(
   return { authorized: true, userId: approver.userId };
 }
 
+export async function markRenewalContractsAlerted(
+  db: PostgresJsDatabase<typeof schema>,
+  workspaceId: string,
+  contractIds: string[]
+): Promise<void> {
+  if (contractIds.length === 0) return;
+  await db
+    .update(schema.vendorContracts)
+    .set({ lastAlertedAt: new Date() })
+    .where(
+      and(
+        eq(schema.vendorContracts.workspaceId, workspaceId),
+        inArray(schema.vendorContracts.id, contractIds)
+      )
+    );
+}
+
 /**
- * Pass 1 Fix #7 & Pass 6 Watchdog: Daily Renewal-Trap scanner.
- * Scans vendor_contracts approaching notice window within `lookaheadDays` (default 60).
- * Pass `markAlerted: false` from read-only dashboard views so UI refreshes never silence daily alerts.
+ * Pass 1 Fix #7 & Pass 6/8 Watchdog: Daily Renewal-Trap scanner.
+ * Scans active auto-renewing contracts whose cancellation deadline (renewal_date - notice_period_days)
+ * falls within `lookaheadDays` (default 60) and whose renewal date is today or in the future.
+ * Pass `markAlerted: false` from read-only dashboard views or before alert dispatch succeeds.
  */
 export async function scanUpcomingRenewalTraps(
   db: PostgresJsDatabase<typeof schema>,
@@ -296,6 +321,7 @@ export async function scanUpcomingRenewalTraps(
   options?: { markAlerted?: boolean }
 ) {
   const markAlerted = options?.markAlerted ?? true;
+  const todayIso = new Date().toISOString().slice(0, 10);
   const cutoffDate = new Date(Date.now() + lookaheadDays * 86_400_000).toISOString().slice(0, 10);
   const sevenDaysAgo = new Date(Date.now() - 7 * 86_400_000);
 
@@ -310,7 +336,8 @@ export async function scanUpcomingRenewalTraps(
       and(
         eq(schema.vendorContracts.workspaceId, workspaceId),
         eq(schema.vendorContracts.autoRenews, true),
-        lte(schema.vendorContracts.renewalDate, cutoffDate),
+        gte(schema.vendorContracts.renewalDate, todayIso),
+        sql`(${schema.vendorContracts.renewalDate} - (${schema.vendorContracts.noticePeriodDays} * INTERVAL '1 day')) <= ${cutoffDate}::date`,
         markAlerted
           ? or(
               isNull(schema.vendorContracts.lastAlertedAt),
@@ -321,15 +348,11 @@ export async function scanUpcomingRenewalTraps(
     );
 
   if (markAlerted && due.length > 0) {
-    await db
-      .update(schema.vendorContracts)
-      .set({ lastAlertedAt: new Date() })
-      .where(
-        inArray(
-          schema.vendorContracts.id,
-          due.map((d) => d.contract.id)
-        )
-      );
+    await markRenewalContractsAlerted(
+      db,
+      workspaceId,
+      due.map((d) => d.contract.id)
+    );
   }
 
   return due.map((d) => {

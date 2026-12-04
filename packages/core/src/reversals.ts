@@ -1,4 +1,4 @@
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import * as schema from '@openpo/db';
 
@@ -114,6 +114,7 @@ export async function applyCreditNoteReversal(
     precedingInvoiceNumber: string;
     sellerVatId: string | null;
     creditNetMinor: bigint; // Positive magnitude of credit being reversed
+    currency?: string;
   }
 ) {
   if (params.creditNetMinor <= 0n) {
@@ -135,12 +136,48 @@ export async function applyCreditNoteReversal(
       )
       .for('update');
 
-    if (!parent || !parent.matchedPoId) {
+    if (!parent || !parent.matchedPoId || parent.invoiceTypeCode === '381') {
       throw new Error(`PRECEDING_INVOICE_NOT_FOUND:${params.precedingInvoiceNumber}`);
     }
-    if (params.creditNetMinor > parent.totalNetMinor) {
+    if (!['matched_auto', 'matched_override', 'exported'].includes(parent.matchStatus)) {
+      throw new Error(`PRECEDING_INVOICE_NOT_MATCHED:${parent.matchStatus}`);
+    }
+    if (
+      params.currency &&
+      parent.currency.trim().toUpperCase() !== params.currency.trim().toUpperCase()
+    ) {
       throw new Error(
-        `CREDIT_EXCEEDS_PARENT_INVOICE:${params.creditNetMinor}>${parent.totalNetMinor}`
+        `CREDIT_NOTE_CURRENCY_MISMATCH:parent=${parent.currency.trim()}:credit=${params.currency.trim()}`
+      );
+    }
+
+    // Pass 8 Fix: Enforce cumulative credit-note ceiling across all prior matched 381s for the same parent
+    const [priorCreditRow] = await tx
+      .select({
+        total: sql<string>`COALESCE(SUM(ABS(${schema.inboundInvoices.totalNetMinor})), 0)`,
+      })
+      .from(schema.inboundInvoices)
+      .where(
+        and(
+          eq(schema.inboundInvoices.workspaceId, params.workspaceId),
+          eq(schema.inboundInvoices.invoiceTypeCode, '381'),
+          eq(schema.inboundInvoices.precedingInvoiceNumber, params.precedingInvoiceNumber),
+          params.sellerVatId
+            ? eq(schema.inboundInvoices.sellerVatId, params.sellerVatId)
+            : isNull(schema.inboundInvoices.sellerVatId),
+          inArray(schema.inboundInvoices.matchStatus, [
+            'matched_auto',
+            'matched_override',
+            'exported',
+          ]),
+          ne(schema.inboundInvoices.id, params.creditNoteInvoiceId)
+        )
+      );
+    const priorCredited = BigInt(priorCreditRow?.total ?? '0');
+    const remainingCreditable = parent.totalNetMinor - priorCredited;
+    if (params.creditNetMinor > remainingCreditable) {
+      throw new Error(
+        `CREDIT_EXCEEDS_PARENT_INVOICE:requested=${params.creditNetMinor}:remaining=${remainingCreditable}:parent=${parent.totalNetMinor}`
       );
     }
 
@@ -153,6 +190,12 @@ export async function applyCreditNoteReversal(
     if (!po) {
       throw new Error(`PARENT_PO_NOT_FOUND:${parent.matchedPoId}`);
     }
+
+    await tx
+      .select({ id: schema.budgetPeriods.id })
+      .from(schema.budgetPeriods)
+      .where(eq(schema.budgetPeriods.id, po.budgetPeriodId))
+      .for('update');
 
     const [batch] = await tx
       .insert(schema.budgetJournalBatches)
@@ -183,7 +226,11 @@ export async function applyCreditNoteReversal(
 
     await tx
       .update(schema.inboundInvoices)
-      .set({ matchStatus: 'matched_auto', matchedPoId: po.id })
+      .set({
+        matchStatus: 'matched_auto',
+        matchedPoId: po.id,
+        vendorId: parent.vendorId,
+      })
       .where(eq(schema.inboundInvoices.id, params.creditNoteInvoiceId));
 
     return {

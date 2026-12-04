@@ -160,4 +160,38 @@ describe('EN 16931 Parser Hardening Suite (Passes 1–3)', () => {
       parseEn16931Document(Buffer.from(bomb, 'utf8'), 'application/xml')
     ).rejects.toThrow('XML_ENTITY_DECLARATION_BLOCKED');
   });
+
+  it('scales BT-149 BaseQuantity prices, prefers matching currency TaxTotal, and guards int32 poLineRef overflow', async () => {
+    const ubl = `<?xml version="1.0" encoding="UTF-8"?>
+<ubl:Invoice xmlns:ubl="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"
+  xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"
+  xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2">
+  <cbc:ID>XR-2026-BASEQTY</cbc:ID>
+  <cbc:IssueDate>2026-12-04</cbc:IssueDate>
+  <cbc:InvoiceTypeCode>380</cbc:InvoiceTypeCode>
+  <cbc:DocumentCurrencyCode>EUR</cbc:DocumentCurrencyCode>
+  <cac:TaxTotal><cbc:TaxAmount currencyID="USD">22.00</cbc:TaxAmount></cac:TaxTotal>
+  <cac:TaxTotal><cbc:TaxAmount currencyID="EUR">19.00</cbc:TaxAmount></cac:TaxTotal>
+  <cac:LegalMonetaryTotal>
+    <cbc:TaxExclusiveAmount currencyID="EUR">100.00</cbc:TaxExclusiveAmount>
+    <cbc:TaxInclusiveAmount currencyID="EUR">119.00</cbc:TaxInclusiveAmount>
+  </cac:LegalMonetaryTotal>
+  <cac:InvoiceLine>
+    <cbc:ID>1</cbc:ID>
+    <cbc:InvoicedQuantity unitCode="C62">10</cbc:InvoicedQuantity>
+    <cbc:LineExtensionAmount currencyID="EUR">100.00</cbc:LineExtensionAmount>
+    <cac:OrderLineReference><cbc:LineID>99999999999999</cbc:LineID></cac:OrderLineReference>
+    <cac:Item><cbc:Name>Packaged Compute Units</cbc:Name></cac:Item>
+    <cac:Price>
+      <cbc:PriceAmount currencyID="EUR">100.00</cbc:PriceAmount>
+      <cbc:BaseQuantity unitCode="C62">10</cbc:BaseQuantity>
+    </cac:Price>
+  </cac:InvoiceLine>
+</ubl:Invoice>`;
+
+    const parsed = await parseEn16931Document(Buffer.from(ubl, 'utf8'), 'application/xml');
+    expect(parsed.totalVatMinor).toBe(1900n); // Picked EUR TaxTotal over USD TaxTotal
+    expect(parsed.lines[0].unitPriceMinor).toBe(1000n); // €100.00 / BaseQuantity 10 = €10.00
+    expect(parsed.lines[0].poLineRef).toBeNull(); // Overflowing int32 LineID rejected cleanly
+  });
 });

@@ -239,6 +239,14 @@ async function provisionStripeBilling() {
       interval: 'month',
       tier: 'growth',
     }),
+    growthAnnualEur: await ensureStripePrice({
+      lookupKey: 'openpo_growth_annual_eur',
+      productId: growthProdId,
+      currency: 'eur',
+      unitAmount: 139000,
+      interval: 'year',
+      tier: 'growth',
+    }),
     scaleMonthlyUsd: await ensureStripePrice({
       lookupKey: 'openpo_scale_monthly_usd',
       productId: scaleProdId,
@@ -263,6 +271,14 @@ async function provisionStripeBilling() {
       interval: 'month',
       tier: 'scale',
     }),
+    scaleAnnualEur: await ensureStripePrice({
+      lookupKey: 'openpo_scale_annual_eur',
+      productId: scaleProdId,
+      currency: 'eur',
+      unitAmount: 369000,
+      interval: 'year',
+      tier: 'scale',
+    }),
   };
 
   console.log('\n[3/4] Configuring Stripe Customer Billing Portal...');
@@ -283,11 +299,21 @@ async function provisionStripeBilling() {
         products: [
           {
             product: growthProdId,
-            prices: [prices.growthMonthlyUsd, prices.growthAnnualUsd, prices.growthMonthlyEur],
+            prices: [
+              prices.growthMonthlyUsd,
+              prices.growthAnnualUsd,
+              prices.growthMonthlyEur,
+              prices.growthAnnualEur,
+            ],
           },
           {
             product: scaleProdId,
-            prices: [prices.scaleMonthlyUsd, prices.scaleAnnualUsd, prices.scaleMonthlyEur],
+            prices: [
+              prices.scaleMonthlyUsd,
+              prices.scaleAnnualUsd,
+              prices.scaleMonthlyEur,
+              prices.scaleAnnualEur,
+            ],
           },
         ],
       },
@@ -335,9 +361,11 @@ async function main() {
   console.log(`  STRIPE_PRICE_GROWTH="${stripe.prices.growthMonthlyUsd}" \\`);
   console.log(`  STRIPE_PRICE_GROWTH_ANNUAL="${stripe.prices.growthAnnualUsd}" \\`);
   console.log(`  STRIPE_PRICE_GROWTH_EUR="${stripe.prices.growthMonthlyEur}" \\`);
+  console.log(`  STRIPE_PRICE_GROWTH_ANNUAL_EUR="${stripe.prices.growthAnnualEur}" \\`);
   console.log(`  STRIPE_PRICE_SCALE="${stripe.prices.scaleMonthlyUsd}" \\`);
   console.log(`  STRIPE_PRICE_SCALE_ANNUAL="${stripe.prices.scaleAnnualUsd}" \\`);
   console.log(`  STRIPE_PRICE_SCALE_EUR="${stripe.prices.scaleMonthlyEur}" \\`);
+  console.log(`  STRIPE_PRICE_SCALE_ANNUAL_EUR="${stripe.prices.scaleAnnualEur}" \\`);
   console.log(`  STRIPE_PORTAL_CONFIG_ID="${stripe.portalConfigId}"\n`);
 }
 

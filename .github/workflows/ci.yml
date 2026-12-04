@@ -17,7 +17,7 @@ jobs:
           cache: pnpm
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
-      - name: Build, typecheck & test full monorepo (with ee/)
+      - name: Build, typecheck & unit test full monorepo (with ee/)
         run: |
           pnpm -r build
           pnpm -r typecheck
@@ -28,3 +28,99 @@ jobs:
           pnpm -r build
           pnpm -r typecheck
           pnpm vitest run
+
+  verify-postgres-e2e:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: openpo
+          POSTGRES_PASSWORD: openpo_ci_pw
+          POSTGRES_DB: openpo
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U openpo -d openpo"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      DATABASE_URL: postgres://openpo:openpo_ci_pw@127.0.0.1:5432/openpo
+      DIRECT_DATABASE_URL: postgres://openpo:openpo_ci_pw@127.0.0.1:5432/openpo
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build workspace packages & API bundles
+        run: pnpm --filter @openpo/api... build
+      - name: Run production SQL migrations twice (idempotency & advisory lock)
+        run: |
+          node apps/api/dist/migrate.js
+          node apps/api/dist/migrate.js
+      - name: Run live PostgreSQL integration test suite
+        run: pnpm vitest run apps/api/test/postgres-integration.test.ts
+      - name: Seed sandbox, boot API server & run full 6-step E2E + watchdog check
+        run: |
+          set -euo pipefail
+          MASTER_KEY=$(node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))")
+          LEASE_KEY=$(node -e "console.log(require('node:crypto').generateKeyPairSync('ed25519',{privateKeyEncoding:{type:'pkcs8',format:'pem'},publicKeyEncoding:{type:'spki',format:'pem'}}).privateKey.trim().replace(/\n/g,'\\\\n'))")
+          WORM_DIR=$(mktemp -d)
+          export OPENPO_MASTER_KEY_HEX="$MASTER_KEY"
+          export OPENPO_LEASE_PRIVATE_KEY_PEM="$LEASE_KEY"
+          export WORM_PROVIDER="local_fs"
+          export WORM_LOCAL_DIR="$WORM_DIR"
+          export PORT="8787"
+
+          SEED_OUT=$(pnpm seed)
+          echo "$SEED_OUT"
+          E2E_AGENT_KEY=$(echo "$SEED_OUT" | sed -n 's/^Agent API Key: //p')
+          E2E_ADMIN_KEY=$(echo "$SEED_OUT" | sed -n 's/^Admin API Key: //p')
+          E2E_PORTAL_TOKEN=$(echo "$SEED_OUT" | sed -n 's/^Human Portal : http:\/\/localhost:3000\/o\///p')
+          export E2E_AGENT_KEY E2E_ADMIN_KEY E2E_PORTAL_TOKEN
+
+          node apps/api/dist/index.js > /tmp/openpo-api.log 2>&1 &
+          API_PID=$!
+          trap 'kill $API_PID 2>/dev/null || true; rm -rf "$WORM_DIR"' EXIT
+
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:8787/health > /dev/null; then
+              break
+            fi
+            sleep 0.5
+          done
+          curl -sf http://127.0.0.1:8787/health
+
+          OPENPO_API_URL=http://127.0.0.1:8787 pnpm verify:e2e
+          node apps/api/dist/renewal-watchdog-job.js
+
+  verify-docker-builds:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build @openpo/api production Docker image & inspect runtime artifacts
+        run: |
+          docker build -f apps/api/Dockerfile -t openpo-api:ci .
+          docker run --rm --entrypoint sh openpo-api:ci -c "
+            test -f dist/index.js &&
+            test -f dist/migrate.js &&
+            test -f dist/renewal-watchdog-job.js &&
+            test -f migrations/0000_initial_schema.sql &&
+            test -f migrations/0001_invariants.sql &&
+            test ! -d src &&
+            echo 'API image layout verified'
+          "
+      - name: Build @openpo/web standalone Docker image & inspect runtime artifacts
+        run: |
+          docker build -f apps/web/Dockerfile -t openpo-web:ci .
+          docker run --rm --entrypoint sh openpo-web:ci -c "
+            test -f apps/web/server.js &&
+            test -f apps/web/public/llms.txt &&
+            test -f apps/web/public/.well-known/openpo.json &&
+            echo 'Web image layout verified'
+          "

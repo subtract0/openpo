@@ -52,7 +52,8 @@ export async function assertPoQuotaAvailable(
   const [ws] = await tx
     .select({ planTier: schema.workspaces.planTier })
     .from(schema.workspaces)
-    .where(eq(schema.workspaces.id, workspaceId));
+    .where(eq(schema.workspaces.id, workspaceId))
+    .for('update');
 
   const tier = (ws?.planTier ?? 'free') as PlanTier;
   const limits = PLAN_ENTITLEMENTS[tier] ?? PLAN_ENTITLEMENTS.free;
@@ -87,7 +88,8 @@ export async function assertBudgetQuotaAvailable(
   const [ws] = await tx
     .select({ planTier: schema.workspaces.planTier })
     .from(schema.workspaces)
-    .where(eq(schema.workspaces.id, workspaceId));
+    .where(eq(schema.workspaces.id, workspaceId))
+    .for('update');
 
   const tier = (ws?.planTier ?? 'free') as PlanTier;
   const limits = PLAN_ENTITLEMENTS[tier] ?? PLAN_ENTITLEMENTS.free;

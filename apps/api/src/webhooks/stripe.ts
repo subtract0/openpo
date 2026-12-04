@@ -19,7 +19,10 @@ export function verifyStripeSignature(rawBody: string, sigHeader: string, secret
   const ts = parts['t']?.[0];
   const v1List = parts['v1'] ?? [];
   if (!ts || v1List.length === 0) return false;
-  if (Math.abs(Math.floor(Date.now() / 1000) - Number(ts)) > 300) return false;
+  const tsNum = Number(ts);
+  if (!Number.isFinite(tsNum) || Math.abs(Math.floor(Date.now() / 1000) - tsNum) > 300) {
+    return false;
+  }
 
   const expected = crypto
     .createHmac('sha256', secret)
@@ -46,6 +49,7 @@ export function resolveTierFromSubscription(subObj: any): PlanTier {
       process.env.STRIPE_PRICE_SCALE,
       process.env.STRIPE_PRICE_SCALE_ANNUAL,
       process.env.STRIPE_PRICE_SCALE_EUR,
+      process.env.STRIPE_PRICE_SCALE_ANNUAL_EUR,
     ].filter(Boolean)
   );
   const growthIds = new Set(
@@ -53,6 +57,7 @@ export function resolveTierFromSubscription(subObj: any): PlanTier {
       process.env.STRIPE_PRICE_GROWTH,
       process.env.STRIPE_PRICE_GROWTH_ANNUAL,
       process.env.STRIPE_PRICE_GROWTH_EUR,
+      process.env.STRIPE_PRICE_GROWTH_ANNUAL_EUR,
     ].filter(Boolean)
   );
 
@@ -81,7 +86,11 @@ export function createStripeWebhookRouter(db: PostgresJsDatabase<typeof schema>)
     const obj = event.data.object;
 
     if (event.type === 'checkout.session.completed' && obj.metadata?.workspace_id) {
-      const tier = (obj.metadata.plan_tier as PlanTier) ?? 'growth';
+      const rawTier = obj.metadata.plan_tier;
+      const tier: PlanTier =
+        rawTier === 'free' || rawTier === 'growth' || rawTier === 'scale' || rawTier === 'enterprise'
+          ? rawTier
+          : 'growth';
       await db
         .update(schema.workspaces)
         .set({

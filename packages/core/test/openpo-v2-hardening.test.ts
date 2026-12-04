@@ -1,4 +1,7 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it, expect } from 'vitest';
 import {
   OPENPO_VERSION,
@@ -317,5 +320,119 @@ describe('OpenPO v2 Hardening Regression Suite (Passes 1–6)', () => {
       totalGrossMinor: 19_900n,
     });
     expect(negVat.map((e) => e.code)).toContain('NEGATIVE_VAT_ON_INVOICE');
+
+    // Pass 8: Per-line BR-CO-10 math mismatch, empty lines, negative allowances/charges, negative qty
+    const lineMathSpoof = validateEn16931Arithmetic({
+      ...baseInvoice,
+      lines: [
+        { ...baseInvoice.lines[0], lineNetMinor: 15_000n },
+        { ...baseInvoice.lines[0], invoiceLineId: '2', lineNetMinor: 5_000n },
+      ],
+    });
+    expect(lineMathSpoof.map((e) => e.code)).toContain('EN16931_LINE_MATH_MISMATCH');
+
+    expect(
+      validateEn16931Arithmetic({ ...baseInvoice, lines: [], totalNetMinor: 0n, totalVatMinor: 0n, totalGrossMinor: 0n }).map((e) => e.code)
+    ).toContain('NO_INVOICE_LINES');
+
+    expect(
+      validateEn16931Arithmetic({ ...baseInvoice, docAllowancesMinor: -100n }).map((e) => e.code)
+    ).toContain('NEGATIVE_ALLOWANCE_OR_CHARGE');
+
+    expect(
+      validateEn16931Arithmetic({
+        ...baseInvoice,
+        lines: [{ ...baseInvoice.lines[0], qtyInvoicedMicro: -1_000_000n }],
+      }).map((e) => e.code)
+    ).toContain('NEGATIVE_LINE_VALUE');
+  });
+
+  it('prevents SEPA XML entity truncation on 70-char boundary, validates dates/BIC, and enforces local_fs WORM immutability', async () => {
+    const longAmpName = `${'A'.repeat(69)}&Co GmbH`;
+    const xml = buildSepaPain001v09Xml({
+      messageId: 'OPENPO-AMP-TEST',
+      executionDateIso: '2026-12-04',
+      debtorName: 'Acme & Sons',
+      debtorIban: 'DE89370400440532013000',
+      debtorBic: 'COBADEFFXXX',
+      transfers: [
+        {
+          endToEndId: '!!!', // strips to empty -> must default to NOTPROVIDED
+          amountMinor: 1000n,
+          currency: 'EUR',
+          creditorName: longAmpName,
+          creditorIban: 'DE89370400440532013000',
+          remittanceText: 'Invoice <1> & "2"',
+        },
+      ],
+    });
+    expect(xml).toContain(`<Nm>${'A'.repeat(69)}&amp;</Nm>`);
+    expect(xml).toContain('<EndToEndId>NOTPROVIDED</EndToEndId>');
+    expect(xml).toContain('<BICFI>COBADEFFXXX</BICFI>');
+
+    expect(() =>
+      buildSepaPain001v09Xml({
+        messageId: 'BAD-DATE',
+        executionDateIso: '2026-12-04</Dt><Inject/>',
+        debtorName: 'Acme',
+        debtorIban: 'DE89370400440532013000',
+        transfers: [
+          {
+            endToEndId: 'PO-1',
+            amountMinor: 100n,
+            currency: 'EUR',
+            creditorName: 'Vendor',
+            creditorIban: 'DE89370400440532013000',
+            remittanceText: 'Ref',
+          },
+        ],
+      })
+    ).toThrow('INVALID_EXECUTION_DATE');
+
+    expect(() => decryptSensitiveField(Buffer.from('short'), '0'.repeat(64), 'ws')).toThrow(
+      'INVALID_ENCRYPTED_BLOB'
+    );
+
+    const tmpWorm = await fs.mkdtemp(path.join(os.tmpdir(), 'openpo-worm-test-'));
+    try {
+      const adapter = createWormStorageAdapter({
+        provider: 'local_fs',
+        bucket: 'local',
+        region: 'local',
+        localDir: tmpWorm,
+      });
+      const bytes = new Uint8Array(Buffer.from('<Invoice/>', 'utf8'));
+      const sha = crypto.createHash('sha256').update(bytes).digest('hex');
+      const uri = await adapter.putImmutable({
+        key: 'ws-1/inv.xml',
+        bytes,
+        contentType: 'application/xml',
+        sha256Hex: sha,
+        retentionYears: 8,
+      });
+      expect(uri.startsWith('file://')).toBe(true);
+      // Second identical write must fail with EEXIST (immutable first-write wins)
+      await expect(
+        adapter.putImmutable({
+          key: 'ws-1/inv.xml',
+          bytes,
+          contentType: 'application/xml',
+          sha256Hex: sha,
+          retentionYears: 8,
+        })
+      ).rejects.toThrow();
+      // Path traversal must be rejected
+      await expect(
+        adapter.putImmutable({
+          key: '../../escape.xml',
+          bytes,
+          contentType: 'application/xml',
+          sha256Hex: sha,
+          retentionYears: 8,
+        })
+      ).rejects.toThrow('WORM_INVALID_KEY_PATH');
+    } finally {
+      await fs.rm(tmpWorm, { recursive: true, force: true });
+    }
   });
 });

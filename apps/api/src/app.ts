@@ -61,6 +61,12 @@ export function createOpenPoApp(deps: OpenPoAppDeps) {
     if (pgCode === '23505') {
       return c.json({ error: 'CONFLICT_DUPLICATE_RECORD' }, 409);
     }
+    if (pgCode === '22P02') {
+      return c.json({ error: 'INVALID_IDENTIFIER' }, 400);
+    }
+    if (pgCode === '23503') {
+      return c.json({ error: 'INVALID_REFERENCE' }, 400);
+    }
     console.error('[openpo-api] unhandled error:', err);
     return c.json({ error: 'INTERNAL_SERVER_ERROR' }, 500);
   });

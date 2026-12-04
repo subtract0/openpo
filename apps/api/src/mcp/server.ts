@@ -3,7 +3,7 @@ import { Hono } from 'hono';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPTransport } from '@hono/mcp';
 import { z } from 'zod';
-import { and, asc, desc, eq, inArray, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import * as schema from '@openpo/db';
 import { parseEn16931Document } from '@openpo/einvoice';
@@ -25,6 +25,7 @@ export interface McpPrincipal {
   workspaceId: string;
   agentId: string;
   requesterType: 'agent' | 'human';
+  scopes?: string[];
 }
 
 export interface McpRouterDeps {
@@ -37,6 +38,7 @@ export interface McpRouterDeps {
 }
 
 const NUDGE_COOLDOWN_MS = 12 * 60 * 60 * 1000; // 12-hour anti-spam cooldown
+const MAX_INVOICE_BYTES = 15 * 1024 * 1024; // 15 MB hard ceiling
 
 const jsonText = (data: unknown) =>
   JSON.stringify(data, (_, v) => (typeof v === 'bigint' ? v.toString() : v), 2);
@@ -44,6 +46,16 @@ const jsonText = (data: unknown) =>
 const okTool = (data: unknown) => ({
   content: [{ type: 'text' as const, text: jsonText(data) }],
 });
+
+const errTool = (error: string, extra?: Record<string, unknown>) => ({
+  isError: true as const,
+  content: [{ type: 'text' as const, text: jsonText({ error, ...extra }) }],
+});
+
+const hasWriteScope = (principal: McpPrincipal): boolean =>
+  !principal.scopes || principal.scopes.includes('mcp:write');
+
+const escapeIlike = (raw: string) => raw.replace(/[\\%_]/g, (ch) => `\\${ch}`);
 
 const sanitizeExternal = (s: string, max = 140) =>
   s
@@ -129,16 +141,36 @@ function buildScopedMcpServer(deps: McpRouterDeps, principal: McpPrincipal): Mcp
       currency: z.string().length(3).default('EUR'),
     },
     async ({ cost_center_code, amount_minor, currency }) => {
-      const [period] = await db
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const [activePeriod] = await db
         .select()
         .from(schema.budgetPeriods)
         .where(
           and(
             eq(schema.budgetPeriods.workspaceId, principal.workspaceId),
-            eq(schema.budgetPeriods.costCenterCode, cost_center_code)
+            eq(schema.budgetPeriods.costCenterCode, cost_center_code),
+            lte(schema.budgetPeriods.periodStart, todayIso),
+            gte(schema.budgetPeriods.periodEnd, todayIso)
           )
         )
+        .orderBy(desc(schema.budgetPeriods.periodStart))
         .limit(1);
+
+      const period =
+        activePeriod ??
+        (
+          await db
+            .select()
+            .from(schema.budgetPeriods)
+            .where(
+              and(
+                eq(schema.budgetPeriods.workspaceId, principal.workspaceId),
+                eq(schema.budgetPeriods.costCenterCode, cost_center_code)
+              )
+            )
+            .orderBy(desc(schema.budgetPeriods.periodStart))
+            .limit(1)
+        )[0];
 
       if (!period) return okTool({ found: false, cost_center_code });
       const balances = await db.transaction((tx) => getBudgetBalances(tx, period.id));
@@ -168,6 +200,7 @@ function buildScopedMcpServer(deps: McpRouterDeps, principal: McpPrincipal): Mcp
       vat_id: z.string().optional(),
     },
     async ({ query, invite_email, vat_id }) => {
+      const escapedPattern = `%${escapeIlike(query)}%`;
       const matches = await db
         .select({
           id: schema.vendors.id,
@@ -180,13 +213,18 @@ function buildScopedMcpServer(deps: McpRouterDeps, principal: McpPrincipal): Mcp
         .where(
           and(
             eq(schema.vendors.workspaceId, principal.workspaceId),
-            sql`(${schema.vendors.legalName} ILIKE ${'%' + query + '%'} OR ${schema.vendors.vatId} = ${query})`
+            vat_id
+              ? sql`(${schema.vendors.legalName} ILIKE ${escapedPattern} ESCAPE '\\' OR ${schema.vendors.vatId} = ${query} OR ${schema.vendors.vatId} = ${vat_id})`
+              : sql`(${schema.vendors.legalName} ILIKE ${escapedPattern} ESCAPE '\\' OR ${schema.vendors.vatId} = ${query})`
           )
         )
         .limit(10);
 
       if (matches.length > 0 || !invite_email) {
         return okTool({ vendors: matches });
+      }
+      if (!hasWriteScope(principal)) {
+        return errTool('INSUFFICIENT_SCOPE', { required: 'mcp:write' });
       }
 
       const [created] = await db
@@ -233,6 +271,9 @@ function buildScopedMcpServer(deps: McpRouterDeps, principal: McpPrincipal): Mcp
         .min(1),
     },
     async (args) => {
+      if (!hasWriteScope(principal)) {
+        return errTool('INSUFFICIENT_SCOPE', { required: 'mcp:write' });
+      }
       const req = await submitRequisitionWithAntiSmurfing(db, {
         workspaceId: principal.workspaceId,
         costCenterCode: args.cost_center_code,
@@ -252,17 +293,23 @@ function buildScopedMcpServer(deps: McpRouterDeps, principal: McpPrincipal): Mcp
         })),
       });
 
+      let notificationDispatched = false;
       if (req.status === 'pending_approval') {
-        await dispatchApprovalCard(db, deps.masterKeyHex, {
-          workspaceId: principal.workspaceId,
-          requisitionId: req.id,
-          costCenterCode: args.cost_center_code,
-          requesterId: principal.agentId,
-          totalNetMinor: req.totalNetMinor,
-          currency: req.currency.trim(),
-          justification: req.justification,
-          escalationReasons: req.escalationReasons,
-        });
+        try {
+          const count = await dispatchApprovalCard(db, deps.masterKeyHex, {
+            workspaceId: principal.workspaceId,
+            requisitionId: req.id,
+            costCenterCode: args.cost_center_code,
+            requesterId: principal.agentId,
+            totalNetMinor: req.totalNetMinor,
+            currency: req.currency.trim(),
+            justification: req.justification,
+            escalationReasons: req.escalationReasons,
+          });
+          notificationDispatched = count > 0;
+        } catch (notifyErr) {
+          console.error('[openpo-mcp] approval notification failed:', notifyErr);
+        }
       }
 
       await eeRegistry.emitAudit({
@@ -280,6 +327,7 @@ function buildScopedMcpServer(deps: McpRouterDeps, principal: McpPrincipal): Mcp
         status: req.status,
         total_net_minor: req.totalNetMinor,
         escalation_reasons: req.escalationReasons,
+        notification_dispatched: notificationDispatched,
       });
     }
   );
@@ -310,6 +358,9 @@ function buildScopedMcpServer(deps: McpRouterDeps, principal: McpPrincipal): Mcp
       let nudgeCooldownActive = false;
 
       if (nudge && req.status === 'pending_approval') {
+        if (!hasWriteScope(principal)) {
+          return errTool('INSUFFICIENT_SCOPE', { required: 'mcp:write' });
+        }
         const cutoff = new Date(Date.now() - NUDGE_COOLDOWN_MS);
         const [claimed] = await db
           .update(schema.requisitions)
@@ -369,6 +420,9 @@ function buildScopedMcpServer(deps: McpRouterDeps, principal: McpPrincipal): Mcp
       requisition_id: z.string().uuid(),
     },
     async ({ requisition_id }) => {
+      if (!hasWriteScope(principal)) {
+        return errTool('INSUFFICIENT_SCOPE', { required: 'mcp:write' });
+      }
       const po = await issuePurchaseOrderV2(db, {
         workspaceId: principal.workspaceId,
         requisitionId: requisition_id,
@@ -403,6 +457,9 @@ function buildScopedMcpServer(deps: McpRouterDeps, principal: McpPrincipal): Mcp
         .min(1),
     },
     async ({ po_number, delivery_note_ref, lines }) => {
+      if (!hasWriteScope(principal)) {
+        return errTool('INSUFFICIENT_SCOPE', { required: 'mcp:write' });
+      }
       const result = await logValidatedReceipt(db, {
         workspaceId: principal.workspaceId,
         poNumber: po_number,
@@ -434,10 +491,19 @@ function buildScopedMcpServer(deps: McpRouterDeps, principal: McpPrincipal): Mcp
       close_po_on_match: z.boolean().default(true),
     },
     async ({ file_base64, mime_type, po_number_hint, close_po_on_match }) => {
+      if (!hasWriteScope(principal)) {
+        return errTool('INSUFFICIENT_SCOPE', { required: 'mcp:write' });
+      }
+      if (file_base64.length > Math.ceil((MAX_INVOICE_BYTES * 4) / 3) + 4) {
+        return errTool('FILE_SIZE_OUT_OF_BOUNDS', { max_bytes: MAX_INVOICE_BYTES });
+      }
       const bytes = Buffer.from(file_base64, 'base64');
+      if (bytes.length === 0 || bytes.length > MAX_INVOICE_BYTES) {
+        return errTool('FILE_SIZE_OUT_OF_BOUNDS', { max_bytes: MAX_INVOICE_BYTES });
+      }
       const canonical = await parseEn16931Document(bytes, mime_type);
 
-      // Pass 2 Fix #3: Pre-WORM SHA-256 duplicate guard
+      // Pass 2 & Pass 8 Fix: Pre-WORM SHA-256 + (sellerVatId, invoiceNumber) duplicate guard
       const existing = await db.query.inboundInvoices.findFirst({
         where: and(
           eq(schema.inboundInvoices.workspaceId, principal.workspaceId),
@@ -450,6 +516,32 @@ function buildScopedMcpServer(deps: McpRouterDeps, principal: McpPrincipal): Mcp
           invoice_id: existing.id,
           match_status: existing.matchStatus,
           worm_archive_uri: existing.wormArchiveUri,
+        });
+      }
+
+      const [existingNum] = await db
+        .select({
+          id: schema.inboundInvoices.id,
+          matchStatus: schema.inboundInvoices.matchStatus,
+          wormArchiveUri: schema.inboundInvoices.wormArchiveUri,
+        })
+        .from(schema.inboundInvoices)
+        .where(
+          and(
+            eq(schema.inboundInvoices.workspaceId, principal.workspaceId),
+            canonical.sellerVatId
+              ? eq(schema.inboundInvoices.sellerVatId, canonical.sellerVatId)
+              : isNull(schema.inboundInvoices.sellerVatId),
+            eq(schema.inboundInvoices.invoiceNumber, canonical.invoiceNumber)
+          )
+        )
+        .limit(1);
+      if (existingNum) {
+        return okTool({
+          duplicate: true,
+          invoice_id: existingNum.id,
+          match_status: existingNum.matchStatus,
+          worm_archive_uri: existingNum.wormArchiveUri,
         });
       }
 
@@ -492,6 +584,9 @@ function buildScopedMcpServer(deps: McpRouterDeps, principal: McpPrincipal): Mcp
       debtor_bic: z.string().optional(),
     },
     async ({ format, limit, debtor_name, debtor_iban, debtor_bic }) => {
+      if (!hasWriteScope(principal)) {
+        return errTool('INSUFFICIENT_SCOPE', { required: 'mcp:write' });
+      }
       if (format === 'sepa_pain001') {
         if (!debtor_name || !debtor_iban) {
           return okTool({ error: 'MISSING_SEPA_DEBTOR_DETAILS' });
@@ -660,6 +755,9 @@ function buildScopedMcpServer(deps: McpRouterDeps, principal: McpPrincipal): Mcp
       ttl_seconds: z.number().int().min(60).max(3600).default(900),
     },
     async ({ po_id, ttl_seconds }) => {
+      if (!hasWriteScope(principal)) {
+        return errTool('INSUFFICIENT_SCOPE', { required: 'mcp:write' });
+      }
       const { token, lease } = await mintSpendLeaseForPo(db, {
         workspaceId: principal.workspaceId,
         poId: po_id,

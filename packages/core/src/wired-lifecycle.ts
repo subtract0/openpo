@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, ne } from 'drizzle-orm';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import * as schema from '@openpo/db';
 import { sha256Iban, type CanonicalInvoice } from '@openpo/einvoice';
@@ -247,6 +247,7 @@ export async function overrideHeldInvoiceMatch(
       .select()
       .from(schema.threeWayMatches)
       .where(eq(schema.threeWayMatches.invoiceId, inv.id))
+      .orderBy(desc(schema.threeWayMatches.evaluatedAt))
       .limit(1);
 
     const exceptions = (latestMatch?.exceptionsJson ?? []) as Array<{ code: string }>;
@@ -272,58 +273,75 @@ export async function overrideHeldInvoiceMatch(
 
     if (!poRow) throw new Error('FORBIDDEN_OR_NOT_FOUND:po');
 
+    // Pass 8 Fix: Lock budget period & verify available buffer before liquidating overrun overrides
+    await tx
+      .select({ id: schema.budgetPeriods.id })
+      .from(schema.budgetPeriods)
+      .where(eq(schema.budgetPeriods.id, poRow.budgetPeriodId))
+      .for('update');
+
     const legs = computeLiquidationLegs({
       poEncumberedRemainingMinor: poRow.encumberedRemainingMinor,
       invoiceNetMinor: inv.totalNetMinor,
       closePoOnMatch: params.closePoOnMatch,
     });
 
-    const [batch] = await tx
-      .insert(schema.budgetJournalBatches)
-      .values({
-        workspaceId: params.workspaceId,
-        budgetPeriodId: poRow.budgetPeriodId,
-        eventType: 'liquidate_match',
-        referenceType: 'invoice_match',
-        referenceId: inv.id,
-        idempotencyKey: `override:${inv.id}`,
-      })
-      .returning();
+    if (legs.availableDelta < 0n) {
+      const balances = await getBudgetBalances(tx, poRow.budgetPeriodId);
+      if (balances.availableMinor + legs.availableDelta < 0n) {
+        throw new Error(
+          `INSUFFICIENT_BUDGET_FOR_OVERRUN:available=${balances.availableMinor}:overrun=${-legs.availableDelta}`
+        );
+      }
+    }
 
-    const ledgerRows: Array<{
-      batchId: string;
-      budgetPeriodId: string;
+    const candidateLegs: Array<{
       bucket: 'encumbered' | 'actual' | 'available';
       deltaMinor: bigint;
     }> = [];
 
     if (legs.releaseFromEncumbered !== 0n) {
-      ledgerRows.push({
-        batchId: batch.id,
-        budgetPeriodId: poRow.budgetPeriodId,
+      candidateLegs.push({
         bucket: 'encumbered',
         deltaMinor: -legs.releaseFromEncumbered,
       });
     }
     if (legs.actualDelta !== 0n) {
-      ledgerRows.push({
-        batchId: batch.id,
-        budgetPeriodId: poRow.budgetPeriodId,
+      candidateLegs.push({
         bucket: 'actual',
         deltaMinor: legs.actualDelta,
       });
     }
     if (legs.availableDelta !== 0n) {
-      ledgerRows.push({
-        batchId: batch.id,
-        budgetPeriodId: poRow.budgetPeriodId,
+      candidateLegs.push({
         bucket: 'available',
         deltaMinor: legs.availableDelta,
       });
     }
 
-    if (ledgerRows.length >= 2) {
-      await tx.insert(schema.budgetLedgerLines).values(ledgerRows);
+    let batchId: string | null = null;
+    if (candidateLegs.length >= 2) {
+      const [batch] = await tx
+        .insert(schema.budgetJournalBatches)
+        .values({
+          workspaceId: params.workspaceId,
+          budgetPeriodId: poRow.budgetPeriodId,
+          eventType: 'liquidate_match',
+          referenceType: 'invoice_match',
+          referenceId: inv.id,
+          idempotencyKey: `override:${inv.id}`,
+        })
+        .returning();
+
+      await tx.insert(schema.budgetLedgerLines).values(
+        candidateLegs.map((leg) => ({
+          batchId: batch.id,
+          budgetPeriodId: poRow.budgetPeriodId,
+          bucket: leg.bucket,
+          deltaMinor: leg.deltaMinor,
+        }))
+      );
+      batchId = batch.id;
     }
 
     await tx
@@ -342,7 +360,7 @@ export async function overrideHeldInvoiceMatch(
     return {
       invoiceId: inv.id,
       status: 'matched_override' as const,
-      batchId: batch.id,
+      batchId,
       approverUserId: params.approverUserId,
       overrideReason: params.overrideReason,
     };
@@ -372,6 +390,8 @@ export async function exportSepaBatchVerified(
         and(
           eq(schema.inboundInvoices.workspaceId, params.workspaceId),
           eq(schema.inboundInvoices.currency, 'EUR'), // Strictly EUR only for SEPA
+          ne(schema.inboundInvoices.invoiceTypeCode, '381'), // Never wire outbound SEPA for credit notes
+          gt(schema.inboundInvoices.totalGrossMinor, 0n),
           inArray(schema.inboundInvoices.matchStatus, ['matched_auto', 'matched_override'])
         )
       )
@@ -436,7 +456,7 @@ export async function exportSepaBatchVerified(
     });
 
     const xml = buildSepaPain001v09Xml({
-      messageId: `OPENPO-${Date.now()}`,
+      messageId: `OPENPO-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
       executionDateIso: new Date().toISOString().slice(0, 10),
       debtorName: params.debtorName,
       debtorIban: params.debtorIban,

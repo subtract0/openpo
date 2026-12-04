@@ -1,7 +1,7 @@
 import postgres from 'postgres';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import * as schema from '@openpo/db';
-import { scanUpcomingRenewalTraps } from '@openpo/core';
+import { markRenewalContractsAlerted, scanUpcomingRenewalTraps } from '@openpo/core';
 import { sendWorkspaceAlert } from '../services/notifier';
 
 async function runWatchdog() {
@@ -25,24 +25,38 @@ async function runWatchdog() {
       .from(schema.workspaces);
 
     let totalAlerts = 0;
+    let failedWorkspaces = 0;
     for (const ws of allWorkspaces) {
-      const traps = await scanUpcomingRenewalTraps(db, ws.id, 60);
-      if (traps.length === 0) continue;
+      try {
+        // Scan without mutating lastAlertedAt first so failed/unconfigured dispatches never silence alerts
+        const traps = await scanUpcomingRenewalTraps(db, ws.id, 60, { markAlerted: false });
+        if (traps.length === 0) continue;
 
-      await sendWorkspaceAlert(db, {
-        workspaceId: ws.id,
-        masterKeyHex,
-        title: `Renewal-Trap Watchdog (${ws.name}) — ${traps.length} contract(s) approaching notice deadline`,
-        bodyLines: traps.map(
-          (t) =>
-            `• ${t.vendorName}: ${t.annualValueFormatted} ${ws.currency.trim()}/yr | Renews ${t.renewalDate} | Cancel by ${t.cancelByDate}`
-        ),
-      });
-      totalAlerts += traps.length;
+        const sent = await sendWorkspaceAlert(db, {
+          workspaceId: ws.id,
+          masterKeyHex,
+          title: `Renewal-Trap Watchdog (${ws.name}) — ${traps.length} contract(s) approaching notice deadline`,
+          bodyLines: traps.map(
+            (t) =>
+              `• ${t.vendorName}: ${t.annualValueFormatted} ${ws.currency.trim()}/yr | Renews ${t.renewalDate} | Cancel by ${t.cancelByDate}`
+          ),
+        });
+        if (sent > 0) {
+          await markRenewalContractsAlerted(
+            db,
+            ws.id,
+            traps.map((t) => t.contractId)
+          );
+          totalAlerts += traps.length;
+        }
+      } catch (wsErr) {
+        failedWorkspaces += 1;
+        console.error(`[renewal-watchdog] workspace ${ws.id} failed:`, wsErr);
+      }
     }
 
     console.log(
-      `[renewal-watchdog] scanned ${allWorkspaces.length} workspaces, dispatched ${totalAlerts} alert(s).`
+      `[renewal-watchdog] scanned ${allWorkspaces.length} workspaces, dispatched ${totalAlerts} alert(s), failed=${failedWorkspaces}.`
     );
   } finally {
     await sqlClient.end({ timeout: 5 });

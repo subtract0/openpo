@@ -57,3 +57,21 @@ EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_invoice_dedupe_nnd
   ON inbound_invoices (workspace_id, seller_vat_id, invoice_number)
   NULLS NOT DISTINCT;
+
+-- 4. GoBD append-only immutability on double-entry budget ledger tables
+CREATE OR REPLACE FUNCTION prevent_budget_ledger_mutation()
+RETURNS TRIGGER AS $$
+BEGIN
+  RAISE EXCEPTION 'Table % is append-only (GoBD immutability); post a compensating journal batch instead', TG_TABLE_NAME;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_budget_ledger_lines_immutable ON budget_ledger_lines;
+CREATE TRIGGER trg_budget_ledger_lines_immutable
+  BEFORE UPDATE OR DELETE ON budget_ledger_lines
+  FOR EACH ROW EXECUTE FUNCTION prevent_budget_ledger_mutation();
+
+DROP TRIGGER IF EXISTS trg_budget_journal_batches_immutable ON budget_journal_batches;
+CREATE TRIGGER trg_budget_journal_batches_immutable
+  BEFORE UPDATE OR DELETE ON budget_journal_batches
+  FOR EACH ROW EXECUTE FUNCTION prevent_budget_ledger_mutation();

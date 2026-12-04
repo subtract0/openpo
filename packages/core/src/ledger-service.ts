@@ -1,4 +1,4 @@
-import { and, eq, gte, ne, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, lte, ne, sql } from 'drizzle-orm';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import * as schema from '@openpo/db';
 
@@ -180,15 +180,20 @@ export async function submitRequisitionWithAntiSmurfing(
       .limit(1);
     if (!workspace) throw new Error('WORKSPACE_NOT_FOUND');
 
+    const todayIso = new Date().toISOString().slice(0, 10);
     const [period] = await tx
       .select()
       .from(schema.budgetPeriods)
       .where(
         and(
           eq(schema.budgetPeriods.workspaceId, input.workspaceId),
-          eq(schema.budgetPeriods.costCenterCode, input.costCenterCode)
+          eq(schema.budgetPeriods.costCenterCode, input.costCenterCode),
+          lte(schema.budgetPeriods.periodStart, todayIso),
+          gte(schema.budgetPeriods.periodEnd, todayIso)
         )
       )
+      .orderBy(desc(schema.budgetPeriods.periodStart))
+      .limit(1)
       .for('update');
     if (!period) throw new Error(`COST_CENTER_NOT_FOUND:${input.costCenterCode}`);
     if (period.currency.trim().toUpperCase() !== input.currency.trim().toUpperCase()) {
@@ -226,6 +231,10 @@ export async function submitRequisitionWithAntiSmurfing(
       };
     });
 
+    if (totalNetMinor <= 0n) {
+      throw new Error('REQUISITION_TOTAL_MUST_BE_POSITIVE');
+    }
+
     const balances = await getBudgetBalances(tx, period.id);
     if (totalNetMinor > balances.availableMinor) {
       throw new Error(`INSUFFICIENT_BUDGET:available=${balances.availableMinor}:requested=${totalNetMinor}`);
@@ -244,7 +253,8 @@ export async function submitRequisitionWithAntiSmurfing(
             eq(schema.agentSpendPolicies.active, true)
           )
         )
-        .limit(1);
+        .limit(1)
+        .for('update');
 
       if (!policy) {
         escalationReasons.push('NO_ACTIVE_AGENT_POLICY');

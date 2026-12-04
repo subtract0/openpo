@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, ne, sql } from 'drizzle-orm';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import * as schema from '@openpo/db';
 import type { CanonicalInvoice } from '@openpo/einvoice';
@@ -30,13 +30,59 @@ const absBigInt = (v: bigint) => (v < 0n ? -v : v);
  */
 export function validateEn16931Arithmetic(invoice: CanonicalInvoice): MatchException[] {
   const errors: MatchException[] = [];
-  if (invoice.invoiceTypeCode !== '381' && invoice.totalVatMinor < 0n) {
+  const isCreditNote = invoice.invoiceTypeCode === '381';
+
+  if (!isCreditNote && invoice.totalVatMinor < 0n) {
     errors.push({
       gate: 5,
       code: 'NEGATIVE_VAT_ON_INVOICE',
       expected: '>=0',
       actual: invoice.totalVatMinor.toString(),
     });
+  }
+
+  if (invoice.docAllowancesMinor < 0n || invoice.docChargesMinor < 0n) {
+    errors.push({
+      gate: 5,
+      code: 'NEGATIVE_ALLOWANCE_OR_CHARGE',
+      expected: '>=0',
+      actual: `allowances=${invoice.docAllowancesMinor},charges=${invoice.docChargesMinor}`,
+    });
+  }
+
+  if (!isCreditNote && invoice.lines.length === 0) {
+    errors.push({
+      gate: 3,
+      code: 'NO_INVOICE_LINES',
+      expected: '>=1',
+      actual: '0',
+    });
+  }
+
+  // Pass 8 Fix: Enforce EN 16931 per-line arithmetic (BR-CO-10) and non-negative quantities/prices on commercial invoices
+  for (const line of invoice.lines) {
+    if (!isCreditNote && (line.qtyInvoicedMicro < 0n || line.unitPriceMinor < 0n)) {
+      errors.push({
+        gate: 5,
+        code: 'NEGATIVE_LINE_VALUE',
+        invoiceLineId: line.invoiceLineId,
+        expected: '>=0',
+        actual: `qty=${line.qtyInvoicedMicro},price=${line.unitPriceMinor}`,
+      });
+      continue;
+    }
+    if (!isCreditNote) {
+      const derivedLineNet = computeLineNetMinor(line.qtyInvoicedMicro, line.unitPriceMinor);
+      if (absBigInt(derivedLineNet - line.lineNetMinor) > 1n) {
+        errors.push({
+          gate: 5,
+          code: 'EN16931_LINE_MATH_MISMATCH',
+          invoiceLineId: line.invoiceLineId,
+          expected: derivedLineNet.toString(),
+          actual: line.lineNetMinor.toString(),
+        });
+      }
+    }
   }
 
   // BR-CO-13: SUM(lineNetMinor) + BG-21 charges - BG-20 allowances == BT-109 (totalNetMinor)
@@ -172,6 +218,7 @@ export async function ingestAndRunThreeWayMatch(
           precedingInvoiceNumber: invoice.precedingInvoiceNumber,
           sellerVatId: invoice.sellerVatId,
           creditNetMinor: creditMagnitude,
+          currency: invoice.currency,
         });
         await tx.insert(schema.threeWayMatches).values({
           workspaceId,
@@ -331,6 +378,7 @@ export async function ingestAndRunThreeWayMatch(
         .where(
           and(
             eq(schema.inboundInvoices.matchedPoId, po.id),
+            ne(schema.inboundInvoices.invoiceTypeCode, '381'),
             inArray(schema.inboundInvoices.matchStatus, [
               'matched_auto',
               'matched_override',
@@ -541,52 +589,51 @@ export async function ingestAndRunThreeWayMatch(
     if (outcome !== 'fail' && po && pendingLiquidation) {
       const legs = pendingLiquidation;
 
-      const ledgerRows: Array<{
-        batchId: string;
-        budgetPeriodId: string;
+      const candidateLegs: Array<{
         bucket: 'encumbered' | 'actual' | 'available';
         deltaMinor: bigint;
       }> = [];
 
-      const [batch] = await tx
-        .insert(schema.budgetJournalBatches)
-        .values({
-          workspaceId,
-          budgetPeriodId: po.budgetPeriodId,
-          eventType: 'liquidate_match',
-          referenceType: 'invoice_match',
-          referenceId: insertedInvoice.id,
-          idempotencyKey: `match:${insertedInvoice.id}`,
-        })
-        .returning();
-
       if (legs.releaseFromEncumbered !== 0n) {
-        ledgerRows.push({
-          batchId: batch.id,
-          budgetPeriodId: po.budgetPeriodId,
+        candidateLegs.push({
           bucket: 'encumbered',
           deltaMinor: -legs.releaseFromEncumbered,
         });
       }
       if (legs.actualDelta !== 0n) {
-        ledgerRows.push({
-          batchId: batch.id,
-          budgetPeriodId: po.budgetPeriodId,
+        candidateLegs.push({
           bucket: 'actual',
           deltaMinor: legs.actualDelta,
         });
       }
       if (legs.availableDelta !== 0n) {
-        ledgerRows.push({
-          batchId: batch.id,
-          budgetPeriodId: po.budgetPeriodId,
+        candidateLegs.push({
           bucket: 'available',
           deltaMinor: legs.availableDelta,
         });
       }
 
-      if (ledgerRows.length >= 2) {
-        await tx.insert(schema.budgetLedgerLines).values(ledgerRows);
+      if (candidateLegs.length >= 2) {
+        const [batch] = await tx
+          .insert(schema.budgetJournalBatches)
+          .values({
+            workspaceId,
+            budgetPeriodId: po.budgetPeriodId,
+            eventType: 'liquidate_match',
+            referenceType: 'invoice_match',
+            referenceId: insertedInvoice.id,
+            idempotencyKey: `match:${insertedInvoice.id}`,
+          })
+          .returning();
+
+        await tx.insert(schema.budgetLedgerLines).values(
+          candidateLegs.map((leg) => ({
+            batchId: batch.id,
+            budgetPeriodId: po.budgetPeriodId,
+            bucket: leg.bucket,
+            deltaMinor: leg.deltaMinor,
+          }))
+        );
         budgetBatchId = batch.id;
       }
 

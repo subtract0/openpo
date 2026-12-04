@@ -8,8 +8,14 @@ export async function runProdMigrations() {
   if (!url) throw new Error('Missing DIRECT_DATABASE_URL or DATABASE_URL');
 
   const sql = postgres(url, { max: 1, idle_timeout: 5 });
+  const MIGRATION_LOCK_KEY = 79164201;
+  let lockHeld = false;
 
   try {
+    // Serialize concurrent multi-replica release commands via session advisory lock
+    await sql`SELECT pg_advisory_lock(${MIGRATION_LOCK_KEY})`;
+    lockHeld = true;
+
     // Idempotent migration tracking ledger
     await sql`
       CREATE TABLE IF NOT EXISTS _openpo_migrations (
@@ -55,6 +61,9 @@ export async function runProdMigrations() {
 
     console.log('[migrate] all production migrations verified.');
   } finally {
+    if (lockHeld) {
+      await sql`SELECT pg_advisory_unlock(${MIGRATION_LOCK_KEY})`.catch(() => {});
+    }
     await sql.end({ timeout: 5 });
   }
 }

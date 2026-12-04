@@ -22,7 +22,12 @@ async function forwardJsonRpc(rawLine: string): Promise<void> {
   };
   if (sessionId) headers['mcp-session-id'] = sessionId;
 
-  const res = await fetch(endpoint, { method: 'POST', headers, body: trimmed });
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers,
+    body: trimmed,
+    signal: AbortSignal.timeout(60_000),
+  });
   const returnedSession = res.headers.get('mcp-session-id');
   if (returnedSession) sessionId = returnedSession;
 
@@ -72,9 +77,13 @@ async function forwardJsonRpc(rawLine: string): Promise<void> {
   if (body.trim()) process.stdout.write(`${body.trim()}\n`);
 }
 
+// Serialize stdin JSON-RPC frames so `initialize` sets `mcp-session-id` before subsequent requests fire
+let pending = Promise.resolve();
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 rl.on('line', (line) => {
-  forwardJsonRpc(line).catch((err) => {
-    process.stderr.write(`[openpo-mcp] Transport error: ${String(err)}\n`);
-  });
+  pending = pending.then(() =>
+    forwardJsonRpc(line).catch((err) => {
+      process.stderr.write(`[openpo-mcp] Transport error: ${String(err)}\n`);
+    })
+  );
 });

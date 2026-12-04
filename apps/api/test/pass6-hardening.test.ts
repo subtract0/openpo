@@ -36,18 +36,26 @@ describe('OpenPO v2 API Pass 6 Hardening Suite', () => {
     // Rejects tampered body
     expect(verifyStripeSignature(`${rawBody} `, rotatedHeader, secret)).toBe(false);
 
-    // Rejects stale replay (>300s)
+    // Rejects stale replay (>300s) and non-numeric NaN timestamp bypass attempts
     const staleTs = nowTs - 600;
     const staleSig = crypto
       .createHmac('sha256', secret)
       .update(`${staleTs}.${rawBody}`, 'utf8')
       .digest('hex');
     expect(verifyStripeSignature(rawBody, `t=${staleTs},v1=${staleSig}`, secret)).toBe(false);
+
+    const nanSig = crypto
+      .createHmac('sha256', secret)
+      .update(`notanumber.${rawBody}`, 'utf8')
+      .digest('hex');
+    expect(verifyStripeSignature(rawBody, `t=notanumber,v1=${nanSig}`, secret)).toBe(false);
   });
 
-  it('resolves Stripe subscription tiers across price metadata and all 6 USD/EUR/Annual price env vars', () => {
+  it('resolves Stripe subscription tiers across price metadata and all 8 USD/EUR Monthly/Annual price env vars', () => {
     process.env.STRIPE_PRICE_GROWTH_EUR = 'price_growth_eur';
+    process.env.STRIPE_PRICE_GROWTH_ANNUAL_EUR = 'price_growth_annual_eur';
     process.env.STRIPE_PRICE_SCALE_ANNUAL = 'price_scale_annual';
+    process.env.STRIPE_PRICE_SCALE_ANNUAL_EUR = 'price_scale_annual_eur';
 
     // Metadata wins directly
     expect(
@@ -65,6 +73,16 @@ describe('OpenPO v2 API Pass 6 Hardening Suite', () => {
     expect(
       resolveTierFromSubscription({
         items: { data: [{ price: { id: 'price_scale_annual' } }] },
+      })
+    ).toBe('scale');
+    expect(
+      resolveTierFromSubscription({
+        items: { data: [{ price: { id: 'price_growth_annual_eur' } }] },
+      })
+    ).toBe('growth');
+    expect(
+      resolveTierFromSubscription({
+        items: { data: [{ price: { id: 'price_scale_annual_eur' } }] },
       })
     ).toBe('scale');
     expect(resolveTierFromSubscription({ items: { data: [{ price: { id: 'unknown' } }] } })).toBe(
@@ -88,6 +106,10 @@ describe('OpenPO v2 API Pass 6 Hardening Suite', () => {
 
     const r3 = await app.request('/portal/o/valid_token_12345678', reqInit);
     expect(r3.status).toBe(429);
+
+    // Distinct portal token from same IP gets its own isolated rate-limit bucket
+    const otherTokenRes = await app.request('/portal/o/other_token_87654321', reqInit);
+    expect(otherTokenRes.status).toBe(200);
   });
 
   it('mints distinct prefixed SHA-256 hashed agent and finance admin keys', () => {
@@ -205,5 +227,85 @@ describe('OpenPO v2 API Pass 6 Hardening Suite', () => {
     });
     expect(badJson.status).toBe(400);
     expect(((await badJson.json()) as { error: string }).error).toBe('INVALID_JSON_BODY');
+
+    // 5. Read-only MCP token (`mcp:read` only) is blocked from mutating tools
+    const readOnlyApp = createOpenPoApp({
+      db: {} as any,
+      wormStorage: { putImmutable: async () => 's3://test/obj' },
+      leasePrivateKeyPem: '',
+      masterKeyHex: '0'.repeat(64),
+      eeStatus: { mode: 'community_agpl', features: [] },
+      authenticateBearer: async (token) =>
+        token === 'opo_live_readonly'
+          ? {
+              workspaceId: 'ws-test',
+              agentId: 'auditor-agent',
+              requesterType: 'agent',
+              scopes: ['mcp:read'],
+            }
+          : null,
+    });
+    const deniedCall = await readOnlyApp.request('/v1/mcp', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        authorization: 'Bearer opo_live_readonly',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 10,
+        method: 'tools/call',
+        params: {
+          name: 'po_issue_to_vendor',
+          arguments: { requisition_id: '11111111-1111-4111-8111-111111111111' },
+        },
+      }),
+    });
+    expect(deniedCall.status).toBe(200);
+    const deniedPayload = (await deniedCall.json()) as {
+      result: { isError?: boolean; content: Array<{ text: string }> };
+    };
+    expect(deniedPayload.result.isError).toBe(true);
+    expect(deniedPayload.result.content[0]?.text).toContain('INSUFFICIENT_SCOPE');
+
+    // 6. Slack webhook rejects NaN timestamp & unknown action_id cleanly
+    process.env.SLACK_SIGNING_SECRET = 'slack_test_secret';
+    const slackBody = `payload=${encodeURIComponent(
+      JSON.stringify({
+        user: { id: 'U1' },
+        actions: [{ action_id: 'unknown_action', value: '11111111-1111-4111-8111-111111111111' }],
+      })
+    )}`;
+    const nanSlackSig = `v0=${crypto
+      .createHmac('sha256', process.env.SLACK_SIGNING_SECRET)
+      .update(`v0:notanumber:${slackBody}`)
+      .digest('hex')}`;
+    const nanSlackRes = await app.request('/webhooks/slack/actions', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        'x-slack-request-timestamp': 'notanumber',
+        'x-slack-signature': nanSlackSig,
+      },
+      body: slackBody,
+    });
+    expect(nanSlackRes.status).toBe(401);
+
+    const nowTs = String(Math.floor(Date.now() / 1000));
+    const validSlackSig = `v0=${crypto
+      .createHmac('sha256', process.env.SLACK_SIGNING_SECRET)
+      .update(`v0:${nowTs}:${slackBody}`)
+      .digest('hex')}`;
+    const badActionRes = await app.request('/webhooks/slack/actions', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        'x-slack-request-timestamp': nowTs,
+        'x-slack-signature': validSlackSig,
+      },
+      body: slackBody,
+    });
+    expect(badActionRes.status).toBe(400);
   });
 });
