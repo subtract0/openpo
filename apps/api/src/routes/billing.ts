@@ -65,6 +65,16 @@ function checkoutEnabled(): boolean {
   return process.env.OPENPO_CHECKOUT_ENABLED === 'true' && Boolean(process.env.STRIPE_SECRET_KEY);
 }
 
+function portalLoginUrl(): string | null {
+  const raw = process.env.STRIPE_PORTAL_LOGIN_URL?.trim();
+  if (!raw) return null;
+  return /^https:\/\/billing\.stripe\.com\/p\/login\/[A-Za-z0-9_-]+$/.test(raw) ? raw : null;
+}
+
+function portalConfigured(): boolean {
+  return Boolean(process.env.STRIPE_PORTAL_CONFIG_ID?.trim() || portalLoginUrl());
+}
+
 export function createBillingRouter(deps: {
   db: PostgresJsDatabase<typeof schema>;
   appBaseUrl: string;
@@ -74,7 +84,13 @@ export function createBillingRouter(deps: {
   const appBaseUrl = deps.appBaseUrl.replace(/\/+$/, '');
   const router = new Hono<{ Variables: { admin: HumanAdminPrincipal } }>();
 
-  router.get('/api/v1/public/billing-status', (c) => c.json({ checkoutEnabled: checkoutEnabled() }));
+  router.get('/api/v1/public/billing-status', (c) =>
+    c.json({
+      checkoutEnabled: checkoutEnabled(),
+      portalConfigured: portalConfigured(),
+      portalLoginUrl: portalLoginUrl(),
+    })
+  );
 
   router.use('/api/v1/finance/billing/*', async (c, next) => {
     const admin = await deps.authenticateHuman(c.req.header('authorization') ?? '');
@@ -120,6 +136,8 @@ export function createBillingRouter(deps: {
       planTier,
       isDemo: Boolean(ws?.isDemo),
       checkoutEnabled: checkoutEnabled() && !ws?.isDemo,
+      portalConfigured: portalConfigured(),
+      portalLoginUrl: portalLoginUrl(),
       subscriptionStatus: ws?.subscriptionStatus ?? 'active',
       hasStripeCustomer: Boolean(ws?.stripeCustomerId),
       hasActiveSubscription: Boolean(
@@ -167,7 +185,8 @@ export function createBillingRouter(deps: {
       return c.json(
         {
           error: 'SUBSCRIPTION_ALREADY_ACTIVE',
-          message: 'Workspace already has an active subscription. Use Billing Portal to change plans.',
+          message:
+            'Workspace already has an active subscription. Manage invoices, payment methods, or cancel in the Stripe Billing Portal.',
         },
         409
       );
@@ -211,11 +230,10 @@ export function createBillingRouter(deps: {
     }
 
     try {
+      const portalConfigId = process.env.STRIPE_PORTAL_CONFIG_ID?.trim();
       const portal = await stripePost<{ url: string }>('/billing_portal/sessions', {
         customer: ws.stripeCustomerId,
-        ...(process.env.STRIPE_PORTAL_CONFIG_ID
-          ? { configuration: process.env.STRIPE_PORTAL_CONFIG_ID }
-          : {}),
+        ...(portalConfigId ? { configuration: portalConfigId } : {}),
         return_url: `${appBaseUrl}/billing`,
       });
       return c.json({ portalUrl: portal.url });

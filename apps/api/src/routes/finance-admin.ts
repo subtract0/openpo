@@ -59,7 +59,7 @@ export function createFinanceAdminRouter(deps: {
 
   // ── GET /api/v1/finance/overview (Single hydrated snapshot for dashboard) ──
   router.get('/api/v1/finance/overview', async (c) => {
-    const { workspaceId } = c.get('admin');
+    const { workspaceId, role: currentRole } = c.get('admin');
 
     const [
       workspace,
@@ -238,6 +238,7 @@ export function createFinanceAdminRouter(deps: {
         agentKeys,
         exportBatches: recentExports,
         auditEvents: recentAuditEvents,
+        currentRole,
       })
     );
   });

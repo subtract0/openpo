@@ -29,7 +29,8 @@ export default function DocsPage() {
       <section>
         <h2>Access and common problems</h2>
         <dl className="space-y-4">
-          <div><dt className="font-semibold">Opening an existing workspace on another device</dt><dd>Use the workspace admin key you saved when creating the workspace. Keep a copy in your password manager. Access depends on that key.</dd></div>
+          <div><dt className="font-semibold">Opening an existing workspace on another device</dt><dd>Use the workspace admin key you saved when creating the workspace, and mint a backup admin key directly inside <a href="/dashboard" className="underline">/dashboard</a> so a lost device never locks you out. Keep a copy in your password manager.</dd></div>
+          <div><dt className="font-semibold">Managing or cancelling a subscription</dt><dd>Open the Stripe Customer Portal from <a href="/billing" className="underline">/billing</a> (works with your billing email even without a saved workspace token) to download VAT invoices, update payment methods, or cancel at period end with zero support tickets.</dd></div>
           <div><dt className="font-semibold">An order reference differs</dt><dd>Check the purchase order number used in the structured invoice, including punctuation. Ask the supplier to correct the order reference if necessary.</dd></div>
           <div><dt className="font-semibold">A PDF cannot be read</dt><dd>Ask for the supplier&rsquo;s original e-invoice XML or a hybrid PDF with embedded XML. Printing a PDF usually removes its embedded invoice.</dd></div>
         </dl>

@@ -255,10 +255,10 @@ export default function TrustAndStandardsPage() {
               </ul>
               <p className="mt-3 text-[11px] text-neutral-600">
                 {de
-                  ? 'Hinweis: Bezahlte Neukäufe sind aktuell bis zur Freischaltung der Stripe-Selbstbedienung pausiert.'
-                  : 'Note: New paid subscriptions are currently paused until Stripe self-serve portal setup is completed.'}{' '}
+                  ? 'Hinweis: Das Stripe-Kundenportal für Selbstbedienung (Kündigung & Rechnungen) ist live. Bezahlte Neukäufe bleiben bis zur abschließenden Freigabe von AGB & AVV pausiert.'
+                  : 'Note: The Stripe self-serve customer portal (cancellation & VAT invoices) is live. New paid subscriptions remain paused pending final Terms & DPA sign-off.'}{' '}
                 <a href="/billing" className="font-semibold text-emerald-800 underline">
-                  {de ? 'Tarife ansehen →' : 'View plans →'}
+                  {de ? 'Tarife & Kundenportal →' : 'View plans & portal →'}
                 </a>
               </p>
             </div>

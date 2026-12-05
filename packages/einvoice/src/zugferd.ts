@@ -43,6 +43,53 @@ function docTitle(typeCode: OutgoingDocumentType, de: boolean): string {
   return de ? 'RECHNUNG' : 'INVOICE';
 }
 
+function wrapTextLines(
+  raw: string,
+  font: PDFFont,
+  size: number,
+  maxWidth: number,
+  maxLines = 2
+): string[] {
+  const safe = toWinAnsiSafe(raw.trim()).replace(/\s+/g, ' ');
+  if (!safe) return [''];
+  if (font.widthOfTextAtSize(safe, size) <= maxWidth) return [safe];
+
+  const words = safe.split(' ');
+  const lines: string[] = [];
+  let current = '';
+
+  const clipToWidth = (text: string, suffix = ''): string => {
+    let out = text;
+    while (out.length > 1 && font.widthOfTextAtSize(out + suffix, size) > maxWidth) {
+      out = out.slice(0, -1);
+    }
+    return out.trimEnd() + suffix;
+  };
+
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    const candidate = current ? `${current} ${word}` : word;
+    if (font.widthOfTextAtSize(candidate, size) <= maxWidth) {
+      current = candidate;
+      continue;
+    }
+    if (lines.length === maxLines - 1) {
+      const rest = [current, ...words.slice(i)].filter(Boolean).join(' ');
+      lines.push(clipToWidth(rest, '...'));
+      return lines;
+    }
+    if (current) {
+      lines.push(current);
+      current = font.widthOfTextAtSize(word, size) <= maxWidth ? word : clipToWidth(word);
+    } else {
+      lines.push(clipToWidth(word));
+      current = '';
+    }
+  }
+  if (current) lines.push(current);
+  return lines.slice(0, maxLines);
+}
+
 /**
  * Draws a crisp vector round golden "Made with OpenPO" technical verification emblem
  * onto the PDF footer with zero external image assets.
@@ -175,8 +222,8 @@ export async function buildZugferdHybridPdf(
 
   // Seller & Buyer columns
   const colMid = 310;
-  page.drawText(de ? 'VERKAEUFER / ABSENDER' : 'SELLER', { x: left, y, size: 8, font: bold, color: muted });
-  page.drawText(de ? 'KAEUFER / EMPFAENGER' : 'BUYER', { x: colMid, y, size: 8, font: bold, color: muted });
+  page.drawText(toWinAnsiSafe(de ? 'VERKÄUFER / ABSENDER' : 'SELLER'), { x: left, y, size: 8, font: bold, color: muted });
+  page.drawText(toWinAnsiSafe(de ? 'KÄUFER / EMPFÄNGER' : 'BUYER'), { x: colMid, y, size: 8, font: bold, color: muted });
   y -= 14;
 
   const sellerLines = [
@@ -193,7 +240,7 @@ export async function buildZugferdHybridPdf(
     input.buyerAddress?.street?.trim() ?? '',
     `${input.buyerAddress?.postalCode?.trim() ?? ''} ${input.buyerAddress?.city?.trim() ?? ''} (${input.buyerAddress?.countryCode?.trim().toUpperCase() ?? ''})`,
     input.buyerEmail?.trim() ?? '',
-    input.buyerReference?.trim() ? `${de ? 'Kaeuferreferenz (BT-10)' : 'Buyer Ref (BT-10)'}: ${input.buyerReference.trim()}` : '',
+    input.buyerReference?.trim() ? `${de ? 'Käuferreferenz (BT-10)' : 'Buyer Ref (BT-10)'}: ${input.buyerReference.trim()}` : '',
     input.poNumber?.trim() ? `${de ? 'Bestellnummer (BT-13)' : 'PO Number (BT-13)'}: ${input.poNumber.trim()}` : '',
     precedingRef ? `${de ? 'Bezugsrechnung (BT-25)' : 'Preceding Invoice (BT-25)'}: ${precedingRef}` : '',
   ].filter(Boolean);
@@ -236,26 +283,35 @@ export async function buildZugferdHybridPdf(
   page.drawLine({ start: { x: left, y }, end: { x: right, y }, thickness: 0.75, color: rule });
   y -= 14;
 
-  const visibleLines = input.lines.slice(0, 18);
-  for (let i = 0; i < visibleLines.length; i++) {
-    const line = visibleLines[i];
+  const descMaxWidth = 236;
+  let renderedCount = 0;
+  for (let i = 0; i < input.lines.length; i++) {
+    const line = input.lines[i];
+    const descLines = wrapTextLines(line.description, font, 9, descMaxWidth, 2);
+    const rowHeight = descLines.length > 1 ? 26 : 15;
+    if (y - rowHeight < 285) break;
+
     const qtyMicro = typeof line.qtyMicro === 'bigint' ? line.qtyMicro : BigInt(line.qtyMicro);
     const priceMinor = typeof line.unitPriceMinor === 'bigint' ? line.unitPriceMinor : BigInt(line.unitPriceMinor);
     const lineNetMinor = (qtyMicro * priceMinor + 500_000n) / 1_000_000n;
     const vatPct = ((line.vatRateBps ?? 1900) / 100).toFixed(0);
 
     page.drawText(String(i + 1), { x: left, y, size: 9, font, color: ink });
-    page.drawText(toWinAnsiSafe(line.description.trim()).slice(0, 44), { x: left + 30, y, size: 9, font, color: ink });
+    page.drawText(descLines[0], { x: left + 30, y, size: 9, font, color: ink });
+    if (descLines[1]) {
+      page.drawText(descLines[1], { x: left + 30, y: y - 11, size: 8.5, font, color: muted });
+    }
     page.drawText(toWinAnsiSafe(`${formatMicroQty(qtyMicro)} ${line.uomCode ?? 'C62'}`), { x: 325, y, size: 9, font, color: ink });
     page.drawText(formatMinorDecimal(priceMinor), { x: 385, y, size: 9, font, color: ink });
     page.drawText(`${vatPct}%`, { x: 445, y, size: 9, font, color: ink });
     page.drawText(formatMinorDecimal(lineNetMinor), { x: 492, y, size: 9, font: bold, color: ink });
-    y -= 15;
+    y -= rowHeight;
+    renderedCount += 1;
   }
 
-  if (input.lines.length > visibleLines.length) {
+  if (input.lines.length > renderedCount) {
     page.drawText(
-      toWinAnsiSafe(`+ ${input.lines.length - visibleLines.length} ${de ? 'weitere Positionen in factur-x.xml' : 'more lines in factur-x.xml'}`),
+      toWinAnsiSafe(`+ ${input.lines.length - renderedCount} ${de ? 'weitere Positionen in factur-x.xml' : 'more lines in factur-x.xml'}`),
       { x: left + 30, y, size: 8.5, font, color: muted }
     );
     y -= 15;

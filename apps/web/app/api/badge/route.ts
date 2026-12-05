@@ -16,8 +16,8 @@ function buildStarburstPath(cx: number, cy: number, outerR: number, innerR: numb
 
 function renderRoundGoldenSealSvg(de: boolean): string {
   const star = buildStarburstPath(90, 90, 86, 77, 28);
-  const topArcText = de ? 'MADE WITH OPENPO · EN 16931' : 'MADE WITH OPENPO · EN 16931';
-  const bottomArcText = de ? 'XRECHNUNG 3.0 · ZUGFERD · OPENPO.DEV/TRUST' : 'XRECHNUNG 3.0 · ZUGFERD · OPENPO.DEV/TRUST';
+  const topArcText = 'MADE WITH OPENPO · EN 16931';
+  const bottomArcText = 'XRECHNUNG 3.0 · ZUGFERD';
   const subLabel = de ? 'EIGENPRÜFUNG' : 'SELF-CHECKED';
 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="180" height="180" viewBox="0 0 180 180" role="img" aria-label="Made with OpenPO — EN 16931, XRechnung 3.0 &amp; ZUGFeRD">
@@ -37,17 +37,17 @@ function renderRoundGoldenSealSvg(de: boolean): string {
       <stop offset="0%" stop-color="#145643"/>
       <stop offset="100%" stop-color="#0a2b22"/>
     </radialGradient>
-    <path id="topArc" d="M 28,90 A 62,62 0 1,1 152,90"/>
-    <path id="botArc" d="M 152,90 A 62,62 0 1,1 28,90"/>
+    <path id="topArc" d="M 30,90 A 60,60 0 1,1 150,90"/>
+    <path id="botArc" d="M 24,90 A 66,66 0 0,0 156,90"/>
   </defs>
   <path d="${star}" fill="url(#goldOuter)" stroke="#8b6211" stroke-width="1.4"/>
   <circle cx="90" cy="90" r="73" fill="url(#goldRing)" stroke="#7a540d" stroke-width="1"/>
   <circle cx="90" cy="90" r="53" fill="url(#emeraldCore)" stroke="#f6e49b" stroke-width="2"/>
   <circle cx="90" cy="90" r="49" fill="none" stroke="#d4a738" stroke-width="0.8" stroke-dasharray="2.5 2"/>
-  <text fill="#2a1d04" font-family="system-ui,-apple-system,sans-serif" font-size="8.7" font-weight="800" letter-spacing="1.15">
+  <text fill="#2a1d04" font-family="system-ui,-apple-system,sans-serif" font-size="8.0" font-weight="800" letter-spacing="1.05">
     <textPath href="#topArc" startOffset="50%" text-anchor="middle">${topArcText}</textPath>
   </text>
-  <text fill="#2a1d04" font-family="system-ui,-apple-system,sans-serif" font-size="6.4" font-weight="700" letter-spacing="0.65">
+  <text fill="#2a1d04" font-family="system-ui,-apple-system,sans-serif" font-size="7.8" font-weight="800" letter-spacing="1.0">
     <textPath href="#botArc" startOffset="50%" text-anchor="middle">${bottomArcText}</textPath>
   </text>
   <text x="90" y="72" text-anchor="middle" fill="#f6e49b" font-family="system-ui,-apple-system,sans-serif" font-size="7.5" font-weight="700" letter-spacing="1.4">MADE WITH</text>

@@ -85,6 +85,17 @@ interface OverviewData {
     revokedAt: string | null;
     lastUsedAt: string | null;
   }>;
+  auditEvents?: Array<{
+    id: string;
+    actorType: string;
+    actorId: string;
+    action: string;
+    targetType: string;
+    targetId: string | null;
+    reason: string | null;
+    createdAt: string;
+  }>;
+  currentRole?: 'owner' | 'finance_admin';
 }
 
 const fmtMinor = (minorStr: string, currency: string) => {
@@ -128,10 +139,16 @@ export default function FinanceDashboardPage() {
   const [vendorIbanMap, setVendorIbanMap] = useState<Record<string, string>>({});
   const [vendorVatMap, setVendorVatMap] = useState<Record<string, string>>({});
 
-  // Agent key minting & one-time supplier portal link state
+  // Agent & Backup Admin key minting & one-time supplier portal link state
   const [newAgentId, setNewAgentId] = useState('');
   const [scopePreset, setScopePreset] = useState<'full' | 'requester' | 'readonly'>('full');
-  const [mintedSecret, setMintedSecret] = useState<string | null>(null);
+  const [backupAdminLabel, setBackupAdminLabel] = useState('finance-backup');
+  const [backupAdminRole, setBackupAdminRole] = useState<'finance_admin' | 'owner'>('finance_admin');
+  const [mintedSecret, setMintedSecret] = useState<{
+    label: string;
+    secret: string;
+    kind: 'agent' | 'admin';
+  } | null>(null);
   const [freshPortalLink, setFreshPortalLink] = useState<{ poNumber: string; path: string } | null>(
     null
   );
@@ -364,6 +381,7 @@ export default function FinanceDashboardPage() {
   }
 
   async function handleMintAgentKey() {
+    const label = newAgentId.trim();
     const scopes =
       scopePreset === 'readonly'
         ? ['budget:read', 'vendor:read']
@@ -373,14 +391,29 @@ export default function FinanceDashboardPage() {
     const out = await postAction(
       '/api/v1/finance/agent-keys',
       {
-        agentId: newAgentId.trim(),
+        agentId: label,
         scopes,
       },
-      `Minted API key for ${newAgentId.trim()} (copy now — shown once).`
+      `Minted API key for ${label} (copy now — shown once).`
     );
     if (out?.apiKey) {
-      setMintedSecret(out.apiKey);
+      setMintedSecret({ label, secret: String(out.apiKey), kind: 'agent' });
       setNewAgentId('');
+    }
+  }
+
+  async function handleMintBackupAdminKey() {
+    const label = backupAdminLabel.trim() || 'finance-backup';
+    const out = await postAction(
+      '/api/v1/finance/admin-keys',
+      {
+        label,
+        role: backupAdminRole,
+      },
+      `Minted backup ${backupAdminRole} key (${label}) — store offline now, shown once.`
+    );
+    if (out?.adminApiKey) {
+      setMintedSecret({ label: `${label} (${backupAdminRole})`, secret: String(out.adminApiKey), kind: 'admin' });
     }
   }
 
@@ -713,6 +746,7 @@ export default function FinanceDashboardPage() {
   const vendors = data.vendors ?? [];
   const agentKeys = data.agentKeys ?? [];
   const agentPolicies = data.agentPolicies ?? [];
+  const auditEvents = data.auditEvents ?? [];
 
   return (
     <main className="mx-auto max-w-6xl space-y-8 p-6 font-sans text-neutral-900">
@@ -915,10 +949,48 @@ export default function FinanceDashboardPage() {
       )}
 
       {mintedSecret && (
-        <div className="space-y-1 rounded border border-emerald-300 bg-emerald-50 p-3 text-xs text-emerald-950">
-          <div className="font-semibold">New Agent API Key (shown once — store safely):</div>
+        <div className="space-y-2 rounded border border-emerald-300 bg-emerald-50 p-3 text-xs text-emerald-950">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="font-semibold">
+              {mintedSecret.kind === 'admin'
+                ? `New Backup Admin Key · ${mintedSecret.label} (shown once — save in your password manager):`
+                : `New Agent API Key · ${mintedSecret.label} (shown once — store safely):`}
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  triggerDownload(
+                    JSON.stringify(
+                      {
+                        workspace: data.workspace.name,
+                        kind: mintedSecret.kind,
+                        label: mintedSecret.label,
+                        apiKey: mintedSecret.secret,
+                        createdAt: new Date().toISOString(),
+                      },
+                      null,
+                      2
+                    ),
+                    `openpo-${mintedSecret.kind}-key-backup.json`,
+                    'application/json'
+                  )
+                }
+                className="rounded bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800"
+              >
+                Download .json
+              </button>
+              <button
+                type="button"
+                onClick={() => setMintedSecret(null)}
+                className="rounded border border-emerald-400 px-2 py-0.5 text-[11px] hover:bg-emerald-100"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
           <code className="block break-all rounded bg-white px-2 py-1 font-mono text-xs">
-            {mintedSecret}
+            {mintedSecret.secret}
           </code>
         </div>
       )}
@@ -1581,6 +1653,33 @@ export default function FinanceDashboardPage() {
           </button>
         </div>
 
+        {data.currentRole === 'owner' && (
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50/50 p-3">
+            <span className="text-xs font-semibold text-amber-950">Backup Admin Key:</span>
+            <input
+              placeholder="Label (e.g. cfo-recovery)"
+              value={backupAdminLabel}
+              onChange={(e) => setBackupAdminLabel(e.target.value)}
+              className="rounded border bg-white px-2.5 py-1.5 font-mono text-xs"
+            />
+            <select
+              value={backupAdminRole}
+              onChange={(e) => setBackupAdminRole(e.target.value as 'finance_admin' | 'owner')}
+              className="rounded border bg-white px-2.5 py-1.5 text-xs"
+            >
+              <option value="finance_admin">finance_admin (daily ops)</option>
+              <option value="owner">owner (full lockout recovery)</option>
+            </select>
+            <button
+              disabled={backupAdminLabel.trim().length < 2}
+              onClick={handleMintBackupAdminKey}
+              className="rounded bg-amber-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-950 disabled:opacity-40"
+            >
+              Mint Backup Admin Key
+            </button>
+          </div>
+        )}
+
         <div className="overflow-x-auto rounded-lg border">
           <table className="w-full text-left text-xs">
             <thead className="bg-neutral-50 uppercase text-neutral-500">
@@ -1602,7 +1701,7 @@ export default function FinanceDashboardPage() {
                   <td className="px-4 py-2 text-right">
                     {k.revokedAt ? (
                       <span className="text-neutral-400">revoked</span>
-                    ) : k.role === 'agent' ? (
+                    ) : k.role !== 'owner' ? (
                       <button
                         onClick={() =>
                           postAction(
@@ -1648,6 +1747,42 @@ export default function FinanceDashboardPage() {
           </div>
         </section>
       )}
+      {/* 7b. Immutable Audit Journal (audit_events) */}
+      {auditEvents.length > 0 && (
+        <section className="space-y-3">
+          <h2 className="text-sm font-semibold uppercase tracking-wider text-neutral-500">
+            Immutable Audit Journal ({auditEvents.length})
+          </h2>
+          <div className="overflow-x-auto rounded-lg border">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-neutral-50 uppercase text-neutral-500">
+                <tr>
+                  <th className="px-4 py-2">Time (UTC)</th>
+                  <th className="px-4 py-2">Action</th>
+                  <th className="px-4 py-2">Target</th>
+                  <th className="px-4 py-2">Note / Reason</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y font-mono">
+                {auditEvents.map((ev) => (
+                  <tr key={ev.id}>
+                    <td className="whitespace-nowrap px-4 py-2 text-neutral-500">
+                      {new Date(ev.createdAt).toISOString().replace('T', ' ').slice(0, 19)}
+                    </td>
+                    <td className="px-4 py-2 font-semibold text-neutral-900">{ev.action}</td>
+                    <td className="px-4 py-2 text-neutral-600">
+                      {ev.targetType}
+                      {ev.targetId ? `:${ev.targetId.slice(0, 8)}` : ''}
+                    </td>
+                    <td className="px-4 py-2 font-sans text-neutral-700">{ev.reason ?? '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
       {/* 8. Self-Serve Velocity Policies, Encrypted Slack/Telegram Alerts, Renewal Contracts & Timezone */}
       {showSettingsDesk && (
         <section className="space-y-6 rounded-xl border bg-neutral-50 p-5">

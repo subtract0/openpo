@@ -78,9 +78,28 @@ describe('Pass 18: Type 384 Rechnungskorrektur, ZUGFeRD Hybrid PDF & Batch Verif
       expectedNetEur: '100.00',
     });
     expect(report.verdict).toBe('PASS');
+    expect(report.embeddedXmlSha256).toBe(hybrid.xmlSha256);
     expect(report.totals.prepaidFormatted).toBe('100.00');
     expect(report.totals.duePayableFormatted).toBe('19.00');
     expect(report.lines[0].description).toBe('Wartung & Montage — Schlussrechnung');
+  });
+
+  it('wraps long German descriptions cleanly in ZUGFeRD PDF without losing umlauts or XML fidelity', async () => {
+    const longDesc =
+      'Jährliche Sicherheitsprüfung, Ölwechsel, Dichtungsprüfung & Abnahmeprotokoll für Produktionsanlage Süd gemäß Wartungsvertrag';
+    const hybrid = await buildZugferdHybridPdf(
+      {
+        ...sampleBase,
+        lines: [{ ...sampleBase.lines[0], description: longDesc }],
+      },
+      { locale: 'de' }
+    );
+    const report = await inspectEn16931Invoice(hybrid.pdfBytes, 'application/pdf', {
+      expectedIban: 'DE89370400440532013000',
+    });
+    expect(report.verdict).toBe('PASS');
+    expect(report.embeddedXmlSha256).toBe(hybrid.xmlSha256);
+    expect(report.lines[0].description).toBe(longDesc);
   });
 
   it('verifies a mixed folder batch locally and renders a safe HTML audit report', async () => {

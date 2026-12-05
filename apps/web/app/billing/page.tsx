@@ -9,6 +9,8 @@ interface BillingUsage {
   planTier: 'free' | 'growth' | 'scale' | 'enterprise';
   isDemo: boolean;
   checkoutEnabled: boolean;
+  portalConfigured?: boolean;
+  portalLoginUrl?: string | null;
   hasActiveSubscription: boolean;
   subscriptionStatus: string;
   hasStripeCustomer: boolean;
@@ -23,6 +25,7 @@ export default function BillingPage() {
   const [token, setToken] = useState<string>('');
   const [usage, setUsage] = useState<BillingUsage | null>(null);
   const [checkoutEnabled, setCheckoutEnabled] = useState(false);
+  const [portalLoginUrl, setPortalLoginUrl] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
   const [currency, setCurrency] = useState<'eur' | 'usd'>('eur');
   const [interval, setInterval] = useState<'month' | 'year'>('month');
@@ -67,13 +70,17 @@ export default function BillingPage() {
           setToken(saved);
           setUsage(current);
           setCheckoutEnabled(current.checkoutEnabled === true);
+          setPortalLoginUrl(typeof current.portalLoginUrl === 'string' ? current.portalLoginUrl : null);
           return;
         }
       }
       const response = await fetch(`${apiBase}/api/v1/public/billing-status`, { cache: 'no-store' });
       if (!response.ok) throw new Error('Billing availability could not be loaded.');
       const current = await response.json();
-      if (!ignored) setCheckoutEnabled(current.checkoutEnabled === true);
+      if (!ignored) {
+        setCheckoutEnabled(current.checkoutEnabled === true);
+        setPortalLoginUrl(typeof current.portalLoginUrl === 'string' ? current.portalLoginUrl : null);
+      }
     }
     void readBilling().catch((e: Error) => {
       if (!ignored) setErr(e.message);
@@ -165,13 +172,19 @@ export default function BillingPage() {
       const data = await res.json();
       if (res.ok && data.portalUrl) {
         window.location.href = data.portalUrl;
+      } else if (portalLoginUrl) {
+        window.location.href = portalLoginUrl;
       } else {
-        setErr('The billing portal is unavailable. Email support@openpo.dev for a subscription change or invoice.');
+        setErr('The billing portal is unavailable right now. Please try again shortly.');
         setBusy(false);
       }
     } catch {
-      setErr('Cannot open billing management. Email support@openpo.dev for a subscription change or invoice.');
-      setBusy(false);
+      if (portalLoginUrl) {
+        window.location.href = portalLoginUrl;
+      } else {
+        setErr('Cannot open billing management right now. Please try again shortly.');
+        setBusy(false);
+      }
     }
   }
 
@@ -219,8 +232,33 @@ export default function BillingPage() {
 
       {ready && !checkoutEnabled && !err && (
         <p role="status" className="rounded border bg-neutral-50 p-4 text-sm">
-          New paid subscriptions are paused. You can try the <a href="/check" className="underline">free invoice checker</a> or explore a <a href="/dashboard?autostart=demo" className="underline">sample workspace</a>.
+          New paid subscriptions are paused pending final Terms &amp; DPA sign-off. You can use the{' '}
+          <a href="/check" className="underline">free invoice checker</a>,{' '}
+          <a href="/generate" className="underline">XRechnung/ZUGFeRD generator</a>, or explore a{' '}
+          <a href="/dashboard?autostart=demo" className="underline">sample workspace</a>.
         </p>
+      )}
+
+      {ready && portalLoginUrl && (
+        <section className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-emerald-200 bg-white p-4 shadow-sm">
+          <div className="space-y-1">
+            <h2 className="text-sm font-semibold text-neutral-950">
+              Self-Service Customer Portal (Stripe)
+            </h2>
+            <p className="text-xs text-neutral-600">
+              Existing subscribers can download VAT invoices, update payment methods, or cancel at
+              period end anytime — with no support ticket required.
+            </p>
+          </div>
+          <a
+            href={portalLoginUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="shrink-0 rounded-md bg-neutral-900 px-4 py-2 text-xs font-semibold text-white hover:bg-neutral-700"
+          >
+            Open Stripe Customer Portal →
+          </a>
+        </section>
       )}
 
       {checkoutEnabled && !token && (
