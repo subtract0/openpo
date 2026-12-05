@@ -23,6 +23,7 @@ WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=build /prod/api ./
 COPY --from=build /app/packages/db/migrations ./migrations
+RUN mkdir -p /var/lib/openpo-worm && chown -R node:node /var/lib/openpo-worm
 EXPOSE 8787
 USER node
 CMD ["node", "dist/index.js"]

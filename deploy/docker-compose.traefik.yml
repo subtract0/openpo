@@ -1,0 +1,141 @@
+# Production EU deployment stack for openpo.dev behind an existing Traefik v3.6 proxy (e.g. Hostinger + Coolify)
+# Does NOT bind host ports 80/443 or touch any existing containers/networks — attaches ONLY openpo-api & openpo-web
+# to the external `coolify` Docker network with unique `openpo-*` Traefik router/service/middleware labels.
+#
+# Usage:
+#   docker compose -p openpo -f deploy/docker-compose.traefik.yml up -d --build
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: openpo-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-openpo}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set strong POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-openpo}
+    volumes:
+      - openpo_pg_data:/var/lib/postgresql/data
+    networks:
+      - openpo_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-openpo} -d ${POSTGRES_DB:-openpo}"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  db-migrate:
+    build:
+      context: ..
+      dockerfile: apps/api/Dockerfile
+      target: runner
+    container_name: openpo-migrate
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - ../.env
+    networks:
+      - openpo_internal
+    command: ["node", "dist/migrate.js"]
+
+  api:
+    build:
+      context: ..
+      dockerfile: apps/api/Dockerfile
+    container_name: openpo-api
+    restart: unless-stopped
+    depends_on:
+      db-migrate:
+        condition: service_completed_successfully
+    env_file:
+      - ../.env
+    environment:
+      NODE_ENV: production
+      PORT: "8787"
+      OPENPO_APP_BASE_URL: https://openpo.dev
+      OPENPO_PUBLIC_API_URL: https://api.openpo.dev
+      OPENPO_PUBLIC_PORTAL_BASE_URL: https://po.openpo.dev
+      OPENPO_ALLOWED_ORIGINS: https://openpo.dev,https://www.openpo.dev,https://app.openpo.dev,https://po.openpo.dev
+      OPENPO_ALLOWED_HOSTS: api.openpo.dev,mcp.openpo.dev
+      OPENPO_ALLOW_PUBLIC_SIGNUP: ${OPENPO_ALLOW_PUBLIC_SIGNUP:-true}
+    volumes:
+      - openpo_worm_data:/var/lib/openpo-worm
+    networks:
+      - openpo_internal
+      - coolify
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8787/ready || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=coolify
+      - traefik.http.middlewares.openpo-redirect-https.redirectscheme.scheme=https
+      - traefik.http.middlewares.openpo-gzip.compress=true
+      - traefik.http.routers.openpo-api-http.entryPoints=http
+      - traefik.http.routers.openpo-api-http.rule=Host(`api.openpo.dev`) || Host(`mcp.openpo.dev`)
+      - traefik.http.routers.openpo-api-http.middlewares=openpo-redirect-https
+      - traefik.http.routers.openpo-api-http.service=openpo-api-svc
+      - traefik.http.routers.openpo-api-https.entryPoints=https
+      - traefik.http.routers.openpo-api-https.rule=Host(`api.openpo.dev`) || Host(`mcp.openpo.dev`)
+      - traefik.http.routers.openpo-api-https.middlewares=openpo-gzip
+      - traefik.http.routers.openpo-api-https.tls=true
+      - traefik.http.routers.openpo-api-https.tls.certresolver=letsencrypt
+      - traefik.http.routers.openpo-api-https.service=openpo-api-svc
+      - traefik.http.services.openpo-api-svc.loadbalancer.server.port=8787
+
+  web:
+    build:
+      context: ..
+      dockerfile: apps/web/Dockerfile
+      args:
+        NEXT_PUBLIC_OPENPO_API_URL: https://api.openpo.dev
+    container_name: openpo-web
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    env_file:
+      - ../.env
+    environment:
+      NODE_ENV: production
+      NEXT_PUBLIC_OPENPO_API_URL: https://api.openpo.dev
+      OPENPO_IMPRESSUM_OPERATOR: ${OPENPO_IMPRESSUM_OPERATOR:-Dr. Alexander Monas (OpenPO)}
+      OPENPO_IMPRESSUM_ADDRESS: ${OPENPO_IMPRESSUM_ADDRESS:-}
+      OPENPO_IMPRESSUM_VAT_ID: ${OPENPO_IMPRESSUM_VAT_ID:-}
+    networks:
+      - openpo_internal
+      - coolify
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=coolify
+      - traefik.http.middlewares.openpo-web-redirect-https.redirectscheme.scheme=https
+      - traefik.http.middlewares.openpo-web-gzip.compress=true
+      - traefik.http.routers.openpo-web-http.entryPoints=http
+      - traefik.http.routers.openpo-web-http.rule=Host(`openpo.dev`) || Host(`www.openpo.dev`) || Host(`app.openpo.dev`) || Host(`po.openpo.dev`)
+      - traefik.http.routers.openpo-web-http.middlewares=openpo-web-redirect-https
+      - traefik.http.routers.openpo-web-http.service=openpo-web-svc
+      - traefik.http.routers.openpo-web-https.entryPoints=https
+      - traefik.http.routers.openpo-web-https.rule=Host(`openpo.dev`) || Host(`www.openpo.dev`) || Host(`app.openpo.dev`) || Host(`po.openpo.dev`)
+      - traefik.http.routers.openpo-web-https.middlewares=openpo-web-gzip
+      - traefik.http.routers.openpo-web-https.tls=true
+      - traefik.http.routers.openpo-web-https.tls.certresolver=letsencrypt
+      - traefik.http.routers.openpo-web-https.service=openpo-web-svc
+      - traefik.http.services.openpo-web-svc.loadbalancer.server.port=3000
+
+networks:
+  openpo_internal:
+    driver: bridge
+  coolify:
+    external: true
+
+volumes:
+  openpo_pg_data:
+  openpo_worm_data:
