@@ -2,6 +2,8 @@
 
 import { storeVerifiedWorkspace, workspaceKey } from '../dashboard/workspace-storage';
 import { useEffect, useState } from 'react';
+import { SiteNav } from '../_components/SiteNav';
+import { SiteFooter } from '../_components/SiteFooter';
 
 interface BillingUsage {
   planTier: 'free' | 'growth' | 'scale' | 'enterprise';
@@ -178,7 +180,9 @@ export default function BillingPage() {
     : 0;
 
   return (
-    <main className="mx-auto max-w-4xl space-y-8 p-6 font-sans text-neutral-900">
+    <div className="min-h-screen bg-neutral-50 text-neutral-900">
+      <SiteNav locale="en" />
+      <main className="mx-auto max-w-4xl space-y-8 p-6 font-sans text-neutral-900">
       <header className="flex flex-wrap items-center justify-between gap-4 border-b pb-4">
         <div>
           <h1 className="text-2xl font-semibold">Workspace Billing &amp; Quotas</h1>
@@ -345,6 +349,8 @@ export default function BillingPage() {
         })}
       </section>
       <p className="text-xs text-neutral-600">Business subscriptions. Applicable taxes are shown at checkout. Read the <a href="/terms" className="underline">terms</a>, <a href="/privacy" className="underline">privacy notice</a> and <a href="/dpa" className="underline">data processing information</a>.</p>
-    </main>
+      </main>
+      <SiteFooter locale="en" />
+    </div>
   );
 }

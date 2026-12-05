@@ -1,4 +1,5 @@
-import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
+import crypto from 'node:crypto';
+import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
 import {
   buildXRechnungCiiXml,
   formatMicroQty,
@@ -10,12 +11,15 @@ import {
 
 export interface ZugferdHybridPdfOptions {
   locale?: 'de' | 'en';
+  /** Stamps the round golden "Made with OpenPO · EN 16931 Checked" mark + SHA-256 verify block (default true for free tier; false for white-label). */
+  includeOpenPoMark?: boolean;
 }
 
 export interface ZugferdHybridPdfResult {
   pdfBytes: Uint8Array;
   filename: string;
   xml: string;
+  xmlSha256: string;
   invoiceTypeCode: OutgoingDocumentType;
   totals: XRechnungPoFlipResult['totals'];
 }
@@ -40,7 +44,73 @@ function docTitle(typeCode: OutgoingDocumentType, de: boolean): string {
 }
 
 /**
- * Generates a readable A4 ZUGFeRD 2.4 / Factur-X Hybrid PDF with the deterministic
+ * Draws a crisp vector round golden "Made with OpenPO" technical verification emblem
+ * onto the PDF footer with zero external image assets.
+ */
+function drawGoldenOpenPoSeal(
+  page: PDFPage,
+  cx: number,
+  cy: number,
+  font: PDFFont,
+  bold: PDFFont,
+  de: boolean,
+  xmlSha256: string
+): void {
+  const goldDark = rgb(0.62, 0.46, 0.1);
+  const goldMid = rgb(0.83, 0.67, 0.22);
+  const goldLight = rgb(0.96, 0.88, 0.58);
+  const emerald = rgb(0.05, 0.25, 0.19);
+  const white = rgb(0.99, 0.99, 0.98);
+  const muted = rgb(0.35, 0.42, 0.39);
+
+  // Scalloped starburst dots around outer perimeter (Nintendo-style round golden silhouette)
+  const teeth = 24;
+  for (let i = 0; i < teeth; i++) {
+    const angle = (i / teeth) * Math.PI * 2;
+    page.drawCircle({
+      x: cx + Math.cos(angle) * 28.5,
+      y: cy + Math.sin(angle) * 28.5,
+      size: 4.1,
+      color: goldMid,
+      borderColor: goldDark,
+      borderWidth: 0.4,
+    });
+  }
+
+  // Concentric metallic gold rings + emerald core
+  page.drawCircle({ x: cx, y: cy, size: 28, color: goldLight, borderColor: goldDark, borderWidth: 1.2 });
+  page.drawCircle({ x: cx, y: cy, size: 24.5, color: goldMid, borderColor: goldDark, borderWidth: 0.6 });
+  page.drawCircle({ x: cx, y: cy, size: 21, color: emerald, borderColor: goldLight, borderWidth: 0.9 });
+
+  const drawCentered = (text: string, yOff: number, size: number, f: PDFFont, color: ReturnType<typeof rgb>) => {
+    const w = f.widthOfTextAtSize(text, size);
+    page.drawText(text, { x: cx - w / 2, y: cy + yOff, size, font: f, color });
+  };
+
+  drawCentered('MADE WITH', 9.5, 4.7, bold, goldLight);
+  drawCentered('OPENPO', 1.2, 8.0, bold, white);
+  drawCentered('EN 16931', -6.8, 5.2, bold, goldLight);
+  drawCentered('XR 3.0 / ZF', -13.2, 4.3, font, white);
+
+  // Transparent SHA-256 verification caption to the left of the seal (UWG-compliant self-check notice)
+  const textRight = cx - 38;
+  const line1 = de ? 'Made with OpenPO · EN 16931 / ZUGFeRD-XML geprüft' : 'Made with OpenPO · EN 16931 / ZUGFeRD XML checked';
+  const line2 = `XML SHA-256: ${xmlSha256.slice(0, 16)}...  |  openpo.dev/verify`;
+  const line3 = de
+    ? 'Automatisierte Eigenprüfung (openpo.dev/trust) · kein amtliches Drittzertifikat'
+    : 'Automated self-check (openpo.dev/trust) · not an external third-party certificate';
+
+  const w1 = bold.widthOfTextAtSize(toWinAnsiSafe(line1), 7.8);
+  const w2 = font.widthOfTextAtSize(toWinAnsiSafe(line2), 7.2);
+  const w3 = font.widthOfTextAtSize(toWinAnsiSafe(line3), 6.4);
+
+  page.drawText(toWinAnsiSafe(line1), { x: textRight - w1, y: cy + 8, size: 7.8, font: bold, color: emerald });
+  page.drawText(toWinAnsiSafe(line2), { x: textRight - w2, y: cy - 2, size: 7.2, font, color: goldDark });
+  page.drawText(toWinAnsiSafe(line3), { x: textRight - w3, y: cy - 11.5, size: 6.4, font, color: muted });
+}
+
+/**
+ * Generates a readable A4 ZUGFeRD / Factur-X Hybrid PDF with the deterministic
  * EN 16931 CII XML embedded as `factur-x.xml`. Uses exact BigInt totals from buildXRechnungCiiXml.
  */
 export async function buildZugferdHybridPdf(
@@ -48,7 +118,10 @@ export async function buildZugferdHybridPdf(
   options: ZugferdHybridPdfOptions = {}
 ): Promise<ZugferdHybridPdfResult> {
   const de = (options.locale ?? 'de') === 'de';
+  const includeOpenPoMark = options.includeOpenPoMark ?? true;
   const built = buildXRechnungCiiXml(input);
+  const xmlBuf = Buffer.from(built.xml, 'utf8');
+  const xmlSha256 = crypto.createHash('sha256').update(xmlBuf).digest('hex');
   const currency = input.currency.trim().toUpperCase() || 'EUR';
   const issueDate = input.issueDateIso ?? new Date().toISOString().slice(0, 10);
   const paymentDays = Math.max(0, Math.min(365, Math.round(input.paymentTermsDays ?? 30)));
@@ -163,7 +236,7 @@ export async function buildZugferdHybridPdf(
   page.drawLine({ start: { x: left, y }, end: { x: right, y }, thickness: 0.75, color: rule });
   y -= 14;
 
-  const visibleLines = input.lines.slice(0, 22);
+  const visibleLines = input.lines.slice(0, 18);
   for (let i = 0; i < visibleLines.length; i++) {
     const line = visibleLines[i];
     const qtyMicro = typeof line.qtyMicro === 'bigint' ? line.qtyMicro : BigInt(line.qtyMicro);
@@ -219,29 +292,29 @@ export async function buildZugferdHybridPdf(
     y -= highlight ? 20 : 15;
   }
 
-  // Payment instructions footer
-  y = Math.max(y - 16, 90);
-  page.drawLine({ start: { x: left, y }, end: { x: right, y }, thickness: 0.75, color: rule });
-  y -= 16;
+  // Payment instructions block
+  const payY = Math.max(Math.min(y - 14, 170), 118);
+  page.drawLine({ start: { x: left, y: payY + 12 }, end: { x: right, y: payY + 12 }, thickness: 0.75, color: rule });
   page.drawText(
     toWinAnsiSafe(
       `${de ? 'Zahlungsziel' : 'Payment terms'}: ${paymentDays} ${de ? 'Tage netto' : 'days net'} | IBAN: ${input.sellerIban.replace(/\s+/g, '').toUpperCase()}`
     ),
-    { x: left, y, size: 9, font: bold, color: ink }
-  );
-  y -= 13;
-  page.drawText(
-    toWinAnsiSafe(
-      de
-        ? 'Strukturierte E-Rechnung nach EN 16931 (CII) eingebettet als factur-x.xml — erzeugt mit OpenPO (openpo.dev).'
-        : 'Structured EN 16931 CII e-invoice embedded as factur-x.xml — generated with OpenPO (openpo.dev).'
-    ),
-    { x: left, y, size: 8, font, color: muted }
+    { x: left, y: payY, size: 9, font: bold, color: ink }
   );
 
-  await pdf.attach(Buffer.from(built.xml, 'utf8'), 'factur-x.xml', {
+  // Golden "Made with OpenPO" seal in bottom-right footer (free tier default; removable in white-label)
+  if (includeOpenPoMark) {
+    drawGoldenOpenPoSeal(page, right - 32, 62, font, bold, de, xmlSha256);
+  } else {
+    page.drawText(
+      toWinAnsiSafe(`EN 16931 CII XML embedded (factur-x.xml) | SHA-256: ${xmlSha256.slice(0, 16)}...`),
+      { x: left, y: 54, size: 7.5, font, color: muted }
+    );
+  }
+
+  await pdf.attach(xmlBuf, 'factur-x.xml', {
     mimeType: 'text/xml',
-    description: 'EN 16931 / ZUGFeRD 2.4 CII Invoice XML',
+    description: 'EN 16931 / ZUGFeRD CII Invoice XML',
     creationDate: new Date(`${issueDate}T08:00:00Z`),
     modificationDate: new Date(`${issueDate}T08:00:00Z`),
   });
@@ -253,6 +326,7 @@ export async function buildZugferdHybridPdf(
     pdfBytes,
     filename: `${safeSlug}-zugferd.pdf`,
     xml: built.xml,
+    xmlSha256,
     invoiceTypeCode: built.invoiceTypeCode,
     totals: built.totals,
   };

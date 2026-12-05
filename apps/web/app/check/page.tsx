@@ -127,6 +127,36 @@ export default function EinvoiceCheckerPage() {
   const [report, setReport] = useState<InspectionReport | null>(null);
   const [activeLabel, setActiveLabel] = useState<string | null>(null);
 
+  // Pass 19: Multi-file live batch verification state
+  const [batchFiles, setBatchFiles] = useState<File[]>([]);
+  const [batchLoading, setBatchLoading] = useState(false);
+  const [batchError, setBatchError] = useState<string | null>(null);
+  const [batchResult, setBatchResult] = useState<{
+    batch: {
+      totals: {
+        fileCount: number;
+        approvedCount: number;
+        holdCount: number;
+        fraudCount: number;
+        complianceFailCount: number;
+        parseErrorCount: number;
+        approvedPayableByCurrency: Record<string, { formatted: string }>;
+      };
+      items: Array<{
+        filename: string;
+        ok: boolean;
+        parseError?: string;
+        result?: {
+          decision: string;
+          payableFormatted: string;
+          currency: string;
+          invoice: { invoiceNumber: string; invoiceTypeCode: string };
+        };
+      }>;
+    };
+    htmlReport: string;
+  } | null>(null);
+
   useEffect(() => {
     if (typeof window !== 'undefined') {
       const lang = new URLSearchParams(window.location.search).get('lang');
@@ -204,6 +234,48 @@ export default function EinvoiceCheckerPage() {
     } finally {
       setLoading(false);
     }
+  }
+
+  async function handleBatchSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (batchFiles.length === 0) {
+      setBatchError(
+        de ? 'Bitte mindestens eine XML- oder PDF-Rechnung für die Stapelprüfung wählen.' : 'Select at least one XML or PDF invoice for batch verification.'
+      );
+      return;
+    }
+    setBatchLoading(true);
+    setBatchError(null);
+    setBatchResult(null);
+    try {
+      const form = new FormData();
+      for (const f of batchFiles.slice(0, 15)) form.append('files', f);
+      if (expectedIban.trim()) form.append('expectedIban', expectedIban.trim());
+      if (expectedPoNumber.trim()) form.append('expectedPoNumber', expectedPoNumber.trim());
+      form.append('lang', locale);
+      const res = await fetch('/api/verify-batch', { method: 'POST', body: form });
+      const data = await res.json();
+      if (!res.ok) {
+        setBatchError(`${data.error ?? 'BATCH_FAILED'}${data.code ? `: ${data.code}` : ''}`);
+      } else {
+        setBatchResult(data);
+      }
+    } catch (err) {
+      setBatchError(err instanceof Error ? err.message : 'Network error');
+    } finally {
+      setBatchLoading(false);
+    }
+  }
+
+  function downloadBatchHtml() {
+    if (!batchResult) return;
+    const blob = new Blob([batchResult.htmlReport], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'OpenPO-Batch-Pruefbericht.html';
+    a.click();
+    URL.revokeObjectURL(url);
   }
 
   const verdictBannerStyle = (verdict: InspectionReport['verdict']) => {
@@ -586,6 +658,108 @@ export default function EinvoiceCheckerPage() {
             </div>
           </section>
         )}
+
+        {/* Live Multi-File Batch Verification (Pass 19) */}
+        <section className="space-y-4 rounded-xl border bg-white p-6 shadow-sm">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 className="text-sm font-semibold uppercase tracking-wide text-neutral-800">
+              {de ? 'Stapelprüfung: Mehrere Rechnungen gleichzeitig prüfen (bis 15 Dateien)' : 'Batch Audit: Check Multiple Invoices at Once (up to 15 files)'}
+            </h2>
+            <span className="font-mono text-[11px] text-neutral-500">
+              {de ? 'Kein Login · HTML-Prüfbericht als Download' : 'No login · Downloadable HTML report'}
+            </span>
+          </div>
+          <form onSubmit={handleBatchSubmit} className="space-y-4">
+            <div className="flex flex-wrap items-center gap-3">
+              <input
+                type="file"
+                multiple
+                accept=".xml,.pdf,application/xml,text/xml,application/pdf"
+                onChange={(e) => setBatchFiles(Array.from(e.target.files ?? []))}
+                className="block flex-1 rounded-md border border-neutral-300 bg-neutral-50 px-3 py-2 text-xs file:mr-3 file:rounded file:border-0 file:bg-emerald-900 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-white"
+              />
+              <button
+                type="submit"
+                disabled={batchLoading}
+                className="rounded-md bg-emerald-800 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-900 disabled:opacity-60"
+              >
+                {batchLoading
+                  ? de ? 'Prüfe Stapel…' : 'Checking batch…'
+                  : de ? `Stapel prüfen (${batchFiles.length})` : `Run batch (${batchFiles.length})`}
+              </button>
+            </div>
+            <p className="text-xs text-neutral-500">
+              {de
+                ? 'Nutzt optional die oben eingetragene bekannte Lieferanten-IBAN und Bestellnummer als Vergleich. Dateien werden nicht gespeichert.'
+                : 'Optionally compares against the supplier IBAN and PO number entered above. Files are never stored.'}
+            </p>
+          </form>
+
+          {batchError && (
+            <div className="rounded-lg border border-red-300 bg-red-50 p-3 font-mono text-xs text-red-900">
+              {batchError}
+            </div>
+          )}
+
+          {batchResult && (
+            <div className="space-y-4 border-t pt-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap gap-3 font-mono text-xs">
+                  <span className="rounded bg-emerald-100 px-2.5 py-1 font-bold text-emerald-900">
+                    {de ? 'Freigegeben' : 'Approved'}: {batchResult.batch.totals.approvedCount}
+                  </span>
+                  <span className="rounded bg-amber-100 px-2.5 py-1 font-bold text-amber-900">
+                    {de ? 'Zur Klärung' : 'Hold'}: {batchResult.batch.totals.holdCount}
+                  </span>
+                  <span className="rounded bg-red-100 px-2.5 py-1 font-bold text-red-900">
+                    {de ? 'Stopp/Fehler' : 'Fraud/Fail'}: {batchResult.batch.totals.fraudCount + batchResult.batch.totals.complianceFailCount + batchResult.batch.totals.parseErrorCount}
+                  </span>
+                  <span className="rounded bg-neutral-100 px-2.5 py-1 font-bold text-neutral-900">
+                    {de ? 'Zahlbetrag (BT-115)' : 'Payable (BT-115)'}:{' '}
+                    {Object.entries(batchResult.batch.totals.approvedPayableByCurrency)
+                      .map(([cur, v]) => `${v.formatted} ${cur}`)
+                      .join(' · ') || '0.00 EUR'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={downloadBatchHtml}
+                  className="rounded-md bg-neutral-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-neutral-700"
+                >
+                  {de ? 'HTML-Prüfbericht herunterladen' : 'Download HTML report'}
+                </button>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b font-mono text-[11px] uppercase text-neutral-500">
+                    <tr>
+                      <th className="py-2 pr-3">{de ? 'Datei' : 'File'}</th>
+                      <th className="py-2 pr-3">{de ? 'Beleg' : 'Invoice'}</th>
+                      <th className="py-2 pr-3">{de ? 'Entscheidung' : 'Decision'}</th>
+                      <th className="py-2 text-right">{de ? 'Zahlbetrag' : 'Payable'}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {batchResult.batch.items.map((item) => (
+                      <tr key={item.filename}>
+                        <td className="py-2 pr-3 font-mono">{item.filename}</td>
+                        <td className="py-2 pr-3 font-mono">
+                          {item.result ? `${item.result.invoice.invoiceNumber} (${item.result.invoice.invoiceTypeCode})` : '—'}
+                        </td>
+                        <td className="py-2 pr-3 font-mono font-semibold">
+                          {item.result ? item.result.decision : `PARSE_ERROR: ${item.parseError}`}
+                        </td>
+                        <td className="py-2 text-right font-mono font-semibold">
+                          {item.result ? `${item.result.payableFormatted} ${item.result.currency}` : '0.00'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </section>
 
         {/* Zero-Setup Stateless API Snippet for CI / Scripts */}
         <section className="rounded-xl border bg-white p-6 shadow-sm">

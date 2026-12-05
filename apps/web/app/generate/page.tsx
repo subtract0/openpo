@@ -381,9 +381,27 @@ export default function GenerateXRechnungPage() {
           </div>
           <p className="max-w-3xl text-sm leading-relaxed text-neutral-600">
             {de
-              ? 'Erzeuge eine strukturierte XRechnung 3.0 (CII-XML) für Standardrechnungen, Schlussrechnungen mit Anzahlung (BT-113/BT-115) oder Gutschriften (Belegart 381 mit Bezug BT-25). Fehlende Pflichtfelder werden direkt auf das Eingabefeld zurückgeführt. Nichts wird gespeichert.'
-              : 'Generate structured XRechnung 3.0 CII XML for standard invoices, final invoices after prepayment (BT-113/BT-115), or credit notes (Type 381 with BT-25 reference). Missing mandatory fields map directly back to the exact input field. Nothing is stored.'}
+              ? 'Erzeuge eine strukturierte XRechnung 3.0 (CII-XML) oder ein lesbares ZUGFeRD-Hybrid-PDF für Standardrechnungen (380), Schlussrechnungen mit Anzahlung (BT-113/BT-115), Gutschriften (381) oder Rechnungskorrekturen (384). Fehlende Pflichtfelder werden direkt auf das Eingabefeld zurückgeführt. Nichts wird gespeichert.'
+              : 'Generate structured XRechnung 3.0 CII XML or a readable ZUGFeRD Hybrid PDF for standard invoices (380), final invoices after prepayment (BT-113/BT-115), credit notes (381), or corrected invoices (384). Missing mandatory fields map directly back to the exact input field. Nothing is stored.'}
           </p>
+          <div className="flex flex-wrap items-center gap-4 rounded-xl border border-amber-300/80 bg-amber-50/60 px-4 py-3 text-xs text-neutral-800">
+            <a href={de ? '/trust?lang=de' : '/trust'} className="shrink-0">
+              <img
+                src={`/api/badge?style=pill&lang=${locale}`}
+                alt="Made with OpenPO — EN 16931 / XRechnung 3.0.2 & ZUGFeRD"
+                width={255}
+                height={39}
+              />
+            </a>
+            <p className="flex-1 leading-relaxed">
+              {de
+                ? 'Kostenlose ZUGFeRD-PDFs tragen das goldene „Made with OpenPO“-Zeichen samt XML-SHA-256-Prüfsumme für die Empfängerprüfung unter openpo.dev/verify. '
+                : 'Free ZUGFeRD PDFs carry the golden “Made with OpenPO” mark and XML SHA-256 fingerprint for instant recipient verification at openpo.dev/verify. '}
+              <a href={de ? '/trust?lang=de' : '/trust'} className="font-semibold text-emerald-800 underline">
+                {de ? 'Prüfkriterien & White-Label →' : 'Criteria & white-label →'}
+              </a>
+            </p>
+          </div>
         </header>
 
         {/* 1-Click Presets */}

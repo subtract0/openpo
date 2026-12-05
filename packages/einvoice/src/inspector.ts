@@ -40,6 +40,7 @@ export interface InvoiceInspectionReport {
   sellerVatId: string | null;
   sellerIbanSha256Prefix: string | null;
   rawXmlSha256: string;
+  embeddedXmlSha256: string;
   totals: {
     netMinor: string;
     netFormatted: string;
@@ -382,6 +383,7 @@ export async function inspectEn16931Invoice(
     sellerVatId: inv.sellerVatId,
     sellerIbanSha256Prefix: inv.sellerIbanHash ? inv.sellerIbanHash.slice(0, 16) : null,
     rawXmlSha256: inv.rawXmlSha256,
+    embeddedXmlSha256: inv.embeddedXmlSha256,
     totals: {
       netMinor: inv.totalNetMinor.toString(),
       netFormatted: formatMinorUnits(inv.totalNetMinor),

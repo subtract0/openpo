@@ -53,6 +53,44 @@ export function FinanceHome({ locale = 'en' }: { locale?: 'en' | 'de' }) {
           </div>
           <p className="mt-8"><a href="/docs" className="font-semibold text-emerald-800 underline underline-offset-4">{de ? 'Prüfumfang und Exportformate ansehen' : 'See what the checker and exports cover'}</a></p>
         </section>
+        <section className="border-t bg-emerald-950 text-white">
+          <div className="mx-auto flex max-w-6xl flex-col items-start justify-between gap-6 px-5 py-10 sm:flex-row sm:items-center sm:px-8">
+            <div className="flex items-center gap-5">
+              <a href={de ? '/trust?lang=de' : '/trust'} className="shrink-0">
+                <img
+                  src={`/api/badge?style=seal&lang=${locale}`}
+                  alt="Made with OpenPO — EN 16931 / XRechnung 3.0 & ZUGFeRD"
+                  width={92}
+                  height={92}
+                />
+              </a>
+              <div className="space-y-1.5">
+                <h2 className="text-lg font-semibold text-amber-200">
+                  {de ? '„Made with OpenPO“ — offen nachprüfbare E-Rechnungen für 2027' : '“Made with OpenPO” — openly verifiable e-invoices for 2027'}
+                </h2>
+                <p className="max-w-2xl text-sm text-emerald-100/90">
+                  {de
+                    ? 'Kostenlose XRechnung-3.0- und ZUGFeRD-PDF-Erzeugung mit eigenem goldenen Herkunfts- und Eigenprüfzeichen samt SHA-256-Prüfsumme. Alle Prüfkriterien und Grenzen sind öffentlich dokumentiert.'
+                    : 'Free XRechnung 3.0 and ZUGFeRD Hybrid PDF generation stamped with our golden origin & self-check mark and XML SHA-256 fingerprint. Every check and boundary is publicly documented.'}
+                </p>
+              </div>
+            </div>
+            <div className="flex shrink-0 flex-wrap gap-3">
+              <a
+                href={de ? '/trust?lang=de' : '/trust'}
+                className="rounded-lg bg-amber-300 px-4 py-2 text-xs font-bold text-neutral-950 hover:bg-amber-200"
+              >
+                {de ? 'Siegel & Prüfkriterien →' : 'Seal & criteria →'}
+              </a>
+              <a
+                href={de ? '/verify?lang=de' : '/verify'}
+                className="rounded-lg border border-white/30 px-4 py-2 text-xs font-semibold text-white hover:bg-white/10"
+              >
+                {de ? 'Beleg verifizieren' : 'Verify invoice'}
+              </a>
+            </div>
+          </div>
+        </section>
       </main>
       <SiteFooter locale={locale} />
     </div>

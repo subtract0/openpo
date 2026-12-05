@@ -56,6 +56,7 @@ export interface CanonicalInvoice {
   roundingMinor: bigint; // BT-114
   duePayableMinor: bigint | null; // BT-115 (exact amount owed for payout!)
   rawXmlSha256: string;
+  embeddedXmlSha256: string;
   lines: CanonicalInvoiceLine[];
 }
 
@@ -295,7 +296,12 @@ export async function extractXmlFromPdfA3Bounded(pdfBytes: Uint8Array): Promise<
 
 export const extractXmlFromPdfA3 = extractXmlFromPdfA3Bounded;
 
-function parseUbl21(doc: Record<string, any>, isCreditNote: boolean, rawXmlSha256: string): CanonicalInvoice {
+function parseUbl21(
+  doc: Record<string, any>,
+  isCreditNote: boolean,
+  rawXmlSha256: string,
+  embeddedXmlSha256: string
+): CanonicalInvoice {
   const invoiceNumber = textVal(doc.ID);
   if (!invoiceNumber) throw new Error('UBL_MISSING_INVOICE_NUMBER');
 
@@ -422,6 +428,7 @@ function parseUbl21(doc: Record<string, any>, isCreditNote: boolean, rawXmlSha25
     roundingMinor,
     duePayableMinor,
     rawXmlSha256,
+    embeddedXmlSha256,
     lines,
   };
 }
@@ -429,7 +436,8 @@ function parseUbl21(doc: Record<string, any>, isCreditNote: boolean, rawXmlSha25
 function parseCii(
   doc: Record<string, any>,
   fromPdf: boolean,
-  rawXmlSha256: string
+  rawXmlSha256: string,
+  embeddedXmlSha256: string
 ): CanonicalInvoice {
   const ctxParam = doc.ExchangedDocumentContext?.GuidelineSpecifiedDocumentContextParameter;
   const profileUrn = textVal(ctxParam?.ID);
@@ -575,6 +583,7 @@ function parseCii(
     roundingMinor,
     duePayableMinor,
     rawXmlSha256,
+    embeddedXmlSha256,
     lines,
   };
 }
@@ -615,10 +624,12 @@ export async function parseEn16931Document(
     throw new Error('XML_ENTITY_DECLARATION_BLOCKED');
   }
 
+  const embeddedXmlSha256 = crypto.createHash('sha256').update(xmlText, 'utf8').digest('hex');
+
   const parsed = xmlParser.parse(xmlText) as Record<string, any>;
-  if (parsed.Invoice) return parseUbl21(parsed.Invoice, false, rawXmlSha256);
-  if (parsed.CreditNote) return parseUbl21(parsed.CreditNote, true, rawXmlSha256);
-  if (parsed.CrossIndustryInvoice) return parseCii(parsed.CrossIndustryInvoice, isPdf, rawXmlSha256);
+  if (parsed.Invoice) return parseUbl21(parsed.Invoice, false, rawXmlSha256, embeddedXmlSha256);
+  if (parsed.CreditNote) return parseUbl21(parsed.CreditNote, true, rawXmlSha256, embeddedXmlSha256);
+  if (parsed.CrossIndustryInvoice) return parseCii(parsed.CrossIndustryInvoice, isPdf, rawXmlSha256, embeddedXmlSha256);
 
   throw new Error('UNSUPPORTED_EN16931_ROOT_ELEMENT');
 }

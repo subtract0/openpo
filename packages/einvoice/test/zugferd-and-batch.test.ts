@@ -61,7 +61,16 @@ describe('Pass 18: Type 384 Rechnungskorrektur, ZUGFeRD Hybrid PDF & Batch Verif
     const hybrid = await buildZugferdHybridPdf({ ...sampleBase, prepaidMinor: '10000' }, { locale: 'de' });
     expect(Buffer.from(hybrid.pdfBytes.slice(0, 4)).toString('ascii')).toBe('%PDF');
     expect(hybrid.filename).toBe('MUSTER-2027-019-zugferd.pdf');
+    expect(hybrid.xmlSha256).toMatch(/^[a-f0-9]{64}$/);
     expect(hybrid.totals.duePayableFormatted).toBe('19.00');
+
+    // White-label toggle produces smaller PDF without OpenPO seal while preserving exact XML SHA-256
+    const whiteLabel = await buildZugferdHybridPdf(
+      { ...sampleBase, prepaidMinor: '10000' },
+      { locale: 'de', includeOpenPoMark: false }
+    );
+    expect(whiteLabel.xmlSha256).toBe(hybrid.xmlSha256);
+    expect(whiteLabel.pdfBytes.byteLength).toBeLessThan(hybrid.pdfBytes.byteLength);
 
     const report = await inspectEn16931Invoice(hybrid.pdfBytes, 'application/pdf', {
       expectedIban: 'DE89370400440532013000',

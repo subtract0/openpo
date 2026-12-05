@@ -1,0 +1,261 @@
+'use client';
+
+import { useEffect, useState, type FormEvent } from 'react';
+import { SiteNav } from '../_components/SiteNav';
+import { SiteFooter } from '../_components/SiteFooter';
+
+interface VerifyReport {
+  verdict: 'PASS' | 'PASS_WITH_WARNINGS' | 'HALT_FRAUD_RISK' | 'FAIL_COMPLIANCE';
+  fraudRisk: boolean;
+  sourceFormat: string;
+  invoiceNumber: string;
+  invoiceTypeCode: string;
+  issueDate: string;
+  currency: string;
+  sellerVatId: string | null;
+  sellerIbanSha256Prefix: string | null;
+  rawXmlSha256: string;
+  embeddedXmlSha256?: string;
+  totals: {
+    netFormatted: string;
+    vatFormatted: string;
+    grossFormatted: string;
+    prepaidFormatted?: string;
+    duePayableFormatted?: string;
+  };
+  checks: Array<{ code: string; title: string; status: string; detail: string }>;
+}
+
+export default function VerifyInvoiceSealPage() {
+  const [locale, setLocale] = useState<'de' | 'en'>('de');
+  const [file, setFile] = useState<File | null>(null);
+  const [expectedHashPrefix, setExpectedHashPrefix] = useState('');
+  const [expectedIban, setExpectedIban] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [report, setReport] = useState<VerifyReport | null>(null);
+  const [computedXmlHash, setComputedXmlHash] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const lang = params.get('lang');
+      if (lang === 'en') setLocale('en');
+      else if (lang === 'de') setLocale('de');
+      const sha = params.get('sha256');
+      if (sha) setExpectedHashPrefix(sha.trim());
+    }
+  }, []);
+
+  const de = locale === 'de';
+
+  async function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (!file) {
+      setError(de ? 'Bitte eine ZUGFeRD-PDF- oder XRechnung-XML-Datei auswählen.' : 'Select a ZUGFeRD PDF or XRechnung XML file first.');
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    setReport(null);
+    setComputedXmlHash(null);
+
+    try {
+      const form = new FormData();
+      form.append('file', file);
+      if (expectedIban.trim()) form.append('expectedIban', expectedIban.trim());
+
+      const res = await fetch('/api/inspect-einvoice', { method: 'POST', body: form });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(`${data.error ?? 'VERIFY_FAILED'}${data.code ? `: ${data.code}` : ''}`);
+      } else {
+        setReport(data as VerifyReport);
+        setComputedXmlHash(data.embeddedXmlSha256 ?? data.rawXmlSha256 ?? null);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Network error');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  const cleanPrefix = expectedHashPrefix.replace(/[^a-fA-F0-9]/g, '').toLowerCase();
+  const hashChecked = Boolean(cleanPrefix && report);
+  const hashMatches =
+    hashChecked &&
+    Boolean(
+      report!.embeddedXmlSha256?.toLowerCase().startsWith(cleanPrefix) ||
+        report!.rawXmlSha256.toLowerCase().startsWith(cleanPrefix)
+    );
+
+  return (
+    <div lang={locale} className="min-h-screen bg-neutral-50 text-neutral-900">
+      <SiteNav locale={locale} />
+
+      <main className="mx-auto max-w-4xl space-y-8 px-5 py-10 sm:px-8">
+        <header className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="space-y-2">
+            <h1 className="text-3xl font-bold tracking-tight text-neutral-950">
+              {de ? 'Empfangene E-Rechnung verifizieren' : 'Verify a received e-invoice'}
+            </h1>
+            <p className="max-w-2xl text-sm text-neutral-600">
+              {de
+                ? 'Haben Sie eine ZUGFeRD-PDF oder XRechnung mit dem „Made with OpenPO“-Zeichen erhalten? Prüfen Sie hier in Sekunden, ob das eingebettete XML unverändert ist, alle Rechenregeln stimmen und die IBAN zu Ihrem Lieferanten passt.'
+                : 'Received a ZUGFeRD PDF or XRechnung stamped “Made with OpenPO”? Verify in seconds that the embedded XML is intact, EN 16931 arithmetic reconciles, and the payment IBAN matches your supplier.'}
+            </p>
+          </div>
+          <img
+            src={`/api/badge?style=seal&lang=${locale}`}
+            alt="Made with OpenPO"
+            width={108}
+            height={108}
+            className="shrink-0"
+          />
+        </header>
+
+        <form onSubmit={handleSubmit} className="space-y-5 rounded-xl border bg-white p-6 shadow-sm">
+          <div className="grid gap-4 md:grid-cols-2">
+            <label className="block space-y-1.5 md:col-span-2">
+              <span className="text-xs font-medium text-neutral-700">
+                {de ? 'Empfangene Rechnung (.pdf mit factur-x.xml oder .xml)' : 'Received invoice (.pdf with factur-x.xml or .xml)'}
+              </span>
+              <input
+                type="file"
+                accept=".pdf,.xml,application/pdf,application/xml,text/xml"
+                onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+                className="block w-full rounded-md border border-neutral-300 bg-neutral-50 px-3 py-2 text-xs file:mr-3 file:rounded file:border-0 file:bg-emerald-900 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-white"
+              />
+            </label>
+
+            <label className="block space-y-1.5">
+              <span className="text-xs font-medium text-neutral-700">
+                {de ? 'Bekannte Lieferanten-IBAN (optional, empfohlen)' : 'Known supplier IBAN (optional, recommended)'}
+              </span>
+              <input
+                type="text"
+                value={expectedIban}
+                onChange={(e) => setExpectedIban(e.target.value)}
+                placeholder="DE89370400440532013000"
+                className="w-full rounded-md border border-neutral-300 px-3 py-2 font-mono text-xs"
+              />
+            </label>
+
+            <label className="block space-y-1.5">
+              <span className="text-xs font-medium text-neutral-700">
+                {de ? 'SHA-256-Prüfsumme aus dem Beleg (optional)' : 'SHA-256 fingerprint prefix (optional)'}
+              </span>
+              <input
+                type="text"
+                value={expectedHashPrefix}
+                onChange={(e) => setExpectedHashPrefix(e.target.value)}
+                placeholder="z. B. 28d31c087e3e3b74"
+                className="w-full rounded-md border border-neutral-300 px-3 py-2 font-mono text-xs"
+              />
+            </label>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <button
+              type="submit"
+              disabled={loading}
+              className="rounded-lg bg-emerald-800 px-5 py-2.5 text-xs font-semibold text-white hover:bg-emerald-900 disabled:opacity-60"
+            >
+              {loading ? (de ? 'Prüfung läuft…' : 'Verifying…') : de ? 'Rechnung jetzt verifizieren' : 'Verify invoice now'}
+            </button>
+            <span className="text-xs text-neutral-500">
+              {de ? 'Nur im Arbeitsspeicher · nichts wird gespeichert' : 'Processed in memory · never stored'}
+            </span>
+          </div>
+        </form>
+
+        {error && (
+          <div className="rounded-xl border border-red-300 bg-red-50 p-4 font-mono text-xs text-red-900">
+            {error}
+          </div>
+        )}
+
+        {report && (
+          <section className="space-y-4">
+            <div
+              className={`rounded-xl border p-6 ${
+                report.fraudRisk || (hashChecked && !hashMatches)
+                  ? 'border-red-400 bg-red-50 text-red-950'
+                  : report.verdict === 'PASS'
+                    ? 'border-emerald-300 bg-emerald-50 text-emerald-950'
+                    : 'border-amber-300 bg-amber-50 text-amber-950'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="font-mono text-xs uppercase opacity-75">
+                    {report.invoiceNumber} · BT-3 {report.invoiceTypeCode} · {report.sourceFormat}
+                  </div>
+                  <h2 className="mt-1 text-xl font-bold">
+                    {report.fraudRisk
+                      ? de ? 'WARNUNG: IBAN- oder Betragsabweichung erkannt' : 'WARNING: IBAN or amount discrepancy detected'
+                      : hashChecked && !hashMatches
+                        ? de ? 'WARNUNG: Prüfsumme weicht ab' : 'WARNING: Fingerprint mismatch'
+                        : report.verdict === 'PASS'
+                          ? de ? 'Technische Prüfung bestanden' : 'Technical verification passed'
+                          : de ? 'Prüfhinweise beachten' : 'Review verification findings'}
+                  </h2>
+                </div>
+                <div className="text-right font-mono">
+                  <div className="text-xs opacity-75">{de ? 'Zahlbetrag (BT-115)' : 'Amount due (BT-115)'}</div>
+                  <div className="text-2xl font-bold">
+                    {report.totals.duePayableFormatted ?? report.totals.grossFormatted} {report.currency}
+                  </div>
+                </div>
+              </div>
+              <div className="mt-4 rounded bg-white/70 p-3 font-mono text-[11px] text-neutral-800 space-y-1">
+                {computedXmlHash && <div>XML SHA-256 (factur-x.xml): {computedXmlHash}</div>}
+                <div>SHA-256 ({de ? 'Datei' : 'File'}): {report.rawXmlSha256}</div>
+                {hashChecked && (
+                  <div className={hashMatches ? 'font-bold text-emerald-800' : 'font-bold text-red-800'}>
+                    {hashMatches
+                      ? de ? '✓ Prüfsumme stimmt mit dem Beleg-Fingerabdruck überein' : '✓ Fingerprint matches the invoice hash'
+                      : de ? '✗ Prüfsumme weicht vom angegebenen Fingerabdruck ab' : '✗ Fingerprint does NOT match'}
+                  </div>
+                )}
+                {report.sellerIbanSha256Prefix && (
+                  <div>IBAN SHA-256: {report.sellerIbanSha256Prefix}…</div>
+                )}
+              </div>
+            </div>
+
+            <div className="rounded-xl border bg-white p-5 shadow-sm">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-neutral-700">
+                {de ? 'Einzelprüfungen' : 'Individual checks'}
+              </h3>
+              <ul className="mt-3 divide-y text-xs">
+                {report.checks.map((c) => (
+                  <li key={c.code} className="flex flex-wrap items-baseline justify-between gap-2 py-2.5">
+                    <span>
+                      <strong className="uppercase">{c.status}</strong> · {c.title} — <span className="text-neutral-600">{c.detail}</span>
+                    </span>
+                    <span className="font-mono text-[11px] text-neutral-400">{c.code}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div className="rounded-xl border border-amber-300 bg-amber-50/70 p-5 text-xs text-neutral-800">
+              <strong>{de ? 'Selbst E-Rechnungen nach 2027-Standard ausstellen?' : 'Need to issue 2027-ready e-invoices yourself?'}</strong>{' '}
+              {de ? 'Erstellen Sie kostenlose XRechnungen und ZUGFeRD-PDFs im Browser oder integrieren Sie unsere Open-Source-CLI.' : 'Create free XRechnung XML and ZUGFeRD Hybrid PDFs in the browser or integrate our open-source CLI.'}{' '}
+              <a href={de ? '/generate?lang=de' : '/generate'} className="font-semibold text-emerald-800 underline">
+                {de ? 'Jetzt kostenlos erstellen →' : 'Generate free now →'}
+              </a>{' '}
+              ·{' '}
+              <a href={de ? '/trust?lang=de' : '/trust'} className="font-semibold text-emerald-800 underline">
+                {de ? 'Prüfkriterien & Siegel →' : 'Criteria & Seal →'}
+              </a>
+            </div>
+          </section>
+        )}
+      </main>
+
+      <SiteFooter locale={locale} />
+    </div>
+  );
+}
