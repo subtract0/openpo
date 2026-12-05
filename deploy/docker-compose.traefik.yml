@@ -55,6 +55,7 @@ services:
       PORT: "8787"
       OPENPO_APP_BASE_URL: https://openpo.dev
       OPENPO_PUBLIC_API_URL: https://api.openpo.dev
+      OPENPO_PORTAL_BASE_URL: https://po.openpo.dev
       OPENPO_PUBLIC_PORTAL_BASE_URL: https://po.openpo.dev
       OPENPO_ALLOWED_ORIGINS: https://openpo.dev,https://www.openpo.dev,https://app.openpo.dev,https://po.openpo.dev
       OPENPO_ALLOWED_HOSTS: api.openpo.dev,mcp.openpo.dev
