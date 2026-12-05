@@ -9,6 +9,7 @@ import {
   isValidIanaTimezone,
   issuePurchaseOrderV2,
   logValidatedReceipt,
+  purgeExpiredDemoWorkspaces,
   submitRequisitionWithAntiSmurfing,
   withDeadlockRetry,
 } from '@openpo/core';
@@ -57,10 +58,16 @@ export function createPublicSignupRouter(deps: {
       return c.json({ error: 'INVALID_IANA_TIMEZONE', timezone: body.timezone }, 400);
     }
 
+    // Opportunistically clean up expired 24h demo sandboxes without blocking signup
+    void purgeExpiredDemoWorkspaces(db, 10).catch(() => {});
+
     const adminKey = generateAdminApiKey();
     const agentKey = generateAgentApiKey('opo_live_');
     const currentYear = new Date().getUTCFullYear();
     const needsBudget = body.seedStarterData || body.seedDemoWalkthrough;
+    const demoExpiresAt = body.seedDemoWalkthrough
+      ? new Date(Date.now() + 24 * 60 * 60_000)
+      : null;
 
     const created = await withDeadlockRetry(db, async (tx) => {
       const [ws] = await tx
@@ -71,6 +78,8 @@ export function createPublicSignupRouter(deps: {
           timezone: body.timezone,
           planTier: 'free',
           subscriptionStatus: 'active',
+          isDemo: body.seedDemoWalkthrough,
+          expiresAt: demoExpiresAt,
         })
         .returning();
 
@@ -242,14 +251,15 @@ export function createPublicSignupRouter(deps: {
         lines: [{ lineNumber: 1, qtyAcceptedMicro: 10_000_000n, qtyRejectedMicro: 0n }],
       });
 
-      // 2. Escalated agent requisition (€650 > €500 maxSinglePoMinor -> pending approval queue!)
+      // 2. Escalated agent requisition (€650 > €250 workspace auto-approve cap -> pending approval queue!)
       const reqEscalated = await submitRequisitionWithAntiSmurfing(db, {
         workspaceId: created.ws.id,
         costCenterCode: 'GENERAL',
         vendorId: created.demoVendorId,
         requesterType: 'agent',
         requesterId: 'agent-primary',
-        justification: 'Agent requested extra GPU reserve capacity (exceeds €500 single-PO cap)',
+        justification:
+          'Agent requested extra GPU reserve capacity (exceeds €250.00 workspace auto-approval cap)',
         currency: body.baseCurrency,
         idempotencyKey: `demo-escalated:${created.ws.id}`,
         lines: [
@@ -283,6 +293,8 @@ export function createPublicSignupRouter(deps: {
           baseCurrency: created.ws.baseCurrency,
           timezone: created.ws.timezone,
           planTier: created.ws.planTier,
+          isDemo: created.ws.isDemo,
+          expiresAt: created.ws.expiresAt,
         },
         starterBudgetId: created.starterBudgetId,
         demoWalkthrough,
@@ -294,11 +306,9 @@ export function createPublicSignupRouter(deps: {
         mcpConfig: {
           mcpServers: {
             openpo: {
-              command: 'npx',
-              args: ['-y', '@openpo/mcp'],
-              env: {
-                OPENPO_API_KEY: agentKey.rawKey,
-                OPENPO_MCP_URL: `${apiPublicUrl}/v1/mcp`,
+              url: `${apiPublicUrl}/v1/mcp`,
+              headers: {
+                Authorization: `Bearer ${agentKey.rawKey}`,
               },
             },
           },

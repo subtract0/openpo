@@ -1,30 +1,21 @@
-# `@openpo/sdk`
+# OpenPO Node SDK
 
-**MIT-licensed zero-dependency TypeScript SDK for [OpenPO v2](https://openpo.dev).**
-
-Includes:
-1. **Offline Ed25519 Spend Lease Verifier** (`verifySpendLeaseToken`) — cryptographically verify single-use agent checkout authorizations without calling back to OpenPO.
-2. **Typed Supplier Portal Client** (`fetchSupplierPo`, `acknowledgeSupplierPo`, `submitSupplierInvoice`) — let supplier billing agents fetch POs via `?format=json` and submit EN 16931 XRechnung / ZUGFeRD invoices programmatically.
-
-Zero external dependencies. Zero AGPL code.
-
-## Install
+The MIT-licensed SDK verifies Ed25519 spend lease signatures and expiry and provides a client for supplier portals. Use Git, Node.js 22 or later and pnpm 9.15.0.
 
 ```bash
-npm install @openpo/sdk
+git clone https://github.com/subtract0/openpo.git
+cd openpo
+pnpm install --frozen-lockfile
+pnpm --filter @openpo/sdk build
+node --input-type=module -e "import { SDK_PROTOCOL } from './packages/sdk/dist/index.js'; console.log(SDK_PROTOCOL)"
 ```
 
-## Verify a Spend Lease Offline
+The last command prints `openpo-v2`. To install the built SDK into another local project, run `npm pack ./packages/sdk` from the repository root, then run `npm install /absolute/path/to/openpo-sdk-2.0.0.tgz` in your project.
 
 ```ts
-import { verifySpendLeaseToken } from '@openpo/sdk';
+import { verifyOpenPoSpendLease } from '@openpo/sdk';
 
-const claims = verifySpendLeaseToken(leaseJwt, buyerPublicKeyPem);
-console.log(claims.po_number, claims.max_amount_minor, claims.currency);
+const claims = verifyOpenPoSpendLease(leaseJwt, buyerPublicKeyPem);
 ```
 
-## Links
-
-- Website & Free XRechnung / IBAN-Fraud Checker: https://openpo.dev/check
-- Source Code: https://github.com/subtract0/openpo
-- License: MIT
+Use a trusted public key. An offline verifier has no information about prior consumption of a lease. For supplier portal integrations the SDK exports `fetchSupplierPo`, `acknowledgeSupplierPo` and `submitSupplierInvoice`. [Developer guide](https://openpo.dev/developers)

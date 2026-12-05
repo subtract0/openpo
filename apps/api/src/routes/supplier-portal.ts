@@ -1,22 +1,34 @@
-import crypto from 'node:crypto';
 import { Hono } from 'hono';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, gt, isNull, or } from 'drizzle-orm';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import * as schema from '@openpo/db';
 import { parseEn16931Document } from '@openpo/einvoice';
-import { ingestAndRunThreeWayMatch, sha256Hex, type WormStorageAdapter } from '@openpo/core';
+import {
+  ingestAndRunThreeWayMatch,
+  PLAN_ENTITLEMENTS,
+  sha256Hex,
+  type PlanTier,
+  type WormStorageAdapter,
+} from '@openpo/core';
 
 const MAX_INVOICE_BYTES = 15 * 1024 * 1024; // 15 MB hard ceiling
 
 async function findPoByPortalToken(db: PostgresJsDatabase<typeof schema>, rawToken: string) {
   if (!/^[A-Za-z0-9_-]{16,64}$/.test(rawToken)) return null;
   const tokenHash = sha256Hex(rawToken);
-  const [po] = await db
-    .select()
+  const [row] = await db
+    .select({ po: schema.purchaseOrders })
     .from(schema.purchaseOrders)
-    .where(eq(schema.purchaseOrders.supplierPortalTokenHash, tokenHash))
+    .innerJoin(schema.workspaces, eq(schema.workspaces.id, schema.purchaseOrders.workspaceId))
+    .where(and(
+      eq(schema.purchaseOrders.supplierPortalTokenHash, tokenHash),
+      or(
+        eq(schema.workspaces.isDemo, false),
+        gt(schema.workspaces.expiresAt, new Date())
+      )
+    ))
     .limit(1);
-  return po ?? null;
+  return row?.po ?? null;
 }
 
 export function createSupplierPortalRouter(deps: {
@@ -45,9 +57,13 @@ export function createSupplierPortalRouter(deps: {
         .where(eq(schema.purchaseOrderLines.poId, po.id)),
     ]);
 
+    const tier = (workspace?.planTier ?? 'free') as PlanTier;
+    const whiteLabel = (PLAN_ENTITLEMENTS[tier] ?? PLAN_ENTITLEMENTS.free).whiteLabelPortal;
+
     return c.json({
       protocol: 'openpo-supplier-v2',
-      powered_by: workspace?.planTier === 'free' ? 'OpenPO (AGPLv3)' : null,
+      powered_by: whiteLabel ? null : 'OpenPO',
+      is_demo: Boolean(workspace?.isDemo),
       buyer_name: workspace?.name ?? 'Buyer',
       vendor_name: vendor?.legalName ?? 'Vendor',
       po_number: po.poNumber,
@@ -89,12 +105,13 @@ export function createSupplierPortalRouter(deps: {
     const [updated] = await db
       .update(schema.purchaseOrders)
       .set({ status: 'acknowledged' })
-      .where(eq(schema.purchaseOrders.id, po.id))
+      .where(and(eq(schema.purchaseOrders.id, po.id), eq(schema.purchaseOrders.status, 'issued')))
       .returning({
         poNumber: schema.purchaseOrders.poNumber,
         status: schema.purchaseOrders.status,
       });
 
+    if (!updated) return c.json({ error: 'PO_STATUS_CHANGED' }, 409);
     return c.json({ acknowledged: true, ...updated });
   });
 
@@ -127,7 +144,7 @@ export function createSupplierPortalRouter(deps: {
       file.type ||
       (file.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'application/xml');
 
-    let canonical;
+    let canonical: Awaited<ReturnType<typeof parseEn16931Document>>;
     try {
       canonical = await parseEn16931Document(bytes, mimeType);
     } catch (err) {
@@ -152,57 +169,61 @@ export function createSupplierPortalRouter(deps: {
       );
     }
 
-    // Pass 2 & Pass 8 WORM Pre-Flight Deduplication: reject duplicate bytes OR duplicate (seller, invoiceNumber) BEFORE locking an 8-year WORM object
-    const existingHash = await db.query.inboundInvoices.findFirst({
-      where: and(
-        eq(schema.inboundInvoices.workspaceId, po.workspaceId),
-        eq(schema.inboundInvoices.rawXmlSha256, canonical.rawXmlSha256)
-      ),
+    const workspace = await db.query.workspaces.findFirst({
+      columns: { isDemo: true },
+      where: eq(schema.workspaces.id, po.workspaceId),
     });
-    if (existingHash) {
-      return c.json(
-        {
-          error: 'DUPLICATE_INVOICE_FILE',
-          invoice_id: existingHash.id,
-          match_status: existingHash.matchStatus,
-        },
-        409
-      );
-    }
+    if (!workspace) return c.json({ error: 'INVALID_OR_EXPIRED_PO_TOKEN' }, 404);
+    const isDemoWorkspace = workspace.isDemo;
+    const receipt = () => c.json({
+      po_number: po.poNumber,
+      invoice_number: canonical.invoiceNumber,
+      reference_id: canonical.rawXmlSha256,
+      status: 'received',
+      message: 'Invoice received. The buyer will review it.',
+    }, 202);
 
-    const [existingNum] = await db
-      .select({ id: schema.inboundInvoices.id, matchStatus: schema.inboundInvoices.matchStatus })
-      .from(schema.inboundInvoices)
-      .where(
-        and(
+    // Replayed uploads receive the same receipt. An amended document must have its own number.
+    const duplicateResponse = async () => {
+      const byHash = await db.query.inboundInvoices.findFirst({
+        columns: { poReferenceRaw: true, matchedPoId: true },
+        where: and(
+          eq(schema.inboundInvoices.workspaceId, po.workspaceId),
+          eq(schema.inboundInvoices.rawXmlSha256, canonical.rawXmlSha256)
+        ),
+      });
+      if (byHash && !isDemoWorkspace &&
+          (byHash.matchedPoId === po.id || byHash.poReferenceRaw === po.poNumber)) {
+        return receipt();
+      }
+      if (byHash) return c.json({ error: 'DUPLICATE_INVOICE_FILE' }, 409);
+
+      const byNumber = await db.query.inboundInvoices.findFirst({
+        columns: { id: true },
+        where: and(
           eq(schema.inboundInvoices.workspaceId, po.workspaceId),
           canonical.sellerVatId
             ? eq(schema.inboundInvoices.sellerVatId, canonical.sellerVatId)
             : isNull(schema.inboundInvoices.sellerVatId),
           eq(schema.inboundInvoices.invoiceNumber, canonical.invoiceNumber)
-        )
-      )
-      .limit(1);
-    if (existingNum) {
-      return c.json(
-        {
-          error: 'DUPLICATE_INVOICE',
-          invoice_id: existingNum.id,
-          invoice_number: canonical.invoiceNumber,
-          match_status: existingNum.matchStatus,
-        },
-        409
-      );
-    }
+        ),
+      });
+      return byNumber ? c.json({ error: 'DUPLICATE_INVOICE' }, 409) : null;
+    };
+    const previous = await duplicateResponse();
+    if (previous) return previous;
 
-    const sha256Hex = crypto.createHash('sha256').update(bytes).digest('hex');
-    const wormArchiveUri = await wormStorage.putImmutable({
-      key: `${po.workspaceId}/po-${po.poNumber}/${sha256Hex}`,
-      bytes,
-      contentType: mimeType,
-      sha256Hex,
-      retentionYears: 8,
-    });
+    const sha256Digest = canonical.rawXmlSha256;
+    // Pass 16 Fix: Demo sandboxes never write permanent files into production WORM storage
+    const wormArchiveUri = isDemoWorkspace
+      ? `demo-mem://sha256/${sha256Digest}`
+      : await wormStorage.putImmutable({
+          key: `${po.workspaceId}/po-${po.poNumber}/${sha256Digest}`,
+          bytes,
+          contentType: mimeType,
+          sha256Hex: sha256Digest,
+          retentionYears: 8,
+        });
 
     let match;
     try {
@@ -218,16 +239,15 @@ export function createSupplierPortalRouter(deps: {
         (err as { code?: string; cause?: { code?: string } })?.code ??
         (err as { cause?: { code?: string } })?.cause?.code;
       if (pgCode === '23505') {
-        return c.json(
-          { error: 'DUPLICATE_INVOICE', invoice_number: canonical.invoiceNumber },
-          409
-        );
+        const duplicate = await duplicateResponse();
+        if (duplicate) return duplicate;
       }
       throw err;
     }
 
-    // Public response never leaks internal budget balances or expected unit prices on critical fraud hold
-    const safeExceptions = match.exceptions.map((ex) => ({
+    if (!isDemoWorkspace) return receipt();
+
+    const safeDemoExceptions = match.exceptions.map((ex) => ({
       gate: ex.gate,
       code: ex.code,
       invoice_line_id: ex.invoiceLineId ?? null,
@@ -237,10 +257,16 @@ export function createSupplierPortalRouter(deps: {
       {
         po_number: po.poNumber,
         invoice_number: canonical.invoiceNumber,
+        reference_id: match.invoiceId,
         source_format: canonical.sourceFormat,
+        is_demo: true,
+        status: match.outcome === 'fail' ? 'received_under_review' : 'received_verified',
         outcome: match.outcome,
-        fast_track_payment_approved: match.outcome !== 'fail',
-        exceptions: safeExceptions,
+        exceptions: safeDemoExceptions,
+        message:
+          match.outcome === 'fail'
+            ? 'Demo simulation halted: finance review required before payout.'
+            : 'Sample invoice matched the purchase order.',
       },
       match.outcome === 'fail' ? 422 : 200
     );

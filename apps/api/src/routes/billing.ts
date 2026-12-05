@@ -42,7 +42,7 @@ async function stripePost<T = any>(path: string, body: Record<string, unknown>):
 }
 
 function resolvePriceId(
-  tier: 'growth' | 'scale' | 'enterprise',
+  tier: 'growth' | 'scale',
   interval: 'month' | 'year',
   currency: 'usd' | 'eur'
 ): string {
@@ -55,14 +55,14 @@ function resolvePriceId(
     'scale:year:usd': process.env.STRIPE_PRICE_SCALE_ANNUAL,
     'scale:month:eur': process.env.STRIPE_PRICE_SCALE_EUR,
     'scale:year:eur': process.env.STRIPE_PRICE_SCALE_ANNUAL_EUR,
-    'enterprise:month:usd': process.env.STRIPE_PRICE_ENTERPRISE,
-    'enterprise:year:usd': process.env.STRIPE_PRICE_ENTERPRISE_ANNUAL,
-    'enterprise:month:eur': process.env.STRIPE_PRICE_ENTERPRISE_EUR,
-    'enterprise:year:eur': process.env.STRIPE_PRICE_ENTERPRISE_ANNUAL_EUR,
   };
   const priceId = map[`${tier}:${interval}:${currency}`];
   if (!priceId) throw new Error(`PRICE_NOT_CONFIGURED:${tier}:${interval}:${currency}`);
   return priceId;
+}
+
+function checkoutEnabled(): boolean {
+  return process.env.OPENPO_CHECKOUT_ENABLED === 'true' && Boolean(process.env.STRIPE_SECRET_KEY);
 }
 
 export function createBillingRouter(deps: {
@@ -73,6 +73,8 @@ export function createBillingRouter(deps: {
   const { db } = deps;
   const appBaseUrl = deps.appBaseUrl.replace(/\/+$/, '');
   const router = new Hono<{ Variables: { admin: HumanAdminPrincipal } }>();
+
+  router.get('/api/v1/public/billing-status', (c) => c.json({ checkoutEnabled: checkoutEnabled() }));
 
   router.use('/api/v1/finance/billing/*', async (c, next) => {
     const admin = await deps.authenticateHuman(c.req.header('authorization') ?? '');
@@ -88,6 +90,7 @@ export function createBillingRouter(deps: {
     monthStart.setUTCDate(1);
     monthStart.setUTCHours(0, 0, 0, 0);
 
+    const todayIso = new Date().toISOString().slice(0, 10);
     const [ws, poCountRow, budgetCountRow] = await Promise.all([
       db.query.workspaces.findFirst({ where: eq(schema.workspaces.id, workspaceId) }),
       db
@@ -102,7 +105,12 @@ export function createBillingRouter(deps: {
       db
         .select({ cnt: sql<number>`COUNT(*)::int` })
         .from(schema.budgetPeriods)
-        .where(eq(schema.budgetPeriods.workspaceId, workspaceId)),
+        .where(
+          and(
+            eq(schema.budgetPeriods.workspaceId, workspaceId),
+            gte(schema.budgetPeriods.periodEnd, todayIso)
+          )
+        ),
     ]);
 
     const planTier = (ws?.planTier ?? 'free') as PlanTier;
@@ -110,8 +118,14 @@ export function createBillingRouter(deps: {
 
     return c.json({
       planTier,
+      isDemo: Boolean(ws?.isDemo),
+      checkoutEnabled: checkoutEnabled() && !ws?.isDemo,
       subscriptionStatus: ws?.subscriptionStatus ?? 'active',
       hasStripeCustomer: Boolean(ws?.stripeCustomerId),
+      hasActiveSubscription: Boolean(
+        ws?.stripeSubscriptionId &&
+          (ws.subscriptionStatus === 'active' || ws.subscriptionStatus === 'trialing')
+      ),
       posUsedThisMonth: poCountRow[0]?.cnt ?? 0,
       maxPosPerMonth: limits.maxPosPerMonth,
       budgetsUsed: budgetCountRow[0]?.cnt ?? 0,
@@ -124,7 +138,7 @@ export function createBillingRouter(deps: {
     const { workspaceId } = c.get('admin');
     const body = z
       .object({
-        tier: z.enum(['growth', 'scale', 'enterprise']),
+        tier: z.enum(['growth', 'scale']),
         interval: z.enum(['month', 'year']).default('month'),
         currency: z.enum(['usd', 'eur']).default('eur'),
       })
@@ -134,6 +148,30 @@ export function createBillingRouter(deps: {
       where: eq(schema.workspaces.id, workspaceId),
     });
     if (!ws) return c.json({ error: 'WORKSPACE_NOT_FOUND' }, 404);
+    if (ws.isDemo) {
+      return c.json(
+        {
+          error: 'DEMO_WORKSPACE_CANNOT_SUBSCRIBE',
+          message: 'Create a real company workspace before subscribing.',
+        },
+        409
+      );
+    }
+    if (!checkoutEnabled()) {
+      return c.json({ error: 'CHECKOUT_PAUSED', message: 'New subscriptions are currently paused.' }, 503);
+    }
+    if (
+      ws.stripeSubscriptionId &&
+      (ws.subscriptionStatus === 'active' || ws.subscriptionStatus === 'trialing')
+    ) {
+      return c.json(
+        {
+          error: 'SUBSCRIPTION_ALREADY_ACTIVE',
+          message: 'Workspace already has an active subscription. Use Billing Portal to change plans.',
+        },
+        409
+      );
+    }
 
     try {
       const priceId = resolvePriceId(body.tier, body.interval, body.currency);

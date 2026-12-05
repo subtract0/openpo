@@ -1,6 +1,35 @@
-import { and, asc, eq, gte, inArray, isNull, lte, or, sql } from 'drizzle-orm';
+import crypto from 'node:crypto';
+import { and, asc, eq, gte, inArray, isNotNull, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import * as schema from '@openpo/db';
+
+type AuditExecutor = Pick<PostgresJsDatabase<typeof schema>, 'insert'>;
+
+/** Append-only audit journal recorder (GoBD-hardened by BEFORE UPDATE OR DELETE trigger). */
+export async function recordAuditEvent(
+  dbOrTx: AuditExecutor,
+  params: {
+    workspaceId: string;
+    actorType: 'human' | 'agent' | 'system' | 'webhook';
+    actorId: string;
+    action: string;
+    targetType: string;
+    targetId: string;
+    reason?: string | null;
+    metadata?: Record<string, unknown>;
+  }
+): Promise<void> {
+  await dbOrTx.insert(schema.auditEvents).values({
+    workspaceId: params.workspaceId,
+    actorType: params.actorType,
+    actorId: params.actorId,
+    action: params.action,
+    targetType: params.targetType,
+    targetId: params.targetId,
+    reason: params.reason ?? null,
+    metadataJson: params.metadata ?? {},
+  });
+}
 
 /** Exact integer-cent formatter without IEEE-754 floats: 398005n -> "3980.05" (or "3980,05") */
 export function formatMinorBigInt(minor: bigint, decimalSep: '.' | ',' = '.'): string {
@@ -168,26 +197,36 @@ export async function exportApprovedVouchersAtomic(
     workspaceId: string;
     format: 'datev_csv' | 'json';
     limit?: number;
+    createdById?: string;
   }
 ) {
   return db.transaction(async (tx) => {
-    const lockedInvoices = await tx
+    const candidates = await tx
       .select()
       .from(schema.inboundInvoices)
       .where(
         and(
           eq(schema.inboundInvoices.workspaceId, params.workspaceId),
-          inArray(schema.inboundInvoices.matchStatus, ['matched_auto', 'matched_override'])
+          inArray(schema.inboundInvoices.matchStatus, ['matched_auto', 'matched_override']),
+          isNull(schema.inboundInvoices.accountingExportedAt)
         )
       )
       .orderBy(asc(schema.inboundInvoices.createdAt))
       .limit(params.limit ?? 50)
       .for('update', { skipLocked: true });
 
-    if (lockedInvoices.length === 0) {
-      return { count: 0, payload: params.format === 'json' ? [] : '' };
+    if (candidates.length === 0) {
+      return {
+        batchId: null,
+        count: 0,
+        payload: params.format === 'json' ? [] : '',
+        filename: '',
+        sha256: '',
+      };
     }
 
+    // A batch has one currency. Other currencies remain eligible for the next export.
+    const lockedInvoices = candidates.filter((row) => row.currency === candidates[0].currency);
     const ids = lockedInvoices.map((i) => i.id);
     const poIds = lockedInvoices.map((i) => i.matchedPoId).filter((x): x is string => Boolean(x));
     const vendorIds = lockedInvoices.map((i) => i.vendorId).filter((x): x is string => Boolean(x));
@@ -204,15 +243,12 @@ export async function exportApprovedVouchersAtomic(
     const poMap = new Map(pos.map((p) => [p.id, p]));
     const vendorMap = new Map(vends.map((v) => [v.id, v]));
 
-    // Atomically mark exported inside the same lock transaction (prevents double payment)
-    await tx
-      .update(schema.inboundInvoices)
-      .set({ matchStatus: 'exported' })
-      .where(inArray(schema.inboundInvoices.id, ids));
-
+    let totalGrossMinor = 0n;
     const records = lockedInvoices.map((inv) => {
       const po = inv.matchedPoId ? poMap.get(inv.matchedPoId) : undefined;
       const vendor = inv.vendorId ? vendorMap.get(inv.vendorId) : undefined;
+      const gross = inv.totalGrossMinor;
+      totalGrossMinor += inv.invoiceTypeCode === '381' && gross > 0n ? -gross : gross;
       return {
         invoiceId: inv.id,
         invoiceNumber: inv.invoiceNumber,
@@ -222,6 +258,8 @@ export async function exportApprovedVouchersAtomic(
         totalNetMinor: inv.totalNetMinor,
         totalVatMinor: inv.totalVatMinor,
         totalGrossMinor: inv.totalGrossMinor,
+        prepaidMinor: inv.prepaidMinor,
+        duePayableMinor: inv.duePayableMinor,
         poNumber: po?.poNumber ?? '',
         vendorName: vendor?.legalName ?? 'UNKNOWN',
         vendorVatId: vendor?.vatId ?? '',
@@ -229,30 +267,112 @@ export async function exportApprovedVouchersAtomic(
       };
     });
 
-    if (params.format === 'datev_csv') {
+    const isCsv = params.format === 'datev_csv';
+    let payloadText: string;
+    if (isCsv) {
+      // Honest general-purpose Accounting Voucher CSV (NOT claiming DATEV EXTF v700 Buchungsstapel)
       const header =
-        'Umsatz;Soll/Haben;WKZ;Belegdatum;Belegfeld1;Belegfeld2;Buchungstext;Archiv_URI';
-      const cleanCsv = (v: string) => v.replace(/[;\r\n]+/g, ' ').trim();
-      const lines = records.map((r) => {
+        'Brutto;Zahlbetrag;Soll/Haben;WKZ;Belegdatum;Belegfeld1;Belegfeld2;Buchungstext;Beleg_SHA256';
+      const cleanCsv = (v: string) => {
+        const value = v.replace(/[;"\r\n]+/g, ' ').trim();
+        return /^[=+@-]/.test(value) ? `'${value}` : value;
+      };
+      const lines = records.map((r, idx) => {
         const [, mm, dd] = r.issueDate.split('-');
-        const datevDate = `${dd}${mm}`; // DATEV DDMM format
+        const datevDate = `${dd}${mm}`; // DDMM
         const isCreditNote = r.invoiceTypeCode === '381';
         const grossMagnitude = r.totalGrossMinor < 0n ? -r.totalGrossMinor : r.totalGrossMinor;
+        const dueMagnitude = r.duePayableMinor !== null && r.duePayableMinor < 0n ? -r.duePayableMinor : r.duePayableMinor;
         return [
           formatMinorBigInt(grossMagnitude, ','),
+          dueMagnitude === null ? '' : formatMinorBigInt(dueMagnitude, ','),
           isCreditNote ? 'S' : 'H',
           r.currency,
           datevDate,
-          cleanCsv(r.invoiceNumber),
-          cleanCsv(r.poNumber),
-          cleanCsv(`${r.vendorName} (${r.vendorVatId})`),
-          cleanCsv(r.wormArchiveUri),
+          cleanCsv(r.invoiceNumber).slice(0, 36),
+          cleanCsv(r.poNumber).slice(0, 36),
+          cleanCsv(`${r.vendorName} (${r.vendorVatId})`).slice(0, 60),
+          cleanCsv(lockedInvoices[idx].rawXmlSha256),
         ].join(';');
       });
-      return { count: records.length, payload: [header, ...lines].join('\n') };
+      payloadText = [header, ...lines].join('\n');
+    } else {
+      payloadText = JSON.stringify(
+        records.map((r) => ({
+          ...r,
+          totalNetMinor: r.totalNetMinor.toString(),
+          totalVatMinor: r.totalVatMinor.toString(),
+          totalGrossMinor: r.totalGrossMinor.toString(),
+          prepaidMinor: r.prepaidMinor.toString(),
+          duePayableMinor: r.duePayableMinor?.toString() ?? null,
+        })),
+        null,
+        2
+      );
     }
 
-    return { count: records.length, payload: records };
+    const exportKind = isCsv ? 'accounting_csv' : 'accounting_json';
+    const payloadSha256 = crypto.createHash('sha256').update(payloadText, 'utf8').digest('hex');
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    const filename = isCsv
+      ? `openpo-accounting-${dateStamp}-${payloadSha256.slice(0, 8)}.csv`
+      : `openpo-accounting-${dateStamp}-${payloadSha256.slice(0, 8)}.json`;
+
+    const [batch] = await tx
+      .insert(schema.exportBatches)
+      .values({
+        workspaceId: params.workspaceId,
+        exportKind,
+        itemCount: records.length,
+        totalAmountMinor: totalGrossMinor,
+        currency: records[0]?.currency ?? 'EUR',
+        payloadSha256,
+        filename,
+        payloadText,
+        createdById: params.createdById ?? null,
+      })
+      .returning({ id: schema.exportBatches.id });
+
+    await tx.insert(schema.exportBatchItems).values(
+      lockedInvoices.map((inv) => ({
+        batchId: batch.id,
+        workspaceId: params.workspaceId,
+        invoiceId: inv.id,
+        exportKind,
+        amountMinor: inv.invoiceTypeCode === '381' && inv.totalGrossMinor > 0n ? -inv.totalGrossMinor : inv.totalGrossMinor,
+      }))
+    );
+
+    // Pass 16: Stamp ONLY accountingExportedAt/RunId — never clobber matchStatus or steal invoices from SEPA!
+    await tx
+      .update(schema.inboundInvoices)
+      .set({
+        accountingExportedAt: new Date(),
+        accountingExportRunId: batch.id,
+      })
+      .where(inArray(schema.inboundInvoices.id, ids));
+
+    await recordAuditEvent(tx, {
+      workspaceId: params.workspaceId,
+      actorType: params.createdById ? 'human' : 'system',
+      actorId: params.createdById ?? 'system',
+      action: `export.${exportKind}`,
+      targetType: 'export_batch',
+      targetId: batch.id,
+      metadata: {
+        itemCount: records.length,
+        totalAmountMinor: totalGrossMinor.toString(),
+        sha256: payloadSha256,
+      },
+    });
+
+    return {
+      batchId: batch.id,
+      count: records.length,
+      payload: isCsv ? payloadText : records,
+      filename,
+      sha256: payloadSha256,
+    };
   });
 }
 
@@ -318,9 +438,12 @@ export async function scanUpcomingRenewalTraps(
   db: PostgresJsDatabase<typeof schema>,
   workspaceId: string,
   lookaheadDays = 60,
-  options?: { markAlerted?: boolean }
+  options?: { markAlerted?: boolean; respectCooldown?: boolean }
 ) {
   const markAlerted = options?.markAlerted ?? true;
+  // Pass 16 Fix: 7-day cooldown filter is controlled independently of markAlerted so cron jobs that
+  // defer markAlerted until dispatch succeeds NEVER disable deduplication and spam daily!
+  const respectCooldown = options?.respectCooldown ?? true;
   const todayIso = new Date().toISOString().slice(0, 10);
   const cutoffDate = new Date(Date.now() + lookaheadDays * 86_400_000).toISOString().slice(0, 10);
   const sevenDaysAgo = new Date(Date.now() - 7 * 86_400_000);
@@ -338,7 +461,7 @@ export async function scanUpcomingRenewalTraps(
         eq(schema.vendorContracts.autoRenews, true),
         gte(schema.vendorContracts.renewalDate, todayIso),
         sql`(${schema.vendorContracts.renewalDate} - (${schema.vendorContracts.noticePeriodDays} * INTERVAL '1 day')) <= ${cutoffDate}::date`,
-        markAlerted
+        respectCooldown
           ? or(
               isNull(schema.vendorContracts.lastAlertedAt),
               lte(schema.vendorContracts.lastAlertedAt, sevenDaysAgo)
@@ -368,4 +491,69 @@ export async function scanUpcomingRenewalTraps(
       cancelByDate: cancelDeadlineIso,
     };
   });
+}
+
+/** Safely purges expired demo sandbox workspaces (is_demo = true AND expires_at < NOW()). Never touches real tenants. */
+export async function purgeExpiredDemoWorkspaces(
+  db: PostgresJsDatabase<typeof schema>,
+  limit = 25
+): Promise<number> {
+  const expired = await db
+    .select({ id: schema.workspaces.id })
+    .from(schema.workspaces)
+    .where(
+      and(
+        eq(schema.workspaces.isDemo, true),
+        isNotNull(schema.workspaces.expiresAt),
+        lt(schema.workspaces.expiresAt, new Date())
+      )
+    )
+    .limit(limit);
+
+  if (expired.length === 0) return 0;
+
+  let purged = 0;
+  for (const ws of expired) {
+    try {
+      const removed = await db.transaction(async (tx) => {
+        const [eligible] = await tx.select({ id: schema.workspaces.id }).from(schema.workspaces)
+          .where(and(eq(schema.workspaces.id, ws.id), eq(schema.workspaces.isDemo, true), lt(schema.workspaces.expiresAt, new Date())))
+          .for('update', { skipLocked: true });
+        if (!eligible) return false;
+        // Explicit FK-safe teardown for expired demo sandboxes (production workspaces remain trigger-locked)
+        const periods = await tx
+          .select({ id: schema.budgetPeriods.id })
+          .from(schema.budgetPeriods)
+          .where(eq(schema.budgetPeriods.workspaceId, ws.id));
+        const periodIds = periods.map((p) => p.id);
+
+        await tx.delete(schema.auditEvents).where(eq(schema.auditEvents.workspaceId, ws.id));
+        await tx.delete(schema.threeWayMatches).where(eq(schema.threeWayMatches.workspaceId, ws.id));
+        await tx.delete(schema.exportBatchItems).where(eq(schema.exportBatchItems.workspaceId, ws.id));
+        await tx.delete(schema.exportBatches).where(eq(schema.exportBatches.workspaceId, ws.id));
+        await tx.delete(schema.inboundInvoices).where(eq(schema.inboundInvoices.workspaceId, ws.id));
+        await tx.delete(schema.receipts).where(eq(schema.receipts.workspaceId, ws.id));
+        await tx.delete(schema.spendLeases).where(eq(schema.spendLeases.workspaceId, ws.id));
+        await tx.delete(schema.purchaseOrders).where(eq(schema.purchaseOrders.workspaceId, ws.id));
+        await tx.delete(schema.requisitions).where(eq(schema.requisitions.workspaceId, ws.id));
+        if (periodIds.length > 0) {
+          await tx
+            .delete(schema.budgetLedgerLines)
+            .where(inArray(schema.budgetLedgerLines.budgetPeriodId, periodIds));
+        }
+        await tx
+          .delete(schema.budgetJournalBatches)
+          .where(eq(schema.budgetJournalBatches.workspaceId, ws.id));
+        await tx.delete(schema.budgetPeriods).where(eq(schema.budgetPeriods.workspaceId, ws.id));
+        await tx.delete(schema.vendorContracts).where(eq(schema.vendorContracts.workspaceId, ws.id));
+        await tx.delete(schema.vendors).where(eq(schema.vendors.workspaceId, ws.id));
+        await tx.delete(schema.workspaces).where(eq(schema.workspaces.id, ws.id));
+        return true;
+      });
+      if (removed) purged += 1;
+    } catch (err) {
+      console.error(`[demo-purge] failed to purge expired demo workspace ${ws.id}:`, err);
+    }
+  }
+  return purged;
 }

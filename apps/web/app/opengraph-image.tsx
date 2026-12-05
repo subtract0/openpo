@@ -1,7 +1,7 @@
 import { ImageResponse } from 'next/og';
 
 export const runtime = 'nodejs';
-export const alt = 'OpenPO — Open-Source E-Rechnung 3-Way Match, IBAN Fraud Guard & AI Agent Procurement';
+export const alt = 'OpenPO | Check invoices before payment';
 export const size = { width: 1200, height: 630 };
 export const contentType = 'image/png';
 
@@ -37,7 +37,7 @@ export default function OpenGraphImage() {
                 fontWeight: 700,
               }}
             >
-              ✓
+              PO
             </div>
             <span style={{ fontSize: '28px', fontWeight: 700, letterSpacing: '-0.02em' }}>
               openpo.dev
@@ -53,17 +53,16 @@ export default function OpenGraphImage() {
               borderRadius: '999px',
             }}
           >
-            AGPLv3 Core · MIT MCP CLI &amp; SDK
+            Invoice review
           </div>
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', maxWidth: '1000px' }}>
           <div style={{ fontSize: '54px', fontWeight: 700, lineHeight: 1.12, letterSpacing: '-0.03em' }}>
-            Stop IBAN-swap invoice fraud &amp; govern AI agent spend.
+            Catch invoice discrepancies before the payment run.
           </div>
           <div style={{ fontSize: '24px', color: '#a1a1aa', lineHeight: 1.4 }}>
-            Deterministic EN 16931 (XRechnung / ZUGFeRD 2.4) 3-way match, double-entry PostgreSQL
-            budgets, anti-smurfing MCP caps, Ed25519 Spend Leases, 8-year GoBD WORM &amp; DATEV/SEPA XML.
+            Compare purchase orders, receipts and supplier bank details. Try the workflow with a sample invoice.
           </div>
         </div>
 
@@ -78,8 +77,7 @@ export default function OpenGraphImage() {
             color: '#d4d4d8',
           }}
         >
-          <span>Free XRechnung &amp; IBAN-Fraud Checker: openpo.dev/check</span>
-          <span style={{ color: '#34d399', fontWeight: 700 }}>€0 / €139 / €369 · 100% Self-Serve</span>
+          <span>Try the invoice checker at openpo.dev/check</span>
         </div>
       </div>
     ),

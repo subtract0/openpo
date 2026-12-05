@@ -1,9 +1,13 @@
 'use client';
 
+import { storeVerifiedWorkspace, workspaceKey } from '../dashboard/workspace-storage';
 import { useEffect, useState } from 'react';
 
 interface BillingUsage {
   planTier: 'free' | 'growth' | 'scale' | 'enterprise';
+  isDemo: boolean;
+  checkoutEnabled: boolean;
+  hasActiveSubscription: boolean;
   subscriptionStatus: string;
   hasStripeCustomer: boolean;
   posUsedThisMonth: number;
@@ -16,9 +20,11 @@ export default function BillingPage() {
   const apiBase = process.env.NEXT_PUBLIC_OPENPO_API_URL ?? 'http://localhost:8787';
   const [token, setToken] = useState<string>('');
   const [usage, setUsage] = useState<BillingUsage | null>(null);
+  const [checkoutEnabled, setCheckoutEnabled] = useState(false);
+  const [ready, setReady] = useState(false);
   const [currency, setCurrency] = useState<'eur' | 'usd'>('eur');
   const [interval, setInterval] = useState<'month' | 'year'>('month');
-  const [highlightedPlan, setHighlightedPlan] = useState<'growth' | 'scale' | 'enterprise' | null>(
+  const [highlightedPlan, setHighlightedPlan] = useState<'growth' | 'scale' | null>(
     null
   );
   const [quickCompany, setQuickCompany] = useState('');
@@ -34,7 +40,7 @@ export default function BillingPage() {
         setCheckoutBanner(status);
       }
       const planParam = params.get('plan');
-      if (planParam === 'growth' || planParam === 'scale' || planParam === 'enterprise') {
+      if (planParam === 'growth' || planParam === 'scale') {
         setHighlightedPlan(planParam);
       }
       const curParam = params.get('currency');
@@ -42,19 +48,39 @@ export default function BillingPage() {
         setCurrency(curParam);
       }
     }
-    const saved =
-      typeof window !== 'undefined' ? (window.localStorage.getItem('openpo_admin_token') ?? '') : '';
-    if (!saved) return;
-    setToken(saved);
-    fetch(`${apiBase}/api/v1/finance/billing/usage`, {
-      headers: { authorization: `Bearer ${saved}` },
-    })
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
-      .then(setUsage)
-      .catch((e: Error) => setErr(e.message));
+    let ignored = false;
+    async function readBilling() {
+      const saved = window.localStorage.getItem(workspaceKey);
+      if (saved) {
+        const response = await fetch(`${apiBase}/api/v1/finance/billing/usage`, {
+          headers: { authorization: `Bearer ${saved}` },
+          cache: 'no-store',
+        });
+        if (!response.ok) throw new Error('Cannot read this workspace. Reconnect in the dashboard to manage billing.');
+        const current: BillingUsage = await response.json();
+        if (ignored) return;
+        if (current.isDemo) {
+          storeVerifiedWorkspace(saved, true);
+        } else {
+          setToken(saved);
+          setUsage(current);
+          setCheckoutEnabled(current.checkoutEnabled === true);
+          return;
+        }
+      }
+      const response = await fetch(`${apiBase}/api/v1/public/billing-status`, { cache: 'no-store' });
+      if (!response.ok) throw new Error('Billing availability could not be loaded.');
+      const current = await response.json();
+      if (!ignored) setCheckoutEnabled(current.checkoutEnabled === true);
+    }
+    void readBilling().catch((e: Error) => {
+      if (!ignored) setErr(e.message);
+    }).finally(() => { if (!ignored) setReady(true); });
+    return () => { ignored = true; };
   }, [apiBase]);
 
   async function ensureTokenOrProvision(): Promise<string> {
+    if (!checkoutEnabled) throw new Error('New subscriptions are paused.');
     if (token) return token;
     const company = quickCompany.trim();
     if (company.length < 2) {
@@ -75,7 +101,7 @@ export default function BillingPage() {
       throw new Error(signupData?.error ?? `Workspace creation failed (HTTP ${signupRes.status})`);
     }
     const adminKey = String(signupData.credentials.adminApiKey);
-    window.localStorage.setItem('openpo_admin_token', adminKey);
+    storeVerifiedWorkspace(adminKey, false);
     setToken(adminKey);
 
     // Auto-download JSON backup of keys before redirecting to Stripe so credentials are never lost
@@ -104,7 +130,7 @@ export default function BillingPage() {
     return adminKey;
   }
 
-  async function startCheckout(tier: 'growth' | 'scale' | 'enterprise') {
+  async function startCheckout(tier: 'growth' | 'scale') {
     setBusy(true);
     setErr(null);
     try {
@@ -138,11 +164,11 @@ export default function BillingPage() {
       if (res.ok && data.portalUrl) {
         window.location.href = data.portalUrl;
       } else {
-        setErr(data.error ?? 'Portal unavailable');
+        setErr('The billing portal is unavailable. Email support@openpo.dev for a subscription change or invoice.');
         setBusy(false);
       }
     } catch {
-      setErr('Portal request failed');
+      setErr('Cannot open billing management. Email support@openpo.dev for a subscription change or invoice.');
       setBusy(false);
     }
   }
@@ -157,12 +183,12 @@ export default function BillingPage() {
         <div>
           <h1 className="text-2xl font-semibold">Workspace Billing &amp; Quotas</h1>
           <p className="text-xs text-neutral-500">
-            Unlimited human &amp; agent seats · 0% FX markup · EU VAT Reverse Charge supported
+            Purchase order and budget limits per workspace
           </p>
         </div>
         <div className="flex items-center gap-4 text-xs">
           <a href="/dashboard?autostart=demo" className="font-medium text-emerald-700 underline">
-            1-Click Live Demo
+            Try the demo
           </a>
           <a href="/dashboard" className="underline">
             Back to Finance Dashboard
@@ -172,7 +198,7 @@ export default function BillingPage() {
 
       {checkoutBanner === 'success' && (
         <div className="rounded border border-emerald-300 bg-emerald-50 p-3 text-xs text-emerald-900">
-          Subscription checkout completed — plan entitlements sync automatically via Stripe webhook.
+          {usage?.hasActiveSubscription ? 'Your subscription is active.' : 'You returned from checkout. Refresh this page to check your subscription status.'}
         </div>
       )}
       {checkoutBanner === 'cancelled' && (
@@ -187,7 +213,13 @@ export default function BillingPage() {
         </div>
       )}
 
-      {!token && (
+      {ready && !checkoutEnabled && !err && (
+        <p role="status" className="rounded border bg-neutral-50 p-4 text-sm">
+          New paid subscriptions are paused. You can try the <a href="/check" className="underline">free invoice checker</a> or explore a <a href="/dashboard?autostart=demo" className="underline">sample workspace</a>.
+        </p>
+      )}
+
+      {checkoutEnabled && !token && (
         <section className="space-y-3 rounded-lg border border-emerald-300 bg-emerald-50 p-4 text-xs text-emerald-950">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -207,7 +239,7 @@ export default function BillingPage() {
               className="min-w-[260px] flex-1 rounded-md border border-emerald-400 bg-white px-3 py-2 text-xs text-neutral-900"
             />
             <span className="font-mono text-[11px] text-emerald-900">
-              Then click Growth, Scale, or Enterprise below ↓
+              Choose Growth or Scale below.
             </span>
           </div>
         </section>
@@ -233,7 +265,7 @@ export default function BillingPage() {
                 disabled={busy}
                 className="rounded border border-neutral-300 px-3 py-1.5 text-xs font-medium hover:bg-neutral-50 disabled:opacity-50"
               >
-                Manage Subscription &amp; VAT Invoices
+                Open Stripe billing portal
               </button>
             )}
           </div>
@@ -287,124 +319,32 @@ export default function BillingPage() {
         </div>
       </div>
 
-      <section className="grid gap-6 md:grid-cols-3">
-        <div
-          className={`flex flex-col justify-between space-y-4 rounded-lg p-6 ${
-            highlightedPlan === 'growth' ? 'border-2 border-emerald-600' : 'border'
-          }`}
-        >
-          <div className="space-y-2">
-            <div className="font-mono text-[11px] uppercase text-neutral-500">100% Self-Serve</div>
-            <h2 className="text-lg font-semibold">Growth</h2>
-            <p className="font-mono text-2xl font-bold">
-              {currency === 'eur'
-                ? interval === 'year'
-                  ? '€1,390/yr'
-                  : '€139/mo'
-                : interval === 'year'
-                  ? '$1,490/yr'
-                  : '$149/mo'}
-            </p>
-            <ul className="space-y-1.5 pt-2 text-xs text-neutral-700">
-              <li>• Unlimited human &amp; autonomous agent seats</li>
-              <li>• 150 POs/month &amp; 10 cost-center budgets</li>
-              <li>• Custom supplier portal domain (po.yourdomain.com)</li>
-              <li>• EN 16931 3-way match, DATEV CSV &amp; SEPA pain.001</li>
-            </ul>
-          </div>
-          <button
-            disabled={busy || usage?.planTier === 'growth'}
-            onClick={() => startCheckout('growth')}
-            className="w-full rounded bg-neutral-900 py-2 text-xs font-medium text-white hover:bg-neutral-700 disabled:opacity-50"
-          >
-            {usage?.planTier === 'growth'
-              ? 'Active Plan'
-              : token
-                ? 'Upgrade to Growth'
-                : 'Create Workspace & Subscribe →'}
-          </button>
-        </div>
-
-        <div
-          className={`flex flex-col justify-between space-y-4 rounded-lg p-6 ${
-            highlightedPlan === 'scale' || !highlightedPlan
-              ? 'border-2 border-emerald-600'
-              : 'border'
-          }`}
-        >
-          <div className="space-y-2">
-            <div className="font-mono text-[11px] font-semibold uppercase text-emerald-700">
-              100% Self-Serve · Best Value
-            </div>
-            <h2 className="text-lg font-semibold">Scale</h2>
-            <p className="font-mono text-2xl font-bold">
-              {currency === 'eur'
-                ? interval === 'year'
-                  ? '€3,690/yr'
-                  : '€369/mo'
-                : interval === 'year'
-                  ? '$3,990/yr'
-                  : '$399/mo'}
-            </p>
-            <ul className="space-y-1.5 pt-2 text-xs text-neutral-700">
-              <li>• Unlimited Purchase Orders &amp; cost-center budgets</li>
-              <li>• Multi-stage CFO approval chains &amp; RFQ comparison</li>
-              <li>• 60-day Renewal-Trap Watchdog Slack/Telegram alerts</li>
-              <li>• High-throughput MCP Streamable HTTP &amp; Ed25519 leases</li>
-            </ul>
-          </div>
-          <button
-            disabled={busy || usage?.planTier === 'scale'}
-            onClick={() => startCheckout('scale')}
-            className="w-full rounded bg-emerald-600 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-          >
-            {usage?.planTier === 'scale'
-              ? 'Active Plan'
-              : token
-                ? 'Upgrade to Scale'
-                : 'Create Workspace & Subscribe →'}
-          </button>
-        </div>
-
-        <div
-          className={`flex flex-col justify-between space-y-4 rounded-lg bg-neutral-950 p-6 text-white ${
-            highlightedPlan === 'enterprise' ? 'border-2 border-emerald-400' : 'border'
-          }`}
-        >
-          <div className="space-y-2">
-            <div className="font-mono text-[11px] uppercase text-emerald-400">
-              Commercial License + Managed SLA
-            </div>
-            <h2 className="text-lg font-semibold">Enterprise</h2>
-            <p className="font-mono text-2xl font-bold">
-              {currency === 'eur'
-                ? interval === 'year'
-                  ? '€24,900/yr'
-                  : '€2,490/mo'
-                : interval === 'year'
-                  ? '$26,900/yr'
-                  : '$2,690/mo'}
-            </p>
-            <ul className="space-y-1.5 pt-2 text-xs text-neutral-200">
-              <li>• Commercial non-AGPL / OEM license rights</li>
-              <li>• Commercial ee/ hooks (SIEM sink, ERP sync)</li>
-              <li>• Dedicated 4-business-hour EU support SLA</li>
-              <li>• Self-serve Stripe Checkout + EU VAT Reverse Charge</li>
-            </ul>
-          </div>
-          <button
-            disabled={busy || usage?.planTier === 'enterprise'}
-            onClick={() => startCheckout('enterprise')}
-            className="w-full rounded bg-emerald-500 py-2 text-xs font-semibold text-neutral-950 hover:bg-emerald-400 disabled:opacity-50"
-          >
-            {usage?.planTier === 'enterprise'
-              ? 'Active Plan'
-              : token
-                ? 'Subscribe to Enterprise'
-                : 'Create Workspace & Subscribe →'}
-          </button>
-        </div>
+      <section className="grid gap-6 md:grid-cols-2">
+        {(['growth', 'scale'] as const).map((tier) => {
+          const growth = tier === 'growth';
+          const title = growth ? 'Growth' : 'Scale';
+          const monthly = currency === 'eur' ? (growth ? 139 : 369) : (growth ? 149 : 399);
+          const amount = new Intl.NumberFormat('en', {
+            style: 'currency', currency: currency.toUpperCase(), maximumFractionDigits: 0,
+          }).format(interval === 'year' ? monthly * 10 : monthly);
+          return (
+            <article key={tier} className={`space-y-4 rounded-lg border p-6 ${highlightedPlan === tier ? 'border-emerald-700' : ''}`}>
+              <h2 className="text-lg font-semibold">{title}</h2>
+              <p className="text-2xl font-bold">{amount}<span className="text-sm font-normal"> / {interval}</span></p>
+              <p className="text-sm text-neutral-700">
+                {growth ? '150 purchase orders per month and 10 active budgets.' : 'Unlimited purchase orders and active budgets. Removes the OpenPO badge from the supplier portal.'}
+              </p>
+              {checkoutEnabled && !usage?.hasActiveSubscription && (
+                <button disabled={busy} onClick={() => startCheckout(tier)}
+                  className="rounded bg-neutral-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-50">
+                  Continue to {title} checkout
+                </button>
+              )}
+            </article>
+          );
+        })}
       </section>
+      <p className="text-xs text-neutral-600">Business subscriptions. Applicable taxes are shown at checkout. Read the <a href="/terms" className="underline">terms</a>, <a href="/privacy" className="underline">privacy notice</a> and <a href="/dpa" className="underline">data processing information</a>.</p>
     </main>
   );
 }

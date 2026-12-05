@@ -1,28 +1,13 @@
 {
   "protocol": "openpo-v2",
   "homepage": "https://openpo.dev",
-  "locales": {
-    "en": "https://openpo.dev",
-    "de": "https://openpo.dev/de"
-  },
+  "locales": { "en": "https://openpo.dev", "de": "https://openpo.dev/de" },
   "repository": "https://github.com/subtract0/openpo",
-  "license": {
-    "core": "AGPL-3.0-only",
-    "mcp_cli": "MIT",
-    "sdk": "MIT",
-    "enterprise_commercial": "self-serve via https://openpo.dev/billing?plan=enterprise"
-  },
-  "pricing_eur_monthly": {
-    "free": 0,
-    "growth": 139,
-    "scale": 369,
-    "enterprise_commercial_sla": 2490
-  },
+  "license": { "core": "AGPL-3.0-only", "mcp_cli": "MIT", "sdk": "MIT" },
   "mcp": {
     "streamable_http": "https://api.openpo.dev/v1/mcp",
-    "stdio_command": "npx -y @openpo/mcp",
-    "tools_count": 10,
-    "auth_scheme": "Bearer opo_live_*"
+    "stdio_build_instructions": "https://openpo.dev/developers",
+    "auth_scheme": "Bearer"
   },
   "public_tools": {
     "one_click_demo_ui": "https://openpo.dev/dashboard?autostart=demo",
@@ -31,10 +16,6 @@
     "einvoice_inspector_api": "https://api.openpo.dev/api/v1/public/inspect-einvoice",
     "docs_and_diagnostics": "https://openpo.dev/docs"
   },
-  "standards": {
-    "einvoice": ["EN 16931", "XRechnung 3.0", "ZUGFeRD 2.4", "Factur-X", "PO-Flip CII Generator"],
-    "sepa": "ISO 20022 pain.001.001.09",
-    "spend_leases": "Ed25519 JWT (EdDSA)"
-  },
+  "exports": { "accounting": "General CSV", "sepa": "pain.001.001.09 XML" },
   "docs": "https://openpo.dev/llms.txt"
 }

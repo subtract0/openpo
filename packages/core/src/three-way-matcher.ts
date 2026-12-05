@@ -111,6 +111,20 @@ export function validateEn16931Arithmetic(invoice: CanonicalInvoice): MatchExcep
     });
   }
 
+  // Pass 16 BR-CO-16: BT-115 (duePayableMinor) == BT-112 (gross) - BT-113 (prepaid) + BT-114 (rounding)
+  const prepaid = invoice.prepaidMinor ?? 0n;
+  const rounding = invoice.roundingMinor ?? 0n;
+  const duePayable = invoice.duePayableMinor;
+  const derivedDue = invoice.totalGrossMinor - prepaid + rounding;
+  if (duePayable !== derivedDue || (!isCreditNote && prepaid < 0n)) {
+    errors.push({
+      gate: 5,
+      code: 'EN16931_DUE_PAYABLE_MATH_MISMATCH',
+      expected: derivedDue.toString(),
+      actual: duePayable?.toString() ?? 'missing',
+    });
+  }
+
   return errors;
 }
 
@@ -167,6 +181,9 @@ export async function ingestAndRunThreeWayMatch(
           totalNetMinor: invoice.totalNetMinor,
           totalVatMinor: invoice.totalVatMinor,
           totalGrossMinor: invoice.totalGrossMinor,
+          prepaidMinor: invoice.prepaidMinor ?? 0n,
+          roundingMinor: invoice.roundingMinor ?? 0n,
+          duePayableMinor: invoice.duePayableMinor,
           rawXmlSha256: invoice.rawXmlSha256,
           wormArchiveUri,
           matchStatus: 'pending',
@@ -349,13 +366,23 @@ export async function ingestAndRunThreeWayMatch(
           actual: invoice.sellerVatId,
         });
       }
-      if (vendor.ibanHash && invoice.sellerIbanHash && vendor.ibanHash !== invoice.sellerIbanHash) {
-        exceptions.push({
-          gate: 2,
-          code: 'CRITICAL_IBAN_MISMATCH',
-          expected: vendor.ibanHash.slice(0, 12),
-          actual: invoice.sellerIbanHash.slice(0, 12),
-        });
+      if (vendor.ibanHash) {
+        if (!invoice.sellerIbanHash) {
+          // Pass 16 Fail-Closed Security Fix: missing IBAN on an invoice for an IBAN-verified vendor MUST hold
+          exceptions.push({
+            gate: 2,
+            code: 'MISSING_INVOICE_IBAN_HOLD',
+            expected: vendor.ibanHash.slice(0, 12),
+            actual: 'missing',
+          });
+        } else if (vendor.ibanHash !== invoice.sellerIbanHash) {
+          exceptions.push({
+            gate: 2,
+            code: 'CRITICAL_IBAN_MISMATCH',
+            expected: vendor.ibanHash.slice(0, 12),
+            actual: invoice.sellerIbanHash.slice(0, 12),
+          });
+        }
       }
     }
 
@@ -573,6 +600,10 @@ export async function ingestAndRunThreeWayMatch(
         totalNetMinor: invoice.totalNetMinor,
         totalVatMinor: invoice.totalVatMinor,
         totalGrossMinor: invoice.totalGrossMinor,
+        prepaidMinor: invoice.prepaidMinor ?? 0n,
+        roundingMinor: invoice.roundingMinor ?? 0n,
+        duePayableMinor: invoice.duePayableMinor,
+        matchedVendorIbanHash: outcome !== 'fail' && vendor ? vendor.ibanHash : null,
         rawXmlSha256: invoice.rawXmlSha256,
         wormArchiveUri,
         matchStatus: outcome === 'fail' ? 'exception_hold' : 'matched_auto',

@@ -22,6 +22,7 @@ import {
   encryptSensitiveField,
   isValidIanaTimezone,
   sha256Hex,
+  recordAuditEvent,
 } from '@openpo/core';
 import { generateAgentApiKey } from '../middleware/auth';
 import { GRANULAR_MCP_SCOPES } from '../mcp/security';
@@ -70,6 +71,8 @@ export function createFinanceAdminRouter(deps: {
       vendorRows,
       agentPolicies,
       agentKeys,
+      recentExports,
+      recentAuditEvents,
     ] = await Promise.all([
       db.query.workspaces.findFirst({ where: eq(schema.workspaces.id, workspaceId) }),
       db
@@ -129,7 +132,7 @@ export function createFinanceAdminRouter(deps: {
         )
         .orderBy(desc(schema.inboundInvoices.createdAt))
         .limit(50),
-      scanUpcomingRenewalTraps(db, workspaceId, 60, { markAlerted: false }),
+      scanUpcomingRenewalTraps(db, workspaceId, 60, { markAlerted: false, respectCooldown: false }),
       db
         .select({
           id: schema.vendors.id,
@@ -166,6 +169,36 @@ export function createFinanceAdminRouter(deps: {
         .where(eq(schema.apiKeys.workspaceId, workspaceId))
         .orderBy(desc(schema.apiKeys.createdAt))
         .limit(100),
+      db
+        .select({
+          id: schema.exportBatches.id,
+          exportKind: schema.exportBatches.exportKind,
+          itemCount: schema.exportBatches.itemCount,
+          totalAmountMinor: schema.exportBatches.totalAmountMinor,
+          currency: schema.exportBatches.currency,
+          payloadSha256: schema.exportBatches.payloadSha256,
+          filename: schema.exportBatches.filename,
+          createdAt: schema.exportBatches.createdAt,
+        })
+        .from(schema.exportBatches)
+        .where(eq(schema.exportBatches.workspaceId, workspaceId))
+        .orderBy(desc(schema.exportBatches.createdAt))
+        .limit(25),
+      db
+        .select({
+          id: schema.auditEvents.id,
+          actorType: schema.auditEvents.actorType,
+          actorId: schema.auditEvents.actorId,
+          action: schema.auditEvents.action,
+          targetType: schema.auditEvents.targetType,
+          targetId: schema.auditEvents.targetId,
+          reason: schema.auditEvents.reason,
+          createdAt: schema.auditEvents.createdAt,
+        })
+        .from(schema.auditEvents)
+        .where(eq(schema.auditEvents.workspaceId, workspaceId))
+        .orderBy(desc(schema.auditEvents.createdAt))
+        .limit(30),
     ]);
 
     const budgets = await db.transaction(async (tx) =>
@@ -190,6 +223,10 @@ export function createFinanceAdminRouter(deps: {
           planTier: workspace?.planTier ?? 'free',
           baseCurrency: workspace?.baseCurrency?.trim() ?? 'EUR',
           timezone: workspace?.timezone ?? 'Europe/Berlin',
+          isDemo: Boolean(workspace?.isDemo),
+          sepaExportEnabled: Boolean(workspace?.isDemo) || process.env.OPENPO_LIVE_SEPA_ENABLED !== 'false',
+          expiresAt: workspace?.expiresAt ?? null,
+          autoApproveMaxMinor: workspace?.autoApproveMaxMinor ?? 25000n,
         },
         budgets,
         pendingRequisitions: pendingReqs,
@@ -199,6 +236,8 @@ export function createFinanceAdminRouter(deps: {
         vendors: vendorRows,
         agentPolicies,
         agentKeys,
+        exportBatches: recentExports,
+        auditEvents: recentAuditEvents,
       })
     );
   });
@@ -444,7 +483,7 @@ export function createFinanceAdminRouter(deps: {
   });
 
   router.post('/api/v1/finance/vendors/:id/approve', async (c) => {
-    const { workspaceId } = c.get('admin');
+    const { workspaceId, userId } = c.get('admin');
     const vendorId = c.req.param('id');
     const body = z
       .object({
@@ -452,70 +491,109 @@ export function createFinanceAdminRouter(deps: {
         vatId: z.string().min(4).max(32).optional(),
         bic: z.string().min(8).max(11).optional(),
         paymentTermsDays: z.number().int().min(0).max(180).optional(),
+        verificationNote: z.string().max(240).optional(),
       })
       .parse(await c.req.json());
 
-    const [existing] = await db
-      .select()
-      .from(schema.vendors)
-      .where(and(eq(schema.vendors.id, vendorId), eq(schema.vendors.workspaceId, workspaceId)))
-      .limit(1);
+    return db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(schema.vendors)
+        .where(and(eq(schema.vendors.id, vendorId), eq(schema.vendors.workspaceId, workspaceId)))
+        .limit(1)
+        .for('update');
 
-    if (!existing) return c.json({ error: 'VENDOR_NOT_FOUND' }, 404);
+      if (!existing) return c.json({ error: 'VENDOR_NOT_FOUND' }, 404);
 
-    let nextIbanHash = existing.ibanHash;
-    let nextIbanEncrypted = existing.ibanEncrypted;
-    if (body.iban) {
-      const normalized = normalizeIban(body.iban);
-      if (!isValidIban(normalized)) {
-        return c.json({ error: 'INVALID_IBAN_CHECKSUM' }, 400);
+      let nextIbanHash = existing.ibanHash;
+      let nextIbanEncrypted = existing.ibanEncrypted;
+      let ibanChanged = false;
+      if (body.iban) {
+        const normalized = normalizeIban(body.iban);
+        if (!isValidIban(normalized)) {
+          return c.json({ error: 'INVALID_IBAN_CHECKSUM' }, 400);
+        }
+        const computedHash = sha256Iban(normalized);
+        ibanChanged = Boolean(existing.ibanHash && existing.ibanHash !== computedHash);
+        nextIbanHash = computedHash;
+        nextIbanEncrypted = encryptSensitiveField(normalized, deps.masterKeyHex, workspaceId);
       }
-      nextIbanHash = sha256Iban(normalized);
-      nextIbanEncrypted = encryptSensitiveField(normalized, deps.masterKeyHex, workspaceId);
-    }
 
-    if (!nextIbanHash || !nextIbanEncrypted) {
-      return c.json({ error: 'VERIFIED_IBAN_REQUIRED_FOR_APPROVAL' }, 400);
-    }
+      if (!nextIbanHash || !nextIbanEncrypted) {
+        return c.json({ error: 'VERIFIED_IBAN_REQUIRED_FOR_APPROVAL' }, 400);
+      }
 
-    const [updated] = await db
-      .update(schema.vendors)
-      .set({
-        status: 'approved',
-        ibanHash: nextIbanHash,
-        ibanEncrypted: nextIbanEncrypted,
-        ...(body.vatId !== undefined ? { vatId: body.vatId.trim().toUpperCase() } : {}),
-        ...(body.bic !== undefined ? { bic: body.bic.trim().toUpperCase() } : {}),
-        ...(body.paymentTermsDays !== undefined
-          ? { paymentTermsDays: body.paymentTermsDays }
-          : {}),
-      })
-      .where(and(eq(schema.vendors.id, vendorId), eq(schema.vendors.workspaceId, workspaceId)))
-      .returning({
-        id: schema.vendors.id,
-        legalName: schema.vendors.legalName,
-        vatId: schema.vendors.vatId,
-        status: schema.vendors.status,
-        paymentTermsDays: schema.vendors.paymentTermsDays,
+      const nextIbanVersion = ibanChanged ? existing.ibanVersion + 1 : existing.ibanVersion;
+      const [updated] = await tx
+        .update(schema.vendors)
+        .set({
+          status: 'approved',
+          ibanHash: nextIbanHash,
+          ibanEncrypted: nextIbanEncrypted,
+          ibanVersion: nextIbanVersion,
+          ...(body.vatId !== undefined ? { vatId: body.vatId.trim().toUpperCase() } : {}),
+          ...(body.bic !== undefined ? { bic: body.bic.trim().toUpperCase() } : {}),
+          ...(body.paymentTermsDays !== undefined
+            ? { paymentTermsDays: body.paymentTermsDays }
+            : {}),
+        })
+        .where(and(eq(schema.vendors.id, vendorId), eq(schema.vendors.workspaceId, workspaceId)))
+        .returning({
+          id: schema.vendors.id,
+          legalName: schema.vendors.legalName,
+          vatId: schema.vendors.vatId,
+          status: schema.vendors.status,
+          ibanVersion: schema.vendors.ibanVersion,
+          paymentTermsDays: schema.vendors.paymentTermsDays,
+        });
+
+      await recordAuditEvent(tx, {
+        workspaceId,
+        actorType: 'human',
+        actorId: userId,
+        action: ibanChanged ? 'vendor.iban_rotated' : 'vendor.approved',
+        targetType: 'vendor',
+        targetId: vendorId,
+        reason: body.verificationNote?.trim() || null,
+        metadata: {
+          legalName: updated.legalName,
+          previousIbanHashPrefix: existing.ibanHash?.slice(0, 12) ?? null,
+          newIbanHashPrefix: nextIbanHash.slice(0, 12),
+          ibanVersion: nextIbanVersion,
+        },
       });
 
-    return c.json({ vendor: { ...updated, hasVerifiedIban: true } });
+      return c.json({ vendor: { ...updated, hasVerifiedIban: true } });
+    });
   });
 
   router.post('/api/v1/finance/vendors/:id/block', async (c) => {
-    const { workspaceId } = c.get('admin');
+    const { workspaceId, userId } = c.get('admin');
     const vendorId = c.req.param('id');
-    const [updated] = await db
-      .update(schema.vendors)
-      .set({ status: 'blocked' })
-      .where(and(eq(schema.vendors.id, vendorId), eq(schema.vendors.workspaceId, workspaceId)))
-      .returning({
-        id: schema.vendors.id,
-        legalName: schema.vendors.legalName,
-        status: schema.vendors.status,
+    return db.transaction(async (tx) => {
+      const [updated] = await tx
+        .update(schema.vendors)
+        .set({ status: 'blocked' })
+        .where(and(eq(schema.vendors.id, vendorId), eq(schema.vendors.workspaceId, workspaceId)))
+        .returning({
+          id: schema.vendors.id,
+          legalName: schema.vendors.legalName,
+          status: schema.vendors.status,
+        });
+      if (!updated) return c.json({ error: 'VENDOR_NOT_FOUND' }, 404);
+
+      await recordAuditEvent(tx, {
+        workspaceId,
+        actorType: 'human',
+        actorId: userId,
+        action: 'vendor.blocked',
+        targetType: 'vendor',
+        targetId: vendorId,
+        metadata: { legalName: updated.legalName },
       });
-    if (!updated) return c.json({ error: 'VENDOR_NOT_FOUND' }, 404);
-    return c.json({ vendor: updated });
+
+      return c.json({ vendor: updated });
+    });
   });
 
   // ── PUT /api/v1/finance/agent-policies/:agentId (Self-serve spend guardrails) ──
@@ -959,6 +1037,7 @@ export function createFinanceAdminRouter(deps: {
         overrideReason: z.string().min(8).max(300),
         closePoOnMatch: z.boolean().default(true),
         confirmIbanVerifiedOutOfBand: z.boolean().default(false),
+        verifiedCallbackContact: z.string().max(160).optional(),
       })
       .parse(await c.req.json());
 
@@ -975,9 +1054,9 @@ export function createFinanceAdminRouter(deps: {
     }
   });
 
-  // ── POST /api/v1/finance/exports/sepa & /datev ────────────────────────────
+  // ── POST /api/v1/finance/exports/sepa & /datev + Immutable Batch History ──
   router.post('/api/v1/finance/exports/sepa', async (c) => {
-    const { workspaceId } = c.get('admin');
+    const { workspaceId, userId } = c.get('admin');
     const body = z
       .object({
         debtorName: z.string().min(2),
@@ -990,6 +1069,7 @@ export function createFinanceAdminRouter(deps: {
       const batch = await exportSepaBatchVerified(db, {
         workspaceId,
         masterKeyHex: deps.masterKeyHex,
+        createdById: userId,
         ...body,
       });
       return c.json(batch);
@@ -999,9 +1079,71 @@ export function createFinanceAdminRouter(deps: {
   });
 
   router.post('/api/v1/finance/exports/datev', async (c) => {
-    const { workspaceId } = c.get('admin');
-    const batch = await exportApprovedVouchersAtomic(db, { workspaceId, format: 'datev_csv' });
+    const { workspaceId, userId } = c.get('admin');
+    const batch = await exportApprovedVouchersAtomic(db, {
+      workspaceId,
+      format: 'datev_csv',
+      createdById: userId,
+    });
     return c.json(batch);
+  });
+
+  router.get('/api/v1/finance/exports', async (c) => {
+    const { workspaceId } = c.get('admin');
+    const batches = await db
+      .select({
+        id: schema.exportBatches.id,
+        exportKind: schema.exportBatches.exportKind,
+        itemCount: schema.exportBatches.itemCount,
+        totalAmountMinor: schema.exportBatches.totalAmountMinor,
+        currency: schema.exportBatches.currency,
+        payloadSha256: schema.exportBatches.payloadSha256,
+        filename: schema.exportBatches.filename,
+        createdAt: schema.exportBatches.createdAt,
+      })
+      .from(schema.exportBatches)
+      .where(eq(schema.exportBatches.workspaceId, workspaceId))
+      .orderBy(desc(schema.exportBatches.createdAt))
+      .limit(50);
+    return c.json(jsonSafe({ batches }));
+  });
+
+  router.get('/api/v1/finance/exports/:id/download', async (c) => {
+    const { workspaceId } = c.get('admin');
+    const batchId = c.req.param('id');
+    const [batch] = await db
+      .select()
+      .from(schema.exportBatches)
+      .where(
+        and(
+          eq(schema.exportBatches.id, batchId),
+          eq(schema.exportBatches.workspaceId, workspaceId)
+        )
+      )
+      .limit(1);
+    if (!batch) return c.json({ error: 'EXPORT_BATCH_NOT_FOUND' }, 404);
+    const mime =
+      batch.exportKind === 'sepa_pain001'
+        ? 'application/xml; charset=utf-8'
+        : batch.exportKind === 'accounting_json'
+          ? 'application/json; charset=utf-8'
+          : 'text/csv; charset=utf-8';
+    const safeName = batch.filename.replace(/[^A-Za-z0-9._-]+/g, '_');
+    c.header('content-type', mime);
+    c.header('content-disposition', `attachment; filename="${safeName}"`);
+    c.header('x-openpo-batch-sha256', batch.payloadSha256);
+    return c.body(batch.payloadText);
+  });
+
+  router.get('/api/v1/finance/audit-events', async (c) => {
+    const { workspaceId } = c.get('admin');
+    const events = await db
+      .select()
+      .from(schema.auditEvents)
+      .where(eq(schema.auditEvents.workspaceId, workspaceId))
+      .orderBy(desc(schema.auditEvents.createdAt))
+      .limit(100);
+    return c.json(jsonSafe({ events }));
   });
 
   // ── GET /api/v1/finance/agent-keys (List workspace keys without hashes) ───

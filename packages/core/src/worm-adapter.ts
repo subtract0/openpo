@@ -37,8 +37,24 @@ export function createWormStorageAdapter(
         if (!dest.startsWith(`${rootDir}${path.sep}`)) {
           throw new Error('WORM_INVALID_KEY_PATH');
         }
-        await fs.mkdir(path.dirname(dest), { recursive: true });
-        await fs.writeFile(dest, bytes, { flag: 'wx', mode: 0o444 });
+        await fs.mkdir(path.dirname(dest), { recursive: true, mode: 0o700 });
+        // Publish a fully written file, including on concurrent uploads. A killed
+        // writer can leave a temporary file but cannot leave a partial original.
+        const temporary = `${dest}.${crypto.randomUUID()}.tmp`;
+        try {
+          await fs.writeFile(temporary, bytes, { flag: 'wx', mode: 0o400, flush: true });
+          try {
+            await fs.link(temporary, dest);
+          } catch (err) {
+            if ((err as NodeJS.ErrnoException)?.code !== 'EEXIST') throw err;
+            const existing = await fs.readFile(dest);
+            if (crypto.createHash('sha256').update(existing).digest('hex') !== computedSha) {
+              throw new Error('WORM_KEY_COLLISION_DIFFERENT_BYTES');
+            }
+          }
+        } finally {
+          await fs.rm(temporary, { force: true });
+        }
         return `file://${dest}`;
       },
     };
@@ -62,8 +78,11 @@ export function createWormStorageAdapter(
   return {
     async putImmutable({ key, bytes, contentType, sha256Hex, retentionYears }) {
       const fullKey = key.startsWith(normalizedPrefix) ? key : `${normalizedPrefix}${key}`;
-      const retainUntil = new Date();
-      retainUntil.setUTCFullYear(retainUntil.getUTCFullYear() + retentionYears);
+      // § 14b UStG / § 147 AO retention begins at end of calendar year of issuance
+      const now = new Date();
+      const retainUntil = new Date(
+        Date.UTC(now.getUTCFullYear() + retentionYears, 11, 31, 23, 59, 59)
+      );
 
       const baseInput = {
         Bucket: cfg.bucket,

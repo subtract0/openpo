@@ -78,7 +78,6 @@ jobs:
           export PORT="8787"
 
           SEED_OUT=$(pnpm seed)
-          echo "$SEED_OUT"
           E2E_AGENT_KEY=$(echo "$SEED_OUT" | sed -n 's/^Agent API Key: //p')
           E2E_ADMIN_KEY=$(echo "$SEED_OUT" | sed -n 's/^Admin API Key: //p')
           E2E_PORTAL_TOKEN=$(echo "$SEED_OUT" | sed -n 's/^Human Portal : http:\/\/localhost:3000\/o\///p')
@@ -114,6 +113,7 @@ jobs:
             test -f migrations/0001_invariants.sql &&
             test -f migrations/0002_operational_hardening.sql &&
             test -f migrations/0003_security_invariants.sql &&
+            test -f migrations/0004_pass16_hardening.sql &&
             test ! -d src &&
             echo 'API image layout verified'
           "

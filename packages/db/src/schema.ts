@@ -51,6 +51,8 @@ export const workspaces = pgTable('workspaces', {
   priceTolBps: integer('price_tol_bps').notNull().default(100),
   qtyTolBps: integer('qty_tol_bps').notNull().default(0),
   absTolMinor: minor('abs_tol_minor').notNull().default(500n),
+  isDemo: boolean('is_demo').notNull().default(false),
+  expiresAt: timestamp('expires_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -194,6 +196,7 @@ export const vendors = pgTable(
     vatId: text('vat_id'),
     ibanHash: text('iban_hash'),
     ibanEncrypted: bytea('iban_encrypted'),
+    ibanVersion: integer('iban_version').notNull().default(1),
     bic: text('bic'),
     paymentTermsDays: integer('payment_terms_days').notNull().default(30),
     status: text('status').notNull().default('pending_onboarding'), // pending_onboarding | approved | blocked
@@ -390,6 +393,15 @@ export const inboundInvoices = pgTable(
     totalNetMinor: minor('total_net_minor').notNull(),
     totalVatMinor: minor('total_vat_minor').notNull(),
     totalGrossMinor: minor('total_gross_minor').notNull(),
+    prepaidMinor: minor('prepaid_minor').notNull().default(0n), // BT-113
+    roundingMinor: minor('rounding_minor').notNull().default(0n), // BT-114
+    duePayableMinor: minor('due_payable_minor'), // BT-115; unknown for pre-migration records
+    sepaHoldReason: text('sepa_hold_reason'),
+    matchedVendorIbanHash: text('matched_vendor_iban_hash'),
+    accountingExportedAt: timestamp('accounting_exported_at', { withTimezone: true }),
+    accountingExportRunId: uuid('accounting_export_run_id'),
+    sepaExportedAt: timestamp('sepa_exported_at', { withTimezone: true }),
+    sepaPaymentRunId: uuid('sepa_payment_run_id'),
     rawXmlSha256: text('raw_xml_sha256').notNull(),
     wormArchiveUri: text('worm_archive_uri').notNull(),
     matchStatus: text('match_status').notNull().default('pending'), // pending | matched_auto | matched_override | exception_hold | exported
@@ -442,3 +454,62 @@ export const stripeWebhookEvents = pgTable('stripe_webhook_events', {
   eventCreatedAt: timestamp('event_created_at', { withTimezone: true }).notNull(),
   processedAt: timestamp('processed_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+// 18. Immutable Re-Downloadable Export Batches (Pass 16: decoupled Accounting CSV/JSON vs SEPA pain.001)
+export const exportBatches = pgTable(
+  'export_batches',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    exportKind: text('export_kind').notNull(), // accounting_csv | accounting_json | sepa_pain001
+    itemCount: integer('item_count').notNull(),
+    totalAmountMinor: minor('total_amount_minor').notNull().default(0n),
+    currency: char('currency', { length: 3 }).notNull().default('EUR'),
+    payloadSha256: text('payload_sha256').notNull(),
+    filename: text('filename').notNull(),
+    payloadText: text('payload_text').notNull(),
+    createdById: uuid('created_by_id'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('idx_export_batches_ws_created').on(t.workspaceId, t.exportKind, t.createdAt)]
+);
+
+export const exportBatchItems = pgTable(
+  'export_batch_items',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    batchId: uuid('batch_id')
+      .notNull()
+      .references(() => exportBatches.id, { onDelete: 'cascade' }),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    invoiceId: uuid('invoice_id')
+      .notNull()
+      .references(() => inboundInvoices.id, { onDelete: 'cascade' }),
+    exportKind: text('export_kind').notNull(), // accounting_csv | accounting_json | sepa_pain001
+    amountMinor: minor('amount_minor').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('uq_export_batch_item_channel').on(t.workspaceId, t.invoiceId, t.exportKind)]
+);
+
+// 19. Append-Only Security & Governance Audit Journal (Pass 16)
+export const auditEvents = pgTable(
+  'audit_events',
+  {
+    id: bigserial('id', { mode: 'bigint' }).primaryKey(),
+    workspaceId: uuid('workspace_id').notNull(),
+    actorType: text('actor_type').notNull(), // human | agent | system | webhook
+    actorId: text('actor_id').notNull(),
+    action: text('action').notNull(),
+    targetType: text('target_type').notNull(),
+    targetId: text('target_id').notNull(),
+    reason: text('reason'),
+    metadataJson: jsonb('metadata_json').notNull().default({}),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('idx_audit_events_ws_created').on(t.workspaceId, t.createdAt)]
+);

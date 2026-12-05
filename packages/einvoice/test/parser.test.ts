@@ -199,6 +199,10 @@ describe('EN 16931 Parser Hardening Suite (Passes 1–3)', () => {
 
   it('builds a valid EN 16931 XRechnung 3.0 PO-Flip XML that round-trips cleanly through parser & inspector (Pass 15)', async () => {
     const generated = buildXRechnungCiiXml({
+      buyerAddress: {street: 'Testweg 1', city: 'Berlin', postalCode: '10115', countryCode: 'DE'},
+      sellerAddress: {street: 'Testweg 2', city: 'Bonn', postalCode: '53111', countryCode: 'DE'},
+      buyerEmail: 'buyer@example.test', sellerEmail: 'seller@example.test',
+      sellerContactName: 'Test Accounting', sellerContactPhone: '+49 30 000000',
       invoiceNumber: 'INV-2026-FLIP-01',
       issueDateIso: '2026-12-05',
       poNumber: 'PO-2026-00001',
@@ -247,6 +251,10 @@ describe('EN 16931 Parser Hardening Suite (Passes 1–3)', () => {
 
     // Swapping IBAN on PO-Flip XML triggers instant BEC fraud halt
     const fraud = buildXRechnungCiiXml({
+      buyerAddress: {street: 'Testweg 1', city: 'Berlin', postalCode: '10115', countryCode: 'DE'},
+      sellerAddress: {street: 'Testweg 2', city: 'Bonn', postalCode: '53111', countryCode: 'DE'},
+      buyerEmail: 'buyer@example.test', sellerEmail: 'seller@example.test',
+      sellerContactName: 'Test Accounting', sellerContactPhone: '+49 30 000000',
       invoiceNumber: 'INV-2026-FRAUD-01',
       issueDateIso: '2026-12-05',
       poNumber: 'PO-2026-00001',

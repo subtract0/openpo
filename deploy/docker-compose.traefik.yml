@@ -59,6 +59,8 @@ services:
       OPENPO_PUBLIC_PORTAL_BASE_URL: https://po.openpo.dev
       OPENPO_ALLOWED_ORIGINS: https://openpo.dev,https://www.openpo.dev,https://app.openpo.dev,https://po.openpo.dev
       OPENPO_ALLOWED_HOSTS: api.openpo.dev,mcp.openpo.dev
+      OPENPO_LIVE_SEPA_ENABLED: ${OPENPO_LIVE_SEPA_ENABLED:-false}
+      OPENPO_CHECKOUT_ENABLED: ${OPENPO_CHECKOUT_ENABLED:-false}
       OPENPO_ALLOW_PUBLIC_SIGNUP: ${OPENPO_ALLOW_PUBLIC_SIGNUP:-true}
     volumes:
       - openpo_worm_data:/var/lib/openpo-worm

@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or, gt } from 'drizzle-orm';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import * as schema from '@openpo/db';
 import type { McpPrincipal } from '../mcp/server';
@@ -29,16 +29,22 @@ export function generateAdminApiKey(): {
   return { rawKey, keyPrefix, keyHash };
 }
 
+function activeWorkspace() {
+  return or(eq(schema.workspaces.isDemo, false), gt(schema.workspaces.expiresAt, new Date()));
+}
+
 export function createDbBearerAuthenticator(db: PostgresJsDatabase<typeof schema>) {
   return async (token: string): Promise<McpPrincipal | null> => {
     if (!token.startsWith('opo_live_') && !token.startsWith('opo_test_')) return null;
     const keyHash = crypto.createHash('sha256').update(token, 'utf8').digest('hex');
-    const [record] = await db
-      .select()
+    const [row] = await db
+      .select({ key: schema.apiKeys, isDemo: schema.workspaces.isDemo })
       .from(schema.apiKeys)
-      .where(and(eq(schema.apiKeys.keyHash, keyHash), isNull(schema.apiKeys.revokedAt)))
+      .innerJoin(schema.workspaces, eq(schema.apiKeys.workspaceId, schema.workspaces.id))
+      .where(and(eq(schema.apiKeys.keyHash, keyHash), isNull(schema.apiKeys.revokedAt), activeWorkspace()))
       .limit(1);
-    if (!record) return null;
+    if (!row) return null;
+    const record = row.key;
 
     // Non-blocking telemetry update
     db.update(schema.apiKeys)
@@ -49,6 +55,7 @@ export function createDbBearerAuthenticator(db: PostgresJsDatabase<typeof schema
     return {
       workspaceId: record.workspaceId,
       agentId: record.agentId,
+      isDemo: row.isDemo,
       requesterType: record.requesterType as 'agent' | 'human',
       scopes: record.scopes,
     };
@@ -60,18 +67,21 @@ export function createHumanAdminAuthenticator(db: PostgresJsDatabase<typeof sche
     const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
     if (!token.startsWith('opo_admin_')) return null;
     const keyHash = crypto.createHash('sha256').update(token, 'utf8').digest('hex');
-    const [record] = await db
-      .select()
+    const [row] = await db
+      .select({ key: schema.apiKeys, isDemo: schema.workspaces.isDemo })
       .from(schema.apiKeys)
+      .innerJoin(schema.workspaces, eq(schema.apiKeys.workspaceId, schema.workspaces.id))
       .where(
         and(
           eq(schema.apiKeys.keyHash, keyHash),
           isNull(schema.apiKeys.revokedAt),
+          activeWorkspace(),
           inArray(schema.apiKeys.role, ['owner', 'finance_admin'])
         )
       )
       .limit(1);
-    if (!record) return null;
+    if (!row) return null;
+    const record = row.key;
 
     db.update(schema.apiKeys)
       .set({ lastUsedAt: new Date() })

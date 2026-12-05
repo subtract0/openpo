@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import postgres from 'postgres';
 import { drizzle } from 'drizzle-orm/postgres-js';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import * as schema from '@openpo/db';
 import { runProdMigrations } from '../../../packages/db/src/migrate-prod';
@@ -25,6 +25,7 @@ import {
   cancelPurchaseOrder,
   scanUpcomingRenewalTraps,
   markRenewalContractsAlerted,
+  purgeExpiredDemoWorkspaces,
   encryptSensitiveField,
   generateEd25519KeypairPem,
   createWormStorageAdapter,
@@ -74,6 +75,7 @@ function buildUblInvoice(params: {
   <cac:LegalMonetaryTotal>
     <cbc:TaxExclusiveAmount currencyID="EUR">${params.net}</cbc:TaxExclusiveAmount>
     <cbc:TaxInclusiveAmount currencyID="EUR">${params.gross}</cbc:TaxInclusiveAmount>
+    <cbc:PayableAmount currencyID="EUR">${params.gross}</cbc:PayableAmount>
   </cac:LegalMonetaryTotal>
   <cac:${lineTag}>
     <cbc:ID>1</cbc:ID>
@@ -109,6 +111,35 @@ describe.skipIf(!DATABASE_URL)('OpenPO v2 Live PostgreSQL Integration Suite', ()
   afterAll(async () => {
     await sqlClient?.end({ timeout: 5 });
     if (wormDir) await fs.rm(wormDir, { recursive: true, force: true });
+  });
+
+  it('upgrades a populated pre-16 ledger without assuming a payable amount or replaying historical exports', async () => {
+    const migrationDirectory = path.resolve('packages/db/migrations');
+    const before16 = (await fs.readdir(migrationDirectory)).filter((file) => /^000[0-3]_.*\.sql$/.test(file)).sort();
+    const upgrade = await fs.readFile(path.join(migrationDirectory, '0004_pass16_hardening.sql'), 'utf8');
+    const namespace = 'upgrade_' + crypto.randomUUID().replace(/-/g, '');
+    const rollback = new Error('ISOLATED_UPGRADE_COMPLETE');
+    await expect(sqlClient.begin(async (tx) => {
+      await tx.unsafe(`CREATE SCHEMA ${namespace}`);
+      await tx.unsafe(`SET LOCAL search_path TO ${namespace}, public`);
+      for (const file of before16) await tx.unsafe(await fs.readFile(path.join(migrationDirectory, file), 'utf8'));
+      const [ws] = await tx`INSERT INTO workspaces(name) VALUES ('Upgrade fixture') RETURNING id`;
+      for (const status of ['matched_auto', 'exported']) {
+        await tx`INSERT INTO inbound_invoices(workspace_id, source_format, invoice_number, issue_date, currency,
+          total_net_minor, total_vat_minor, total_gross_minor, raw_xml_sha256, worm_archive_uri, match_status)
+          VALUES (${ws.id}, 'ubl', ${status}, CURRENT_DATE, 'EUR', 10000, 1900, 11900, ${status}, 'test', ${status})`;
+      }
+      await tx.unsafe(upgrade);
+      const rows = await tx`SELECT match_status, due_payable_minor, sepa_hold_reason, matched_vendor_iban_hash
+        FROM inbound_invoices ORDER BY match_status`;
+      expect(rows.map((row) => row.match_status)).toEqual(['exported', 'matched_auto']);
+      for (const row of rows) {
+        expect(row.due_payable_minor).toBeNull();
+        expect(row.matched_vendor_iban_hash).toBeNull();
+        expect(row.sepa_hold_reason).toBe('LEGACY_PAYABLE_UNVERIFIED');
+      }
+      throw rollback;
+    })).rejects.toBe(rollback);
   });
 
   it('enforces PostgreSQL zero-sum double-entry and GoBD append-only immutability triggers', async () => {
@@ -407,15 +438,30 @@ describe.skipIf(!DATABASE_URL)('OpenPO v2 Live PostgreSQL Integration Suite', ()
       method: 'POST',
       body: fraudForm,
     });
-    expect(fraudRes.status).toBe(422);
-    const fraudParsed = (await fraudRes.json()) as { exceptions: Array<{ code: string }> };
-    expect(fraudParsed.exceptions.map((e) => e.code)).toContain('CRITICAL_IBAN_MISMATCH');
+    // Pass 16 Oracle Closure: production Supplier Portal returns neutral 202 without leaking CRITICAL_IBAN_MISMATCH
+    expect(fraudRes.status).toBe(202);
+    const fraudParsed = (await fraudRes.json()) as {
+      status: string;
+      exceptions?: unknown;
+    };
+    expect(fraudParsed.status).toBe('received');
+    expect(fraudParsed.exceptions).toBeUndefined();
 
-    // Override on IBAN fraud MUST fail without confirmIbanVerifiedOutOfBand: true
+    // Internally, the DB strictly holds the invoice with CRITICAL_IBAN_MISMATCH
     const [heldInv] = await db
       .select()
       .from(schema.inboundInvoices)
       .where(eq(schema.inboundInvoices.invoiceNumber, 'INV-FRAUD-01'));
+    expect(heldInv.matchStatus).toBe('exception_hold');
+    const [heldMatchRow] = await db
+      .select()
+      .from(schema.threeWayMatches)
+      .where(eq(schema.threeWayMatches.invoiceId, heldInv.id));
+    expect(
+      ((heldMatchRow.exceptionsJson as Array<{ code: string }>) ?? []).map((e) => e.code)
+    ).toContain('CRITICAL_IBAN_MISMATCH');
+
+    // Override on IBAN fraud MUST fail without confirmIbanVerifiedOutOfBand: true
     await expect(
       overrideHeldInvoiceMatch(db, {
         workspaceId: ws.id,
@@ -472,7 +518,7 @@ describe.skipIf(!DATABASE_URL)('OpenPO v2 Live PostgreSQL Integration Suite', ()
       method: 'POST',
       body: cleanForm,
     });
-    expect(cleanRes.status).toBe(200);
+    expect(cleanRes.status).toBe(202);
 
     // Re-serialized duplicate invoice number (extra whitespace -> different SHA-256) blocked pre-WORM with 409!
     const dupNumForm = new FormData();
@@ -549,15 +595,16 @@ describe.skipIf(!DATABASE_URL)('OpenPO v2 Live PostgreSQL Integration Suite', ()
       actualMinor: 8_000n,
     });
 
-    // 9. SEPA export wires ONLY positive INV-CLEAN-01 (€238.00), excluding matched credit note CN-VALID-01!
+    // 9. The €142.80 linked credit makes the full €238.00 unsafe to pay automatically.
     const sepaBatch = await exportSepaBatchVerified(db, {
       workspaceId: ws.id,
       masterKeyHex: masterKey,
       debtorName: 'Integration Robotics GmbH',
       debtorIban: vendorIban,
     });
-    expect(sepaBatch.count).toBe(1);
-    expect(sepaBatch.xml).toContain('<CtrlSum>238.00</CtrlSum>');
+    expect(sepaBatch.count).toBe(0);
+    expect(sepaBatch.withheld).toEqual([{ reason: 'LINKED_CREDIT_RECONCILIATION', count: 1 }]);
+    expect(sepaBatch.xml).toBe('');
     expect(sepaBatch.xml).not.toContain('CN-VALID-01');
 
     // Second SEPA export returns 0 (atomic skip-locked export)
@@ -569,13 +616,22 @@ describe.skipIf(!DATABASE_URL)('OpenPO v2 Live PostgreSQL Integration Suite', ()
     });
     expect(sepaSecond.count).toBe(0);
 
-    // DATEV export picks up the remaining matched credit note CN-VALID-01 as Soll ('S')
+    // Pass 16 Decoupled Exports: Accounting CSV picks up BOTH INV-CLEAN-01 and CN-VALID-01 (SEPA did NOT steal INV-CLEAN-01!)
     const datevBatch = await exportApprovedVouchersAtomic(db, {
       workspaceId: ws.id,
       format: 'datev_csv',
     });
-    expect(datevBatch.count).toBe(1);
-    expect(String(datevBatch.payload)).toContain('142,80;S;EUR;');
+    expect(datevBatch.count).toBe(2);
+    expect(datevBatch.batchId).toBeTruthy();
+    expect(String(datevBatch.payload)).toContain('238,00;238,00;H;EUR;');
+    expect(String(datevBatch.payload)).toContain('142,80;142,80;S;EUR;');
+
+    // Second Accounting CSV export returns 0 (no duplicate accounting export)
+    const datevSecond = await exportApprovedVouchersAtomic(db, {
+      workspaceId: ws.id,
+      format: 'datev_csv',
+    });
+    expect(datevSecond.count).toBe(0);
 
     // 10. Cancel PO #2 (with an active lease): releases €200 encumbrance & revokes lease
     const lease2 = await mintSpendLeaseForPo(db, {
@@ -1325,13 +1381,13 @@ describe.skipIf(!DATABASE_URL)('OpenPO v2 Live PostgreSQL Integration Suite', ()
       method: 'POST',
       body: invForm,
     });
-    expect(portalMatchRes.status).toBe(200);
+    expect(portalMatchRes.status).toBe(202);
     const portalMatch = (await portalMatchRes.json()) as {
-      outcome: string;
-      fast_track_payment_approved: boolean;
+      status: string;
+      reference_id: string;
     };
-    expect(portalMatch.outcome).toBe('pass');
-    expect(portalMatch.fast_track_payment_approved).toBe(true);
+    expect(portalMatch.status).toBe('received');
+    expect(portalMatch.reference_id).toBeTruthy();
 
     // Respects OPENPO_ALLOW_PUBLIC_SIGNUP=false kill-switch
     const prevFlag = process.env.OPENPO_ALLOW_PUBLIC_SIGNUP;
@@ -1466,6 +1522,10 @@ describe.skipIf(!DATABASE_URL)('OpenPO v2 Live PostgreSQL Integration Suite', ()
     // 1) PO-Flip with hijacked attacker IBAN -> Gate 2 CRITICAL_IBAN_MISMATCH fraud hold (HTTP 422)
     const attackerIban = 'DE02120300000000202051';
     const fraudFlip = buildXRechnungCiiXml({
+      buyerAddress: {street: 'Testweg 1', city: 'Berlin', postalCode: '10115', countryCode: 'DE'},
+      sellerAddress: {street: 'Testweg 2', city: 'Bonn', postalCode: '53111', countryCode: 'DE'},
+      buyerEmail: 'buyer@example.test', sellerEmail: 'seller@example.test',
+      sellerContactName: 'Test Accounting', sellerContactPhone: '+49 30 000000',
       invoiceNumber: 'FLIP-FRAUD-9001',
       issueDateIso: '2026-12-05',
       poNumber: po.po_number,
@@ -1496,16 +1556,20 @@ describe.skipIf(!DATABASE_URL)('OpenPO v2 Live PostgreSQL Integration Suite', ()
     expect(fraudUploadRes.status).toBe(422);
     const fraudUploadJson = (await fraudUploadRes.json()) as {
       outcome: string;
-      fast_track_payment_approved: boolean;
+      status: string;
       exceptions: Array<{ gate: number; code: string }>;
     };
     expect(fraudUploadJson.outcome).toBe('fail');
-    expect(fraudUploadJson.fast_track_payment_approved).toBe(false);
+    expect(fraudUploadJson.status).toBe('received_under_review');
     expect(fraudUploadJson.exceptions.some((e) => e.gate === 2 && e.code === 'CRITICAL_IBAN_MISMATCH')).toBe(true);
 
     // 2) PO-Flip with verified demo vendor IBAN -> Passes all 6 gates (HTTP 200)
     const verifiedIban = 'DE89370400440532013000';
     const validFlip = buildXRechnungCiiXml({
+      buyerAddress: {street: 'Testweg 1', city: 'Berlin', postalCode: '10115', countryCode: 'DE'},
+      sellerAddress: {street: 'Testweg 2', city: 'Bonn', postalCode: '53111', countryCode: 'DE'},
+      buyerEmail: 'buyer@example.test', sellerEmail: 'seller@example.test',
+      sellerContactName: 'Test Accounting', sellerContactPhone: '+49 30 000000',
       invoiceNumber: 'FLIP-OK-9002',
       issueDateIso: '2026-12-05',
       poNumber: po.po_number,
@@ -1536,10 +1600,10 @@ describe.skipIf(!DATABASE_URL)('OpenPO v2 Live PostgreSQL Integration Suite', ()
     expect(validUploadRes.status).toBe(200);
     const validUploadJson = (await validUploadRes.json()) as {
       outcome: string;
-      fast_track_payment_approved: boolean;
+      status: string;
     };
     expect(validUploadJson.outcome).toBe('pass');
-    expect(validUploadJson.fast_track_payment_approved).toBe(true);
+    expect(validUploadJson.status).toBe('received_verified');
 
     // 3) Export SEPA pain.001.001.09 XML -> wires ONLY verified invoice, never attacker IBAN
     const sepaRes = await app.request('/api/v1/finance/exports/sepa', {
@@ -1554,10 +1618,337 @@ describe.skipIf(!DATABASE_URL)('OpenPO v2 Live PostgreSQL Integration Suite', ()
       }),
     });
     expect(sepaRes.status).toBe(200);
-    const sepaJson = (await sepaRes.json()) as { count: number; xml: string };
+    const sepaJson = (await sepaRes.json()) as { count: number; xml: string; batchId: string };
     expect(sepaJson.count).toBe(1);
+    expect(sepaJson.batchId).toBeTruthy();
     expect(sepaJson.xml).toContain('pain.001.001.09');
     expect(sepaJson.xml).toContain(verifiedIban);
     expect(sepaJson.xml).not.toContain(attackerIban);
+  });
+
+  it('enforces Pass 16 P0 guarantees: BT-115 prepaid €19 SEPA, decoupled CSV+SEPA re-download, fail-closed IBAN, blocked-vendor halt, 7d watchdog cooldown, immutable audit & demo TTL purge', async () => {
+    const wormStorage = createWormStorageAdapter({
+      provider: 'local_fs',
+      bucket: 'local',
+      region: 'local',
+      localDir: wormDir,
+    });
+    const app = createOpenPoApp({
+      db,
+      wormStorage,
+      leasePrivateKeyPem: keypair.privateKey,
+      masterKeyHex: masterKey,
+      eeStatus: { mode: 'community_agpl', features: [] },
+      allowedOrigins: 'http://localhost:3000',
+      appBaseUrl: 'http://localhost:3000',
+    });
+
+    // 1. Create a real production workspace via public signup
+    const wsRes = await app.request('/api/v1/public/workspaces', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        companyName: 'Pass16 Audit Proof GmbH',
+        baseCurrency: 'EUR',
+        timezone: 'Europe/Berlin',
+        seedStarterData: true,
+        seedDemoWalkthrough: false,
+      }),
+    });
+    expect(wsRes.status).toBe(201);
+    const wsCreated = (await wsRes.json()) as {
+      workspace: { id: string; isDemo: boolean };
+      credentials: { adminApiKey: string };
+    };
+    expect(wsCreated.workspace.isDemo).toBe(false);
+    const authHeaders = {
+      authorization: `Bearer ${wsCreated.credentials.adminApiKey}`,
+      'content-type': 'application/json',
+    };
+
+    // 2. Create & approve verified vendor + issue PO (€100 net) + log full receipt
+    const verifiedIban = 'DE89370400440532013000';
+    const vendorRes = await app.request('/api/v1/finance/vendors', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        legalName: 'Prepaid Supplier GmbH',
+        portalEmail: 'ar@prepaid-supplier.example',
+        vatId: 'DE298765432',
+        iban: verifiedIban,
+        approveImmediately: true,
+      }),
+    });
+    expect(vendorRes.status).toBe(201);
+    const { vendor } = (await vendorRes.json()) as { vendor: { id: string } };
+
+    const poRes = await app.request('/api/v1/finance/pos', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        costCenterCode: 'GENERAL',
+        vendorId: vendor.id,
+        justification: 'Prepaid milestone order',
+        lines: [{ description: 'Milestone 1', qtyMicro: '1000000', unitPriceMinor: '10000' }],
+      }),
+    });
+    expect(poRes.status).toBe(201);
+    const po = (await poRes.json()) as { poId: string; poNumber: string; supplierPortalToken: string };
+
+    const recRes = await app.request(`/api/v1/finance/pos/${po.poId}/receive`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ deliveryNoteRef: 'DN-P16-1' }),
+    });
+    expect(recRes.status).toBe(200);
+
+    // 3. Fail-closed check: invoice OMITTING IBAN must be placed on exception_hold (MISSING_INVOICE_IBAN_HOLD)
+    const noIbanCii = `<?xml version="1.0" encoding="UTF-8"?>
+<rsm:CrossIndustryInvoice xmlns:rsm="urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100"
+  xmlns:ram="urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100"
+  xmlns:udt="urn:un:unece:uncefact:data:standard:UnqualifiedDataType:100">
+  <rsm:ExchangedDocument>
+    <ram:ID>INV-NO-IBAN-01</ram:ID>
+    <ram:TypeCode>380</ram:TypeCode>
+    <ram:IssueDateTime><udt:DateTimeString format="102">20261205</udt:DateTimeString></ram:IssueDateTime>
+  </rsm:ExchangedDocument>
+  <rsm:SupplyChainTradeTransaction>
+    <ram:IncludedSupplyChainTradeLineItem>
+      <ram:AssociatedDocumentLineDocument><ram:LineID>1</ram:LineID></ram:AssociatedDocumentLineDocument>
+      <ram:SpecifiedTradeProduct><ram:Name>Milestone 1</ram:Name></ram:SpecifiedTradeProduct>
+      <ram:SpecifiedLineTradeAgreement>
+        <ram:BuyerOrderReferencedDocument><ram:LineID>1</ram:LineID></ram:BuyerOrderReferencedDocument>
+        <ram:NetPriceProductTradePrice><ram:ChargeAmount>100.00</ram:ChargeAmount></ram:NetPriceProductTradePrice>
+      </ram:SpecifiedLineTradeAgreement>
+      <ram:SpecifiedLineTradeDelivery><ram:BilledQuantity unitCode="C62">1</ram:BilledQuantity></ram:SpecifiedLineTradeDelivery>
+      <ram:SpecifiedLineTradeSettlement>
+        <ram:SpecifiedTradeSettlementLineMonetarySummation><ram:LineTotalAmount>100.00</ram:LineTotalAmount></ram:SpecifiedTradeSettlementLineMonetarySummation>
+      </ram:SpecifiedLineTradeSettlement>
+    </ram:IncludedSupplyChainTradeLineItem>
+    <ram:ApplicableHeaderTradeAgreement>
+      <ram:SellerTradeParty>
+        <ram:Name>Prepaid Supplier GmbH</ram:Name>
+        <ram:PostalTradeAddress><ram:CountryID>DE</ram:CountryID></ram:PostalTradeAddress>
+        <ram:SpecifiedTaxRegistration><ram:ID schemeID="VA">DE298765432</ram:ID></ram:SpecifiedTaxRegistration>
+      </ram:SellerTradeParty>
+      <ram:BuyerTradeParty>
+        <ram:Name>Pass16 Audit Proof GmbH</ram:Name>
+        <ram:PostalTradeAddress><ram:CountryID>DE</ram:CountryID></ram:PostalTradeAddress>
+      </ram:BuyerTradeParty>
+      <ram:BuyerOrderReferencedDocument><ram:IssuerAssignedID>${po.poNumber}</ram:IssuerAssignedID></ram:BuyerOrderReferencedDocument>
+    </ram:ApplicableHeaderTradeAgreement>
+    <ram:ApplicableHeaderTradeSettlement>
+      <ram:InvoiceCurrencyCode>EUR</ram:InvoiceCurrencyCode>
+      <ram:SpecifiedTradeSettlementHeaderMonetarySummation>
+        <ram:TaxBasisTotalAmount>100.00</ram:TaxBasisTotalAmount>
+        <ram:TaxTotalAmount currencyID="EUR">19.00</ram:TaxTotalAmount>
+        <ram:GrandTotalAmount>119.00</ram:GrandTotalAmount>
+        <ram:DuePayableAmount>119.00</ram:DuePayableAmount>
+      </ram:SpecifiedTradeSettlementHeaderMonetarySummation>
+    </ram:ApplicableHeaderTradeSettlement>
+  </rsm:SupplyChainTradeTransaction>
+</rsm:CrossIndustryInvoice>`;
+    const noIbanParsed = await parseEn16931Document(Buffer.from(noIbanCii, 'utf8'), 'application/xml');
+    const noIbanMatch = await ingestAndRunThreeWayMatch(db, {
+      workspaceId: wsCreated.workspace.id,
+      invoice: noIbanParsed,
+      wormArchiveUri: 'file:///tmp/no-iban-test',
+      poNumberHint: po.poNumber,
+    });
+    expect(noIbanMatch.outcome).toBe('fail');
+    expect(noIbanMatch.exceptions.some((e) => e.code === 'MISSING_INVOICE_IBAN_HOLD')).toBe(true);
+
+    // 4. Prepaid €119 gross - €100 prepaid = €19 due -> Accounting CSV FIRST, then SEPA SECOND -> BOTH export & SEPA wires €19.00!
+    const prepaidCii = `<?xml version="1.0" encoding="UTF-8"?>
+<rsm:CrossIndustryInvoice xmlns:rsm="urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100"
+  xmlns:ram="urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100"
+  xmlns:udt="urn:un:unece:uncefact:data:standard:UnqualifiedDataType:100">
+  <rsm:ExchangedDocument>
+    <ram:ID>INV-PREPAID-19-LIVE</ram:ID>
+    <ram:TypeCode>380</ram:TypeCode>
+    <ram:IssueDateTime><udt:DateTimeString format="102">20261205</udt:DateTimeString></ram:IssueDateTime>
+  </rsm:ExchangedDocument>
+  <rsm:SupplyChainTradeTransaction>
+    <ram:IncludedSupplyChainTradeLineItem>
+      <ram:AssociatedDocumentLineDocument><ram:LineID>1</ram:LineID></ram:AssociatedDocumentLineDocument>
+      <ram:SpecifiedTradeProduct><ram:Name>Milestone 1</ram:Name></ram:SpecifiedTradeProduct>
+      <ram:SpecifiedLineTradeAgreement>
+        <ram:BuyerOrderReferencedDocument><ram:LineID>1</ram:LineID></ram:BuyerOrderReferencedDocument>
+        <ram:NetPriceProductTradePrice><ram:ChargeAmount>100.00</ram:ChargeAmount></ram:NetPriceProductTradePrice>
+      </ram:SpecifiedLineTradeAgreement>
+      <ram:SpecifiedLineTradeDelivery><ram:BilledQuantity unitCode="C62">1</ram:BilledQuantity></ram:SpecifiedLineTradeDelivery>
+      <ram:SpecifiedLineTradeSettlement>
+        <ram:SpecifiedTradeSettlementLineMonetarySummation><ram:LineTotalAmount>100.00</ram:LineTotalAmount></ram:SpecifiedTradeSettlementLineMonetarySummation>
+      </ram:SpecifiedLineTradeSettlement>
+    </ram:IncludedSupplyChainTradeLineItem>
+    <ram:ApplicableHeaderTradeAgreement>
+      <ram:SellerTradeParty>
+        <ram:Name>Prepaid Supplier GmbH</ram:Name>
+        <ram:PostalTradeAddress><ram:CountryID>DE</ram:CountryID></ram:PostalTradeAddress>
+        <ram:SpecifiedTaxRegistration><ram:ID schemeID="VA">DE298765432</ram:ID></ram:SpecifiedTaxRegistration>
+      </ram:SellerTradeParty>
+      <ram:BuyerTradeParty>
+        <ram:Name>Pass16 Audit Proof GmbH</ram:Name>
+        <ram:PostalTradeAddress><ram:CountryID>DE</ram:CountryID></ram:PostalTradeAddress>
+      </ram:BuyerTradeParty>
+      <ram:BuyerOrderReferencedDocument><ram:IssuerAssignedID>${po.poNumber}</ram:IssuerAssignedID></ram:BuyerOrderReferencedDocument>
+    </ram:ApplicableHeaderTradeAgreement>
+    <ram:ApplicableHeaderTradeSettlement>
+      <ram:InvoiceCurrencyCode>EUR</ram:InvoiceCurrencyCode>
+      <ram:SpecifiedTradeSettlementPaymentMeans>
+        <ram:TypeCode>58</ram:TypeCode>
+        <ram:PayeePartyCreditorFinancialAccount><ram:IBANID>${verifiedIban}</ram:IBANID></ram:PayeePartyCreditorFinancialAccount>
+      </ram:SpecifiedTradeSettlementPaymentMeans>
+      <ram:SpecifiedTradeSettlementHeaderMonetarySummation>
+        <ram:TaxBasisTotalAmount>100.00</ram:TaxBasisTotalAmount>
+        <ram:TaxTotalAmount currencyID="EUR">19.00</ram:TaxTotalAmount>
+        <ram:GrandTotalAmount>119.00</ram:GrandTotalAmount>
+        <ram:TotalPrepaidAmount>100.00</ram:TotalPrepaidAmount>
+        <ram:DuePayableAmount>19.00</ram:DuePayableAmount>
+      </ram:SpecifiedTradeSettlementHeaderMonetarySummation>
+    </ram:ApplicableHeaderTradeSettlement>
+  </rsm:SupplyChainTradeTransaction>
+</rsm:CrossIndustryInvoice>`;
+    const prepaidForm = new FormData();
+    prepaidForm.append('invoice', new File([prepaidCii], 'prepaid.xml', { type: 'application/xml' }));
+    const prepaidUpRes = await app.request(`/portal/o/${po.supplierPortalToken}/invoices`, {
+      method: 'POST',
+      body: prepaidForm,
+    });
+    expect(prepaidUpRes.status).toBe(202);
+
+    // Export Accounting CSV FIRST
+    const csvRes = await app.request('/api/v1/finance/exports/datev', {
+      method: 'POST',
+      headers: authHeaders,
+    });
+    expect(csvRes.status).toBe(200);
+    const csvJson = (await csvRes.json()) as { count: number; batchId: string; payload: string; sha256: string };
+    expect(csvJson.count).toBe(1);
+    expect(csvJson.payload).toContain('119,00;19,00;H;EUR;');
+
+    const previousLiveSepa = process.env.OPENPO_LIVE_SEPA_ENABLED;
+    try {
+      process.env.OPENPO_LIVE_SEPA_ENABLED = 'false';
+      await expect(exportSepaBatchVerified(db, {
+        workspaceId: wsCreated.workspace.id, masterKeyHex: masterKey,
+        debtorName: 'Pass16 test', debtorIban: verifiedIban,
+      })).rejects.toThrow('LIVE_SEPA_EXPORT_PAUSED');
+    } finally {
+      if (previousLiveSepa === undefined) delete process.env.OPENPO_LIVE_SEPA_ENABLED;
+      else process.env.OPENPO_LIVE_SEPA_ENABLED = previousLiveSepa;
+    }
+    const [[beforePayment], [beforeVendor]] = await Promise.all([
+      db.select().from(schema.inboundInvoices).where(and(eq(schema.inboundInvoices.workspaceId, wsCreated.workspace.id), eq(schema.inboundInvoices.invoiceNumber, 'INV-PREPAID-19-LIVE'))),
+      db.select().from(schema.vendors).where(eq(schema.vendors.id, vendor.id)),
+    ]);
+    const payout = () => exportSepaBatchVerified(db, {
+      workspaceId: wsCreated.workspace.id, masterKeyHex: masterKey, debtorName: 'Test AG', debtorIban: verifiedIban,
+    });
+    await db.update(schema.vendors).set({ status: 'blocked' }).where(eq(schema.vendors.id, vendor.id));
+    await expect(payout()).rejects.toThrow('VENDOR_NOT_APPROVED_FOR_PAYOUT');
+    await db.update(schema.vendors).set({ status: 'approved', ibanHash: sha256Iban('DE44500105175407324931') }).where(eq(schema.vendors.id, vendor.id));
+    await expect(payout()).rejects.toThrow('VENDOR_IBAN_CHANGED_AFTER_MATCH');
+    await db.update(schema.vendors).set({ ibanHash: beforeVendor.ibanHash }).where(eq(schema.vendors.id, vendor.id));
+    await db.update(schema.inboundInvoices).set({ matchedVendorIbanHash: null }).where(eq(schema.inboundInvoices.id, beforePayment.id));
+    await expect(payout()).rejects.toThrow('VENDOR_IBAN_CHANGED_AFTER_MATCH');
+    await db.update(schema.inboundInvoices).set({ matchedVendorIbanHash: beforePayment.matchedVendorIbanHash }).where(eq(schema.inboundInvoices.id, beforePayment.id));
+
+    // Export SEPA SECOND -> MUST STILL export the exact same invoice with €19.00 (NOT €119.00, NOT 0!)
+    const sepaRes = await app.request('/api/v1/finance/exports/sepa', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        debtorName: 'Pass16 Audit Proof GmbH',
+        debtorIban: 'DE44500105175407324931',
+      }),
+    });
+    expect(sepaRes.status).toBe(200);
+    const sepaJson = (await sepaRes.json()) as { count: number; batchId: string; xml: string; sha256: string };
+    expect(sepaJson.count).toBe(1);
+    expect((await payout()).count).toBe(0);
+    expect(sepaJson.xml).toContain('<InstdAmt Ccy="EUR">19.00</InstdAmt>');
+    expect(sepaJson.xml).not.toContain('>119.00<');
+
+    // Re-download persisted SEPA batch byte-for-byte
+    const dlRes = await app.request(`/api/v1/finance/exports/${sepaJson.batchId}/download`, {
+      headers: { authorization: authHeaders.authorization },
+    });
+    expect(dlRes.status).toBe(200);
+    expect(dlRes.headers.get('x-openpo-batch-sha256')).toBe(sepaJson.sha256);
+    expect(await dlRes.text()).toBe(sepaJson.xml);
+
+    // 5. Renewal Watchdog 7-day cooldown when respectCooldown=true & markAlerted=false
+    const renewalDate = new Date(Date.now() + 40 * 86_400_000).toISOString().slice(0, 10);
+    await db.insert(schema.vendorContracts).values({
+      workspaceId: wsCreated.workspace.id,
+      vendorId: vendor.id,
+      annualValueMinor: 500_000n,
+      renewalDate,
+      noticePeriodDays: 30,
+      autoRenews: true,
+    });
+    const firstScan = await scanUpcomingRenewalTraps(db, wsCreated.workspace.id, 60, {
+      respectCooldown: true,
+      markAlerted: false,
+    });
+    expect(firstScan.length).toBe(1);
+    await markRenewalContractsAlerted(db, wsCreated.workspace.id, [firstScan[0].contractId]);
+    // Immediately scanning again with markAlerted:false MUST respect 7-day cooldown (0 traps!)
+    const secondScan = await scanUpcomingRenewalTraps(db, wsCreated.workspace.id, 60, {
+      respectCooldown: true,
+      markAlerted: false,
+    });
+    expect(secondScan.length).toBe(0);
+
+    // 6. Append-only audit_events check: events exist & DELETE is blocked by PG trigger
+    const auditRes = await app.request('/api/v1/finance/audit-events', {
+      headers: { authorization: authHeaders.authorization },
+    });
+    expect(auditRes.status).toBe(200);
+    const { events } = (await auditRes.json()) as { events: Array<{ action: string }> };
+    expect(events.some((e) => e.action === 'export.sepa_pain001')).toBe(true);
+    await expect(
+      db.delete(schema.auditEvents).where(eq(schema.auditEvents.workspaceId, wsCreated.workspace.id))
+    ).rejects.toThrow();
+
+    // 7. Expired Demo TTL Purge deletes expired demo cleanly while refusing billing checkout on demo
+    const demoRes = await app.request('/api/v1/public/workspaces', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        companyName: 'Ephemeral Demo GmbH',
+        seedDemoWalkthrough: true,
+      }),
+    });
+    expect(demoRes.status).toBe(201);
+    const demoBody = (await demoRes.json()) as {
+      workspace: { id: string; isDemo: boolean };
+      credentials: { adminApiKey: string };
+    };
+    expect(demoBody.workspace.isDemo).toBe(true);
+
+    // Demo workspace cannot trigger Stripe Checkout
+    const badBillRes = await app.request('/api/v1/finance/billing/checkout', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${demoBody.credentials.adminApiKey}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ tier: 'growth', interval: 'month', currency: 'eur' }),
+    });
+    expect(badBillRes.status).toBe(409);
+
+    // Backdate demo expiry -> purgeExpiredDemoWorkspaces cleans it up completely!
+    await db
+      .update(schema.workspaces)
+      .set({ expiresAt: new Date(Date.now() - 60_000) })
+      .where(eq(schema.workspaces.id, demoBody.workspace.id));
+    const purged = await purgeExpiredDemoWorkspaces(db, 10);
+    expect(purged).toBeGreaterThanOrEqual(1);
+    const gone = await db.query.workspaces.findFirst({
+      where: eq(schema.workspaces.id, demoBody.workspace.id),
+    });
+    expect(gone).toBeUndefined();
   });
 });

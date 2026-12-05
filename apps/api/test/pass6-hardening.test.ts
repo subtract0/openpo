@@ -158,8 +158,6 @@ describe('OpenPO v2 API Pass 6 Hardening Suite', () => {
     const health = (await healthRes.json()) as { ok: boolean; edition: string; version: string };
     expect(health).toEqual({
       ok: true,
-      edition: 'community_agpl',
-      ee_features: [],
       version: '2.0.0',
     });
 

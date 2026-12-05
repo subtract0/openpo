@@ -58,6 +58,8 @@ export {
   verifyAuthorizedApprover,
   scanUpcomingRenewalTraps,
   markRenewalContractsAlerted,
+  recordAuditEvent,
+  purgeExpiredDemoWorkspaces,
 } from './hardened-services';
 
 // 7. Single-use Ed25519 Spend Leases

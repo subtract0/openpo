@@ -1,7 +1,12 @@
 import postgres from 'postgres';
+import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import * as schema from '@openpo/db';
-import { markRenewalContractsAlerted, scanUpcomingRenewalTraps } from '@openpo/core';
+import {
+  markRenewalContractsAlerted,
+  purgeExpiredDemoWorkspaces,
+  scanUpcomingRenewalTraps,
+} from '@openpo/core';
 import { sendWorkspaceAlert } from '../services/notifier';
 
 async function runWatchdog() {
@@ -16,20 +21,29 @@ async function runWatchdog() {
   const db = drizzle(sqlClient, { schema });
 
   try {
+    const purgedDemos = await purgeExpiredDemoWorkspaces(db, 100);
+    if (purgedDemos > 0) {
+      console.log(`[renewal-watchdog] purged ${purgedDemos} expired demo sandbox workspace(s).`);
+    }
+
     const allWorkspaces = await db
       .select({
         id: schema.workspaces.id,
         name: schema.workspaces.name,
         currency: schema.workspaces.baseCurrency,
       })
-      .from(schema.workspaces);
+      .from(schema.workspaces)
+      .where(eq(schema.workspaces.isDemo, false));
 
     let totalAlerts = 0;
     let failedWorkspaces = 0;
     for (const ws of allWorkspaces) {
       try {
-        // Scan without mutating lastAlertedAt first so failed/unconfigured dispatches never silence alerts
-        const traps = await scanUpcomingRenewalTraps(db, ws.id, 60, { markAlerted: false });
+        // Respect 7-day cooldown while deferring lastAlertedAt stamp until dispatch succeeds
+        const traps = await scanUpcomingRenewalTraps(db, ws.id, 60, {
+          respectCooldown: true,
+          markAlerted: false,
+        });
         if (traps.length === 0) continue;
 
         const sent = await sendWorkspaceAlert(db, {

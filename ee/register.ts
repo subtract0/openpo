@@ -32,30 +32,26 @@ export async function registerEnterprise(
   claims: EeClaimsContract
 ): Promise<void> {
   if (registry.hasFeature('audit_sink') && process.env.OPENPO_SIEM_WEBHOOK_URL) {
+    const sinkUrl = process.env.OPENPO_SIEM_WEBHOOK_URL;
+    if (!sinkUrl.startsWith('https://')) {
+      throw new Error('OPENPO_SIEM_WEBHOOK_URL_MUST_USE_HTTPS');
+    }
     registry.auditSinks.push({
       async emit(event) {
-        await fetch(process.env.OPENPO_SIEM_WEBHOOK_URL!, {
+        const res = await fetch(sinkUrl, {
           method: 'POST',
           headers: {
             'content-type': 'application/json',
             'x-openpo-org': claims.sub,
           },
+          signal: AbortSignal.timeout(10_000),
           body: JSON.stringify(event),
         });
+        if (!res.ok) {
+          throw new Error(`SIEM_WEBHOOK_DELIVERY_FAILED:${res.status}`);
+        }
       },
     });
   }
-
-  if (registry.hasFeature('erp_sync')) {
-    registry.erpExporters.set('datev_uo', {
-      target: 'datev_uo',
-      async pushVouchers(workspaceId, vouchers) {
-        // Production hook: OAuth2 push to DATEV Unternehmen Online / NetSuite RESTlet
-        return {
-          synced: vouchers.length,
-          batchRef: `ee-datev-${workspaceId.slice(0, 8)}-${Date.now()}`,
-        };
-      },
-    });
-  }
+  // Note: ERP sync exporters are only registered once backed by receipt-verified production transports.
 }

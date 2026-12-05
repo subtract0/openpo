@@ -46,6 +46,7 @@ function buildCleanXRechnungUbl(poNumber: string): string {
   <cac:LegalMonetaryTotal>
     <cbc:TaxExclusiveAmount currencyID="EUR">200.00</cbc:TaxExclusiveAmount>
     <cbc:TaxInclusiveAmount currencyID="EUR">238.00</cbc:TaxInclusiveAmount>
+    <cbc:PayableAmount currencyID="EUR">238.00</cbc:PayableAmount>
   </cac:LegalMonetaryTotal>
   <cac:InvoiceLine>
     <cbc:ID>1</cbc:ID>
@@ -107,6 +108,7 @@ function buildZugferdCiiXml(poNumber: string): string {
         <ram:TaxBasisTotalAmount>199.00</ram:TaxBasisTotalAmount>
         <ram:TaxTotalAmount currencyID="EUR">37.81</ram:TaxTotalAmount>
         <ram:GrandTotalAmount>236.81</ram:GrandTotalAmount>
+        <ram:DuePayableAmount>236.81</ram:DuePayableAmount>
       </ram:SpecifiedTradeSettlementHeaderMonetarySummation>
     </ram:ApplicableHeaderTradeSettlement>
   </rsm:SupplyChainTradeTransaction>
@@ -118,6 +120,7 @@ function buildFraudIbanSwapUbl(poNumber: string): string {
   return buildCleanXRechnungUbl(poNumber)
     .replace('XR-2026-1001', 'XR-2026-FRAUD-99')
     .replace(VENDOR_IBAN, ATTACKER_IBAN)
+    .replace('<cbc:PayableAmount currencyID="EUR">238.00', '<cbc:PayableAmount currencyID="EUR">297.50')
     .replace(
       '<cbc:PriceAmount currencyID="EUR">20.00</cbc:PriceAmount>',
       '<cbc:PriceAmount currencyID="EUR">25.00</cbc:PriceAmount>'

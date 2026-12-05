@@ -281,6 +281,8 @@ describe('OpenPO v2 Hardening Regression Suite (Passes 1–6)', () => {
       totalNetMinor: 20_000n,
       totalVatMinor: 3_800n,
       totalGrossMinor: 23_800n,
+      prepaidMinor: 0n, roundingMinor: 0n, duePayableMinor: 23_800n,
+      sellerPostalCountry: 'DE', buyerPostalCountry: 'DE',
       rawXmlSha256: 'sha',
       lines: [
         {
@@ -411,16 +413,27 @@ describe('OpenPO v2 Hardening Regression Suite (Passes 1–6)', () => {
         retentionYears: 8,
       });
       expect(uri.startsWith('file://')).toBe(true);
-      // Second identical write must fail with EEXIST (immutable first-write wins)
+      // Identical retry bytes succeed idempotently (safe recovery after transient DB failure)
+      const uriRetry = await adapter.putImmutable({
+        key: 'ws-1/inv.xml',
+        bytes,
+        contentType: 'application/xml',
+        sha256Hex: sha,
+        retentionYears: 8,
+      });
+      expect(uriRetry).toBe(uri);
+      // Overwriting with different bytes must be rejected (immutable first-write wins)
+      const tampered = new Uint8Array(Buffer.from('<Invoice tampered="1"/>', 'utf8'));
+      const tamperedSha = crypto.createHash('sha256').update(tampered).digest('hex');
       await expect(
         adapter.putImmutable({
           key: 'ws-1/inv.xml',
-          bytes,
+          bytes: tampered,
           contentType: 'application/xml',
-          sha256Hex: sha,
+          sha256Hex: tamperedSha,
           retentionYears: 8,
         })
-      ).rejects.toThrow();
+      ).rejects.toThrow('WORM_KEY_COLLISION_DIFFERENT_BYTES');
       // Path traversal must be rejected
       await expect(
         adapter.putImmutable({

@@ -552,7 +552,7 @@ function buildScopedMcpServer(deps: McpRouterDeps, principal: McpPrincipal): Mcp
       }
 
       const sha = crypto.createHash('sha256').update(bytes).digest('hex');
-      const wormUri = await deps.wormStorage.putImmutable({
+      const wormUri = principal.isDemo ? `demo-mem://sha256/${sha}` : await deps.wormStorage.putImmutable({
         key: `${principal.workspaceId}/${canonical.issueDate}/${sha}`,
         bytes,
         contentType: mime_type,
@@ -578,12 +578,12 @@ function buildScopedMcpServer(deps: McpRouterDeps, principal: McpPrincipal): Mcp
     }
   );
 
-  // ── Tool 8: voucher_export_approved (Pass 1/4: atomic FOR UPDATE SKIP LOCKED) ─
+  // ── Tool 8: voucher_export_approved (Pass 1/4/16: decoupled Accounting CSV/JSON vs SEPA pain.001) ─
   server.tool(
     'voucher_export_approved',
-    'Exports matched, audit-ready payables to DATEV CSV, verified EUR SEPA pain.001.001.09 XML, JSON, or licensed Enterprise ERP hook atomically.',
+    'Exports matched, audit-ready payables to Accounting CSV, verified EUR SEPA pain.001.001.09 XML, or JSON atomically into immutable re-downloadable batches. Accounting and SEPA channels are decoupled so neither steals invoices from the other.',
     {
-      format: z.enum(['datev_csv', 'sepa_pain001', 'json', 'ee_erp_push']).default('datev_csv'),
+      format: z.enum(['datev_csv', 'sepa_pain001', 'json']).default('datev_csv'),
       limit: z.number().int().min(1).max(200).default(50),
       debtor_name: z.string().min(2).optional(),
       debtor_iban: z.string().min(15).optional(),
@@ -608,70 +608,6 @@ function buildScopedMcpServer(deps: McpRouterDeps, principal: McpPrincipal): Mcp
         return okTool(batch);
       }
 
-      if (format === 'ee_erp_push') {
-        const hook = eeRegistry.erpExporters.get('datev_uo');
-        if (!hook) return okTool({ error: 'EE_LICENSE_REQUIRED', feature: 'erp_sync' });
-
-        const pushed = await db.transaction(async (tx) => {
-          const locked = await tx
-            .select()
-            .from(schema.inboundInvoices)
-            .where(
-              and(
-                eq(schema.inboundInvoices.workspaceId, principal.workspaceId),
-                inArray(schema.inboundInvoices.matchStatus, ['matched_auto', 'matched_override'])
-              )
-            )
-            .orderBy(asc(schema.inboundInvoices.createdAt))
-            .limit(limit)
-            .for('update', { skipLocked: true });
-
-          if (locked.length === 0) return { synced: 0, batchRef: '' };
-
-          const poIds = locked.map((i) => i.matchedPoId).filter((x): x is string => Boolean(x));
-          const vendorIds = locked.map((i) => i.vendorId).filter((x): x is string => Boolean(x));
-          const [pos, vends] = await Promise.all([
-            poIds.length
-              ? tx.select().from(schema.purchaseOrders).where(inArray(schema.purchaseOrders.id, poIds))
-              : [],
-            vendorIds.length
-              ? tx.select().from(schema.vendors).where(inArray(schema.vendors.id, vendorIds))
-              : [],
-          ]);
-          const poMap = new Map(pos.map((p) => [p.id, p]));
-          const vendorMap = new Map(vends.map((v) => [v.id, v]));
-
-          const vouchers = locked.map((inv) => ({
-            invoiceId: inv.id,
-            workspaceId: principal.workspaceId,
-            poNumber: inv.matchedPoId ? (poMap.get(inv.matchedPoId)?.poNumber ?? '') : '',
-            vendorName: inv.vendorId ? (vendorMap.get(inv.vendorId)?.legalName ?? 'UNKNOWN') : 'UNKNOWN',
-            vendorVatId: inv.vendorId ? (vendorMap.get(inv.vendorId)?.vatId ?? null) : null,
-            invoiceNumber: inv.invoiceNumber,
-            issueDate: inv.issueDate,
-            currency: inv.currency.trim(),
-            totalNetMinor: inv.totalNetMinor.toString(),
-            totalVatMinor: inv.totalVatMinor.toString(),
-            totalGrossMinor: inv.totalGrossMinor.toString(),
-            wormArchiveUri: inv.wormArchiveUri,
-          }));
-
-          const res = await hook.pushVouchers(principal.workspaceId, vouchers);
-          await tx
-            .update(schema.inboundInvoices)
-            .set({ matchStatus: 'exported' })
-            .where(
-              inArray(
-                schema.inboundInvoices.id,
-                locked.map((i) => i.id)
-              )
-            );
-          return res;
-        });
-
-        return okTool(pushed);
-      }
-
       const exported = await exportApprovedVouchersAtomic(db, {
         workspaceId: principal.workspaceId,
         format,
@@ -679,8 +615,20 @@ function buildScopedMcpServer(deps: McpRouterDeps, principal: McpPrincipal): Mcp
       });
       return okTool(
         format === 'datev_csv'
-          ? { count: exported.count, datev_csv: exported.payload }
-          : { count: exported.count, vouchers: exported.payload }
+          ? {
+              batchId: exported.batchId,
+              count: exported.count,
+              filename: exported.filename,
+              sha256: exported.sha256,
+              datev_csv: exported.payload,
+            }
+          : {
+              batchId: exported.batchId,
+              count: exported.count,
+              filename: exported.filename,
+              sha256: exported.sha256,
+              vouchers: exported.payload,
+            }
       );
     }
   );

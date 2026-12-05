@@ -1,10 +1,15 @@
 import crypto from 'node:crypto';
-import { and, asc, desc, eq, gt, inArray, ne } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNull, isNotNull, ne, sql } from 'drizzle-orm';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import * as schema from '@openpo/db';
 import { sha256Iban, type CanonicalInvoice } from '@openpo/einvoice';
 import { assertPoQuotaAvailable } from './billing-entitlements';
-import { computeLiquidationLegs, formatMinorBigInt, assertTenantOwnership } from './hardened-services';
+import {
+  computeLiquidationLegs,
+  formatMinorBigInt,
+  assertTenantOwnership,
+  recordAuditEvent,
+} from './hardened-services';
 import { getBudgetBalances } from './ledger-service';
 import { applyCreditNoteReversal } from './reversals';
 import { decryptSensitiveField, buildSepaPain001v09Xml } from './iban-vault';
@@ -262,6 +267,7 @@ export async function overrideHeldInvoiceMatch(
     overrideReason: string;
     closePoOnMatch: boolean;
     confirmIbanVerifiedOutOfBand?: boolean;
+    verifiedCallbackContact?: string;
   }
 ) {
   if (params.overrideReason.trim().length < 8) {
@@ -351,10 +357,31 @@ export async function overrideHeldInvoiceMatch(
       .limit(1);
 
     const exceptions = (latestMatch?.exceptionsJson ?? []) as Array<{ code: string }>;
-    const hasIbanFraudFlag = exceptions.some((e) => e.code === 'CRITICAL_IBAN_MISMATCH');
-    if (hasIbanFraudFlag && !params.confirmIbanVerifiedOutOfBand) {
+    if (inv.duePayableMinor === null || exceptions.some((entry) => entry.code === 'EN16931_DUE_PAYABLE_MATH_MISMATCH')) {
+      throw new Error('PAYABLE_REQUIRES_RECONCILIATION');
+    }
+    const hasIbanFraudFlag = exceptions.some(
+      (e) => e.code === 'CRITICAL_IBAN_MISMATCH' || e.code === 'MISSING_INVOICE_IBAN_HOLD'
+    );
+    if (hasIbanFraudFlag && (!params.confirmIbanVerifiedOutOfBand || !params.verifiedCallbackContact?.trim())) {
       throw new Error('IBAN_FRAUD_HOLD:explicit_out_of_band_callback_verification_required');
     }
+
+    const [vendorRow] = inv.vendorId
+      ? await tx
+          .select({ ibanHash: schema.vendors.ibanHash, status: schema.vendors.status })
+          .from(schema.vendors)
+          .where(
+            and(
+              eq(schema.vendors.id, inv.vendorId),
+              eq(schema.vendors.workspaceId, params.workspaceId)
+            )
+          )
+          .limit(1).for('share')
+      : [];
+
+    if (!vendorRow || vendorRow.status !== 'approved' || !vendorRow.ibanHash) throw new Error('VENDOR_NOT_APPROVED_FOR_PAYOUT');
+    if (vendorRow.ibanHash !== inv.sellerIbanHash && (!params.confirmIbanVerifiedOutOfBand || !params.verifiedCallbackContact?.trim())) throw new Error('IBAN_FRAUD_HOLD:callback_required_for_current_vendor_iban');
 
     const legs = computeLiquidationLegs({
       poEncumberedRemainingMinor: poRow.encumberedRemainingMinor,
@@ -430,8 +457,30 @@ export async function overrideHeldInvoiceMatch(
 
     await tx
       .update(schema.inboundInvoices)
-      .set({ matchStatus: 'matched_override' })
+      .set({
+        matchStatus: 'matched_override',
+        matchedVendorIbanHash: vendorRow?.ibanHash ?? null,
+      })
       .where(eq(schema.inboundInvoices.id, inv.id));
+
+    await recordAuditEvent(tx, {
+      workspaceId: params.workspaceId,
+      actorType: 'human',
+      actorId: params.approverUserId,
+      action: 'invoice.override_hold',
+      targetType: 'inbound_invoice',
+      targetId: inv.id,
+      reason: params.overrideReason.trim(),
+      metadata: {
+        invoiceNumber: inv.invoiceNumber,
+        poId: poRow.id,
+        confirmIbanVerifiedOutOfBand: Boolean(params.confirmIbanVerifiedOutOfBand),
+        verifiedCallbackContact: params.verifiedCallbackContact?.trim() || null,
+        hadIbanFraudFlag: hasIbanFraudFlag,
+        matchedVendorIbanHashPrefix: vendorRow?.ibanHash?.slice(0, 12) ?? null,
+        budgetBatchId: batchId,
+      },
+    });
 
     return {
       invoiceId: inv.id,
@@ -443,9 +492,25 @@ export async function overrideHeldInvoiceMatch(
   });
 }
 
+function getTodayIsoInTimezone(timeZone: string): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+  } catch {
+    return new Date().toISOString().slice(0, 10);
+  }
+}
+
 /**
- * Pass 4 Fix #4: EUR-only SEPA pain.001.001.09 batch exporter with live AAD IBAN decryption
- * and pre-export SHA-256 tamper verification against vendors.iban_hash.
+ * Pass 4/16 Hardened EUR-only SEPA pain.001.001.09 batch exporter:
+ * - Decoupled from Accounting CSV exports (checks sepaExportedAt IS NULL, never clobbers matchStatus)
+ * - Strictly wires BT-115 duePayableMinor (> 0), NEVER gross total when prepaid exists
+ * - Re-verifies vendor.status === 'approved' and approved IBAN hash snapshot before payout
+ * - Persists immutable, re-downloadable export_batches + export_batch_items
  */
 export async function exportSepaBatchVerified(
   db: PostgresJsDatabase<typeof schema>,
@@ -456,9 +521,27 @@ export async function exportSepaBatchVerified(
     debtorIban: string;
     debtorBic?: string;
     limit?: number;
+    createdById?: string;
   }
 ) {
   return db.transaction(async (tx) => {
+    const [ws] = await tx
+      .select({ timezone: schema.workspaces.timezone, isDemo: schema.workspaces.isDemo })
+      .from(schema.workspaces)
+      .where(eq(schema.workspaces.id, params.workspaceId))
+      .limit(1);
+
+    if (process.env.OPENPO_LIVE_SEPA_ENABLED === 'false' && !ws?.isDemo) {
+      throw new Error('LIVE_SEPA_EXPORT_PAUSED');
+    }
+    const withheld = await tx.select({ reason: schema.inboundInvoices.sepaHoldReason, count: sql<number>`count(*)::int` })
+      .from(schema.inboundInvoices).where(and(
+        eq(schema.inboundInvoices.workspaceId, params.workspaceId),
+        eq(schema.inboundInvoices.currency, 'EUR'), ne(schema.inboundInvoices.invoiceTypeCode, '381'),
+        inArray(schema.inboundInvoices.matchStatus, ['matched_auto', 'matched_override']),
+        isNull(schema.inboundInvoices.sepaExportedAt), isNotNull(schema.inboundInvoices.sepaHoldReason)
+      )).groupBy(schema.inboundInvoices.sepaHoldReason);
+
     const locked = await tx
       .select()
       .from(schema.inboundInvoices)
@@ -467,15 +550,17 @@ export async function exportSepaBatchVerified(
           eq(schema.inboundInvoices.workspaceId, params.workspaceId),
           eq(schema.inboundInvoices.currency, 'EUR'), // Strictly EUR only for SEPA
           ne(schema.inboundInvoices.invoiceTypeCode, '381'), // Never wire outbound SEPA for credit notes
-          gt(schema.inboundInvoices.totalGrossMinor, 0n),
-          inArray(schema.inboundInvoices.matchStatus, ['matched_auto', 'matched_override'])
+          isNull(schema.inboundInvoices.sepaHoldReason),
+          gt(schema.inboundInvoices.duePayableMinor, 0n), // Pass 16: strictly BT-115 due payable > 0
+          inArray(schema.inboundInvoices.matchStatus, ['matched_auto', 'matched_override']),
+          isNull(schema.inboundInvoices.sepaExportedAt)
         )
       )
       .orderBy(asc(schema.inboundInvoices.createdAt))
       .limit(params.limit ?? 100)
       .for('update', { skipLocked: true });
 
-    if (locked.length === 0) return { count: 0, xml: '' };
+    if (locked.length === 0) return { batchId: null, count: 0, withheld, xml: '', filename: '', sha256: '' };
 
     const ids = locked.map((i) => i.id);
     const poIds = locked.map((i) => i.matchedPoId).filter((x): x is string => Boolean(x));
@@ -490,6 +575,7 @@ export async function exportSepaBatchVerified(
             .select({
               id: schema.vendors.id,
               legalName: schema.vendors.legalName,
+              status: schema.vendors.status,
               ibanHash: schema.vendors.ibanHash,
               ibanEncrypted: schema.vendors.ibanEncrypted,
             })
@@ -499,17 +585,24 @@ export async function exportSepaBatchVerified(
                 eq(schema.vendors.workspaceId, params.workspaceId),
                 inArray(schema.vendors.id, vendorIds)
               )
-            )
+            ).orderBy(asc(schema.vendors.id)).for('share')
         : [],
     ]);
 
     const poMap = new Map(pos.map((p) => [p.id, p]));
     const vendorMap = new Map(vendorRows.map((v) => [v.id, v]));
 
+    let totalAmountMinor = 0n;
     const transfers = locked.map((inv) => {
       const vendor = inv.vendorId ? vendorMap.get(inv.vendorId) : undefined;
       if (!vendor?.ibanEncrypted || !vendor.ibanHash) {
         throw new Error(`MISSING_VERIFIED_VENDOR_IBAN:invoice=${inv.invoiceNumber}`);
+      }
+      if (vendor.status !== 'approved') {
+        throw new Error(`VENDOR_NOT_APPROVED_FOR_PAYOUT:vendor=${vendor.id}:status=${vendor.status}`);
+      }
+      if (!inv.matchedVendorIbanHash || vendor.ibanHash !== inv.matchedVendorIbanHash) {
+        throw new Error(`VENDOR_IBAN_CHANGED_AFTER_MATCH:invoice=${inv.invoiceNumber}`);
       }
       const decryptedIban = decryptSensitiveField(
         Buffer.from(vendor.ibanEncrypted),
@@ -521,9 +614,22 @@ export async function exportSepaBatchVerified(
         throw new Error(`CRITICAL_IBAN_HASH_TAMPER_DETECTED:vendor=${vendor.id}`);
       }
       const po = inv.matchedPoId ? poMap.get(inv.matchedPoId) : undefined;
+      const payableMinor = inv.duePayableMinor;
+      // Large positive adjustments above the invoice gross need separate reconciliation.
+      if (
+        payableMinor === null ||
+        payableMinor !== inv.totalGrossMinor - inv.prepaidMinor + inv.roundingMinor ||
+        inv.prepaidMinor < 0n ||
+        (inv.roundingMinor > 100n && payableMinor > inv.totalGrossMinor)
+      ) {
+        throw new Error(`PAYABLE_REQUIRES_RECONCILIATION:invoice=${inv.invoiceNumber}`);
+      }
+      totalAmountMinor += payableMinor;
+      // Unique EndToEndId per invoice so partial invoices on the same PO never collide
+      const uniqueE2e = inv.id.replace(/-/g, '');
       return {
-        endToEndId: po?.poNumber ?? inv.invoiceNumber,
-        amountMinor: inv.totalGrossMinor,
+        endToEndId: uniqueE2e,
+        amountMinor: payableMinor, // Pass 16: BT-115 DuePayableAmount (never gross if prepaid!)
         currency: 'EUR' as const,
         creditorName: vendor.legalName,
         creditorIban: decryptedIban,
@@ -531,21 +637,77 @@ export async function exportSepaBatchVerified(
       };
     });
 
+    const executionDateIso = getTodayIsoInTimezone(ws?.timezone || 'Europe/Berlin');
     const xml = buildSepaPain001v09Xml({
       messageId: `OPENPO-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
-      executionDateIso: new Date().toISOString().slice(0, 10),
+      executionDateIso,
       debtorName: params.debtorName,
       debtorIban: params.debtorIban,
       debtorBic: params.debtorBic,
       transfers,
     });
 
+    const payloadSha256 = sha256Hex(xml);
+    const filename = `openpo-sepa-pain001-${executionDateIso}-${payloadSha256.slice(0, 8)}.xml`;
+
+    const [batch] = await tx
+      .insert(schema.exportBatches)
+      .values({
+        workspaceId: params.workspaceId,
+        exportKind: 'sepa_pain001',
+        itemCount: locked.length,
+        totalAmountMinor,
+        currency: 'EUR',
+        payloadSha256,
+        filename,
+        payloadText: xml,
+        createdById: params.createdById ?? null,
+      })
+      .returning({ id: schema.exportBatches.id });
+
+    await tx.insert(schema.exportBatchItems).values(
+      locked.map((inv, index) => ({
+        batchId: batch.id,
+        workspaceId: params.workspaceId,
+        invoiceId: inv.id,
+        exportKind: 'sepa_pain001',
+        amountMinor: transfers[index].amountMinor,
+      }))
+    );
+
+    const exportedAt = new Date();
     await tx
       .update(schema.inboundInvoices)
-      .set({ matchStatus: 'exported' })
+      .set({
+        sepaExportedAt: exportedAt,
+        sepaPaymentRunId: batch.id,
+      })
       .where(inArray(schema.inboundInvoices.id, ids));
 
-    return { count: locked.length, xml };
+    await recordAuditEvent(tx, {
+      workspaceId: params.workspaceId,
+      actorType: params.createdById ? 'human' : 'system',
+      actorId: params.createdById ?? 'system',
+      action: 'export.sepa_pain001',
+      targetType: 'export_batch',
+      targetId: batch.id,
+      metadata: {
+        itemCount: locked.length,
+        totalAmountMinor: totalAmountMinor.toString(),
+        executionDateIso,
+        sha256: payloadSha256,
+      },
+    });
+
+    return {
+      batchId: batch.id,
+      count: locked.length,
+      withheld,
+      xml,
+      filename,
+      totalAmountMinor: totalAmountMinor.toString(),
+      sha256: payloadSha256,
+    };
   });
 }
 

@@ -19,6 +19,7 @@ export interface ScopedMcpPrincipal {
   workspaceId: string;
   agentId: string;
   requesterType: 'agent' | 'human';
+  isDemo?: boolean;
   scopes?: string[];
 }
 

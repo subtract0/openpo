@@ -76,12 +76,39 @@ const escapeXml = (s: string) =>
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&apos;');
 
+/** Transliterates German/Latin accents and strips chars outside the EPC SEPA text set (allows & for XML escaping). */
+function sanitizeSepaText(raw: string, allowAmpersand = true): string {
+  const translit = raw
+    .replace(/ä/g, 'ae')
+    .replace(/ö/g, 'oe')
+    .replace(/ü/g, 'ue')
+    .replace(/ß/g, 'ss')
+    .replace(/Ä/g, 'Ae')
+    .replace(/Ö/g, 'Oe')
+    .replace(/Ü/g, 'Ue')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '');
+  const re = allowAmpersand
+    ? /[^a-zA-Z0-9/?:().,'+& -]/g
+    : /[^a-zA-Z0-9/?:().,'+ -]/g;
+  return translit.replace(re, ' ').replace(/\s+/g, ' ').trim();
+}
+
+/** Validates YYYY-MM-DD is a real Gregorian calendar date (rejects e.g. 2026-02-31). */
+function isValidIsoCalendarDate(iso: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return false;
+  const [y, m, d] = iso.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
 /** Truncates to SEPA XSD MaxNText character length BEFORE XML escaping so entities are never split. */
-const xmlText = (s: string, maxChars: number) => escapeXml(s.trim().slice(0, maxChars));
+const xmlText = (s: string, maxChars: number) =>
+  escapeXml((sanitizeSepaText(s, true) || 'NOTPROVIDED').slice(0, maxChars));
 
 /**
  * Generates EPC / German DFÜ v3.9 compliant ISO 20022 pain.001.001.09 XML.
- * Validates both debtor and every creditor IBAN, execution date, and BIC before emitting XML.
+ * Validates both debtor and every creditor IBAN, real calendar execution date, and BIC before emitting XML.
  */
 export function buildSepaPain001v09Xml(params: {
   messageId: string;
@@ -94,7 +121,7 @@ export function buildSepaPain001v09Xml(params: {
   if (params.transfers.length === 0) {
     throw new Error('SEPA batch requires at least 1 transfer');
   }
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(params.executionDateIso)) {
+  if (!isValidIsoCalendarDate(params.executionDateIso)) {
     throw new Error(`INVALID_EXECUTION_DATE:${params.executionDateIso}`);
   }
   const debtorIban = normalizeIban(params.debtorIban);
@@ -110,7 +137,8 @@ export function buildSepaPain001v09Xml(params: {
     if (!isValidIban(creditorIban)) throw new Error(`INVALID_CREDITOR_IBAN:tx_${idx}`);
     if (t.amountMinor <= 0n) throw new Error(`NON_POSITIVE_TRANSFER_AMOUNT:tx_${idx}`);
     ctrlSumMinor += t.amountMinor;
-    const rawE2e = t.endToEndId.replace(/[^a-zA-Z0-9/-?:().,'+ ]/g, '').trim() || 'NOTPROVIDED';
+    // Hyphen strictly at end of char class so / to ? is NOT treated as an ASCII range; no & in EndToEndId
+    const rawE2e = sanitizeSepaText(t.endToEndId, false) || 'NOTPROVIDED';
     return `      <CdtTrfTxInf>
         <PmtId>
           <EndToEndId>${xmlText(rawE2e, 35)}</EndToEndId>

@@ -1,5 +1,6 @@
 'use client';
 
+import { statedPayable } from './stated-payable';
 import { useState, type FormEvent } from 'react';
 
 interface InspectionCheck {
@@ -32,6 +33,7 @@ interface InspectionReport {
     vatFormatted: string;
     grossMinor: string;
     grossFormatted: string;
+    duePayableMinor?: string | null;
   };
   lineCount: number;
   lines: Array<{
@@ -55,8 +57,8 @@ interface InspectionReport {
 const SAMPLES = [
   {
     id: 'clean-xrechnung',
-    label: '1. Clean XRechnung 3.0 (XML)',
-    hint: 'Valid UBL 2.1 · IBAN matches · PO-2027-00042 · €2,000.00 net',
+    label: 'Matching XML invoice',
+    hint: 'IBAN and order reference match the sample records.',
     expectedIban: 'DE89370400440532013000',
     expectedPoNumber: 'PO-2027-00042',
     expectedNetEur: '2000.00',
@@ -64,8 +66,8 @@ const SAMPLES = [
   },
   {
     id: 'zugferd-pdf',
-    label: '2. ZUGFeRD 2.4 PDF/A-3 (Hybrid)',
-    hint: 'Real PDF with embedded factur-x.xml · -0.5% tolerance pass',
+    label: 'Hybrid PDF invoice',
+    hint: 'Read the invoice XML embedded in a sample PDF.',
     expectedIban: 'DE89370400440532013000',
     expectedPoNumber: 'PO-2027-00077',
     expectedNetEur: '2000.00',
@@ -73,8 +75,8 @@ const SAMPLES = [
   },
   {
     id: 'fraud-iban-swap',
-    label: '3. BEC IBAN-Swap Attack (Halted)',
-    hint: 'Attacker swapped IBAN & inflated price by €600 -> instant halt',
+    label: 'Changed bank details',
+    hint: 'Compare a changed IBAN and a €600 price increase.',
     expectedIban: 'DE89370400440532013000',
     expectedPoNumber: 'PO-2027-00042',
     expectedNetEur: '2000.00',
@@ -82,8 +84,8 @@ const SAMPLES = [
   },
   {
     id: 'math-tampered-cii',
-    label: '4. Tampered CII Math (Failed)',
-    hint: 'Header gross €1,490 != €1,000 + €190 VAT -> BR-CO-15 catch',
+    label: 'Incorrect invoice total',
+    hint: 'The stated gross differs from net plus VAT.',
     expectedIban: 'DE89370400440532013000',
     expectedPoNumber: 'PO-2027-00099',
     expectedNetEur: '1000.00',
@@ -93,9 +95,9 @@ const SAMPLES = [
 
 export default function EinvoiceCheckerPage() {
   const [file, setFile] = useState<File | null>(null);
-  const [expectedIban, setExpectedIban] = useState('DE89370400440532013000');
-  const [expectedPoNumber, setExpectedPoNumber] = useState('PO-2027-00042');
-  const [expectedNetEur, setExpectedNetEur] = useState('2000.00');
+  const [expectedIban, setExpectedIban] = useState('');
+  const [expectedPoNumber, setExpectedPoNumber] = useState('');
+  const [expectedNetEur, setExpectedNetEur] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [report, setReport] = useState<InspectionReport | null>(null);
@@ -103,11 +105,9 @@ export default function EinvoiceCheckerPage() {
 
   async function runSample(sample: (typeof SAMPLES)[number]) {
     setLoading(true);
+    setReport(null);
     setError(null);
     setActiveLabel(sample.label);
-    setExpectedIban(sample.expectedIban);
-    setExpectedPoNumber(sample.expectedPoNumber);
-    setExpectedNetEur(sample.expectedNetEur);
     try {
       const res = await fetch('/api/inspect-einvoice', {
         method: 'POST',
@@ -140,6 +140,7 @@ export default function EinvoiceCheckerPage() {
       return;
     }
     setLoading(true);
+    setReport(null);
     setError(null);
     setActiveLabel(file.name);
     try {
@@ -193,6 +194,15 @@ export default function EinvoiceCheckerPage() {
     }
   };
 
+  const payable = report ? statedPayable(report.totals.duePayableMinor, report.currency) : null;
+  const verdict = report?.verdict === 'PASS' && !payable ? 'PASS_WITH_WARNINGS' : report?.verdict;
+  const verdictLabels = {
+    PASS: 'Selected checks passed',
+    PASS_WITH_WARNINGS: 'Review warnings',
+    HALT_FRAUD_RISK: 'Review bank or order discrepancy',
+    FAIL_COMPLIANCE: 'Invoice checks failed',
+  };
+
   return (
     <div className="min-h-screen bg-neutral-50 text-neutral-900">
       <nav className="border-b bg-white">
@@ -224,17 +234,11 @@ export default function EinvoiceCheckerPage() {
 
       <main className="mx-auto max-w-5xl space-y-8 px-6 py-10">
         <header className="space-y-3">
-          <div className="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 font-mono text-[11px] font-medium text-emerald-900">
-            Zero-LLM BigInt Math · Zero Storage · Germany Jan 1, 2027 E-Rechnung Ready
-          </div>
-          <h1 className="text-3xl font-bold tracking-tight text-neutral-950">
-            Free EN 16931 XRechnung / ZUGFeRD &amp; IBAN-Fraud Inspector
-          </h1>
+          <h1 className="text-3xl font-bold tracking-tight text-neutral-950">Check an invoice</h1>
           <p className="max-w-3xl text-sm leading-relaxed text-neutral-600">
-            Drop any structured German or EU B2B e-invoice (XRechnung UBL/CII XML or ZUGFeRD 2.4 /
-            Factur-X PDF/A-3) to verify EN 16931 BR-CO-10/13/15 math, extract GoBD WORM SHA-256
-            fingerprints, and detect BEC IBAN-swap fraud before SEPA payout. Uploaded files are
-            inspected strictly in memory and never stored.
+            Inspect structured XML or a hybrid PDF. OpenPO checks selected arithmetic and address fields.
+            Add independently verified bank details or a purchase order to compare with the invoice.
+            A passing result covers the checks shown. Full XRechnung validation and payment approval are separate steps.
           </p>
         </header>
 
@@ -242,10 +246,10 @@ export default function EinvoiceCheckerPage() {
         <section className="rounded-xl border bg-white p-6 shadow-sm">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h2 className="text-sm font-semibold uppercase tracking-wide text-neutral-800">
-              Try Instant Live Scenarios (1 Click)
+              Try a sample invoice
             </h2>
             <span className="font-mono text-xs text-neutral-500">
-              Runs live @openpo/einvoice parser on server
+              Sample records are fictional
             </span>
           </div>
           <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -294,7 +298,7 @@ export default function EinvoiceCheckerPage() {
               Inspect Your Own Invoice (.xml or .pdf, max 2 MB)
             </h2>
             <span className="font-mono text-[11px] text-neutral-500">
-              XXE-hardened · 5 MB FlateDecode bomb abort · 500-line cap
+              Processed in memory on the OpenPO server
             </span>
           </div>
 
@@ -313,7 +317,7 @@ export default function EinvoiceCheckerPage() {
 
             <label className="block space-y-1.5">
               <span className="text-xs font-medium text-neutral-700">
-                Expected Verified Vendor IBAN (optional — tests BEC fraud halt)
+                Known supplier IBAN (optional)
               </span>
               <input
                 type="text"
@@ -339,7 +343,7 @@ export default function EinvoiceCheckerPage() {
 
             <label className="block space-y-1.5">
               <span className="text-xs font-medium text-neutral-700">
-                Expected PO Net Total in EUR (optional, ±2% tolerance)
+                Expected net total in the invoice currency (optional, ±2% tolerance)
               </span>
               <input
                 type="text"
@@ -357,10 +361,10 @@ export default function EinvoiceCheckerPage() {
               disabled={loading}
               className="rounded-md bg-neutral-900 px-5 py-2.5 text-xs font-semibold text-white transition hover:bg-neutral-700 disabled:opacity-60"
             >
-              {loading ? 'Running Deterministic Inspection…' : 'Run EN 16931 & Fraud Check'}
+              {loading ? 'Running Deterministic Inspection…' : 'Check invoice'}
             </button>
             <p className="text-xs text-neutral-500">
-              In-memory only · Raw IBAN is SHA-256 hashed and never echoed or logged.
+              Your original file is not saved by this checker.
             </p>
           </div>
         </form>
@@ -371,25 +375,25 @@ export default function EinvoiceCheckerPage() {
           </div>
         )}
 
-        {report && (
+        {report && verdict && (
           <section className="space-y-6">
-            <div className={`rounded-xl border p-6 ${verdictBannerStyle(report.verdict)}`}>
+            <div className={`rounded-xl border p-6 ${verdictBannerStyle(verdict)}`}>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <div className="font-mono text-xs uppercase tracking-wider opacity-80">
                     {activeLabel ?? 'Uploaded Invoice'} · {report.sourceFormat}
                   </div>
                   <h2 className="mt-1 text-2xl font-bold tracking-tight">
-                    Verdict: {report.verdict.replace(/_/g, ' ')}
+                    {verdictLabels[verdict]}
                   </h2>
                 </div>
                 <div className="text-right font-mono">
-                  <div className="text-xs opacity-75">Gross Payable</div>
+                  <div className="text-xs opacity-75">Stated amount due (BT-115)</div>
                   <div className="text-2xl font-bold">
-                    {report.totals.grossFormatted} {report.currency}
+                    {payable ?? 'Unavailable'}
                   </div>
                   <div className="text-xs opacity-75">
-                    Net {report.totals.netFormatted} + VAT {report.totals.vatFormatted}
+                    Gross {report.totals.grossFormatted} · VAT {report.totals.vatFormatted}
                   </div>
                 </div>
               </div>
@@ -422,19 +426,19 @@ export default function EinvoiceCheckerPage() {
                 </div>
               </div>
               <div className="rounded-lg border bg-white p-4">
-                <div className="font-mono text-[11px] uppercase text-neutral-500">GoBD 8-Year WORM Hash</div>
+                <div className="font-mono text-[11px] uppercase text-neutral-500">Document fingerprint</div>
                 <div className="mt-1 font-mono text-xs font-semibold break-all">
                   {report.gobdSummary.wormFingerprintSha256.slice(0, 24)}…
                 </div>
                 <div className="text-xs text-neutral-600">
-                  Retention: {report.gobdSummary.retentionYearsRequired} yrs required
+                  SHA-256 of the uploaded document
                 </div>
               </div>
             </div>
 
             <div className="rounded-xl border bg-white p-6 shadow-sm">
               <h3 className="text-sm font-semibold uppercase tracking-wide text-neutral-800">
-                Deterministic Compliance &amp; Fraud Checks
+                Checks performed
               </h3>
               <ul className="mt-4 divide-y">
                 {report.checks.map((c) => (
@@ -496,11 +500,10 @@ export default function EinvoiceCheckerPage() {
               <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
                 <div className="space-y-1">
                   <h3 className="text-base font-semibold">
-                    Automate this on every incoming vendor invoice + 8-year GoBD WORM + DATEV &amp; SEPA XML
+                    See how a buyer reviews an invoice
                   </h3>
                   <p className="text-xs text-neutral-300">
-                    100% self-serve in 10 seconds — Free tier (15 POs/mo), €139/mo Growth, €369/mo
-                    Scale (unlimited seats, 0% FX), or Enterprise Commercial SLA (€2,490/mo).
+                    Open a sample workspace with a purchase order and a recorded delivery.
                   </p>
                 </div>
                 <div className="flex shrink-0 flex-wrap gap-3">
@@ -508,7 +511,7 @@ export default function EinvoiceCheckerPage() {
                     href="/dashboard?autostart=demo"
                     className="rounded-md bg-emerald-500 px-4 py-2 text-xs font-semibold text-neutral-950 hover:bg-emerald-400"
                   >
-                    Launch 1-Click Live Demo →
+                    Open demo workspace →
                   </a>
                   <a
                     href="/dashboard"

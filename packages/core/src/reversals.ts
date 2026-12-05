@@ -272,6 +272,11 @@ export async function applyCreditNoteReversal(
       },
     ]);
 
+    // A linked credit changes the amount still outstanding. Preserve its document
+    // totals and exclude the parent from automatic payment pending reconciliation.
+    await tx.update(schema.inboundInvoices).set({ sepaHoldReason: 'LINKED_CREDIT_RECONCILIATION' })
+      .where(eq(schema.inboundInvoices.id, parent.id));
+
     await tx
       .update(schema.inboundInvoices)
       .set({

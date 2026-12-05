@@ -44,11 +44,17 @@ export interface CanonicalInvoice {
   poReferenceRaw: string | null; // BT-13
   sellerVatId: string | null;
   sellerIbanHash: string | null;
+  paymentMeansCode: string | null; // BT-81 (e.g. 58 = SEPA credit transfer, 30 = credit transfer)
+  sellerPostalCountry: string | null; // BT-55 (BR-08 / BR-09)
+  buyerPostalCountry: string | null; // BT-40 (BR-10 / BR-11)
   docAllowancesMinor: bigint; // BG-20
   docChargesMinor: bigint; // BG-21
   totalNetMinor: bigint;
   totalVatMinor: bigint;
-  totalGrossMinor: bigint;
+  totalGrossMinor: bigint; // BT-112
+  prepaidMinor: bigint; // BT-113
+  roundingMinor: bigint; // BT-114
+  duePayableMinor: bigint | null; // BT-115 (exact amount owed for payout!)
   rawXmlSha256: string;
   lines: CanonicalInvoiceLine[];
 }
@@ -287,8 +293,18 @@ function parseUbl21(doc: Record<string, any>, isCreditNote: boolean, rawXmlSha25
     taxSchemes.find((s) => textVal(s?.TaxScheme?.ID)?.toUpperCase() === 'VAT') ?? taxSchemes[0];
   const sellerVatId = textVal(vatScheme?.CompanyID);
 
-  // Seller IBAN -> SHA-256 hash
+  // Seller & Buyer postal country (EN 16931 BR-08..BR-11)
+  const sellerPostalCountry =
+    textVal(doc.AccountingSupplierParty?.Party?.PostalAddress?.Country?.IdentificationCode)?.toUpperCase() ??
+    null;
+  const buyerPostalCountry =
+    textVal(doc.AccountingCustomerParty?.Party?.PostalAddress?.Country?.IdentificationCode)?.toUpperCase() ??
+    null;
+
+  // Seller IBAN -> SHA-256 hash & BT-81 payment means code
   const paymentMeans = asArray(doc.PaymentMeans);
+  const paymentMeansCode =
+    paymentMeans.map((pm) => textVal(pm?.PaymentMeansCode)).find((v): v is string => Boolean(v)) ?? null;
   const rawIban = paymentMeans
     .map((pm) => textVal(pm?.PayeeFinancialAccount?.ID))
     .find((v): v is string => Boolean(v));
@@ -304,9 +320,16 @@ function parseUbl21(doc: Record<string, any>, isCreditNote: boolean, rawXmlSha25
   const monetary = doc.LegalMonetaryTotal ?? {};
   const totalNetMinor = decimalToScaledBigInt(textVal(monetary.TaxExclusiveAmount) ?? '0', 2);
   const totalGrossMinor = decimalToScaledBigInt(
-    textVal(monetary.TaxInclusiveAmount) ?? textVal(monetary.PayableAmount) ?? '0',
+    textVal(monetary.TaxInclusiveAmount) ?? '0',
     2
   );
+  const prepaidMinor = decimalToScaledBigInt(textVal(monetary.PrepaidAmount) ?? '0', 2);
+  const roundingMinor = decimalToScaledBigInt(textVal(monetary.PayableRoundingAmount) ?? '0', 2);
+  const rawPayableStr = textVal(monetary.PayableAmount);
+  const duePayableMinor =
+    rawPayableStr !== null
+      ? decimalToScaledBigInt(rawPayableStr, 2)
+      : null;
 
   // Lines
   const rawLines = asArray(isCreditNote ? doc.CreditNoteLine : doc.InvoiceLine);
@@ -354,11 +377,17 @@ function parseUbl21(doc: Record<string, any>, isCreditNote: boolean, rawXmlSha25
     poReferenceRaw,
     sellerVatId,
     sellerIbanHash,
+    paymentMeansCode,
+    sellerPostalCountry,
+    buyerPostalCountry,
     docAllowancesMinor,
     docChargesMinor,
     totalNetMinor,
     totalVatMinor,
     totalGrossMinor,
+    prepaidMinor,
+    roundingMinor,
+    duePayableMinor,
     rawXmlSha256,
     lines,
   };
@@ -406,14 +435,22 @@ function parseCii(
     taxRegs.find((r) => String(r?.ID?.['@_schemeID'] ?? '').toUpperCase() === 'VA') ?? taxRegs[0];
   const sellerVatId = textVal(vatReg?.ID);
 
-  // Seller IBAN -> SHA-256 hash
+  // Seller & Buyer postal country (EN 16931 BR-08..BR-11)
+  const sellerPostalCountry =
+    textVal(headerAgreement.SellerTradeParty?.PostalTradeAddress?.CountryID)?.toUpperCase() ?? null;
+  const buyerPostalCountry =
+    textVal(headerAgreement.BuyerTradeParty?.PostalTradeAddress?.CountryID)?.toUpperCase() ?? null;
+
+  // Seller IBAN -> SHA-256 hash & BT-81 payment means code
   const paymentMeans = asArray(settlement.SpecifiedTradeSettlementPaymentMeans);
+  const paymentMeansCode =
+    paymentMeans.map((pm) => textVal(pm?.TypeCode)).find((v): v is string => Boolean(v)) ?? null;
   const rawIban = paymentMeans
     .map((pm) => textVal(pm?.PayeePartyCreditorFinancialAccount?.IBANID))
     .find((v): v is string => Boolean(v));
   const sellerIbanHash = rawIban ? sha256Iban(rawIban) : null;
 
-  // Monetary summation (prefer TaxTotalAmount matching invoice currency)
+  // Monetary summation (prefer TaxTotalAmount matching invoice currency; capture BT-112..BT-115)
   const summation = settlement.SpecifiedTradeSettlementHeaderMonetarySummation ?? {};
   const totalNetMinor = decimalToScaledBigInt(textVal(summation.TaxBasisTotalAmount) ?? '0', 2);
   const taxAmounts = asArray(summation.TaxTotalAmount);
@@ -422,6 +459,13 @@ function parseCii(
     taxAmounts[0];
   const totalVatMinor = decimalToScaledBigInt(textVal(docTaxAmount) ?? '0', 2);
   const totalGrossMinor = decimalToScaledBigInt(textVal(summation.GrandTotalAmount) ?? '0', 2);
+  const prepaidMinor = decimalToScaledBigInt(textVal(summation.TotalPrepaidAmount) ?? '0', 2);
+  const roundingMinor = decimalToScaledBigInt(textVal(summation.RoundingAmount) ?? '0', 2);
+  const rawDuePayableStr = textVal(summation.DuePayableAmount);
+  const duePayableMinor =
+    rawDuePayableStr !== null
+      ? decimalToScaledBigInt(rawDuePayableStr, 2)
+      : null;
 
   // Lines
   const rawItems = asArray(tx.IncludedSupplyChainTradeLineItem);
@@ -486,11 +530,17 @@ function parseCii(
     poReferenceRaw,
     sellerVatId,
     sellerIbanHash,
+    paymentMeansCode,
+    sellerPostalCountry,
+    buyerPostalCountry,
     docAllowancesMinor,
     docChargesMinor,
     totalNetMinor,
     totalVatMinor,
     totalGrossMinor,
+    prepaidMinor,
+    roundingMinor,
+    duePayableMinor,
     rawXmlSha256,
     lines,
   };

@@ -1,9 +1,11 @@
 'use client';
 
+import { demoKey, workspaceKey, storeVerifiedWorkspace } from './workspace-storage';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 interface OverviewData {
-  workspace: { name: string; planTier: string; baseCurrency: string };
+  workspace: { name: string; planTier: string; baseCurrency: string; isDemo: boolean; sepaExportEnabled: boolean };
+  exportBatches: Array<{ id: string; filename: string; itemCount: number; createdAt: string }>;
   budgets: Array<{
     id: string;
     costCenterCode: string;
@@ -180,17 +182,26 @@ export default function FinanceDashboardPage() {
   const [contractNoticeDays, setContractNoticeDays] = useState('30');
 
   const loadOverview = useCallback(
-    async (token: string) => {
+    async (token: string, demoOnly = false, connect = false) => {
       if (!token) return;
       try {
         const res = await fetch(`${apiBase}/api/v1/finance/overview`, {
           headers: { authorization: `Bearer ${token}` },
         });
         if (!res.ok) {
+          if (demoOnly && res.status === 401) window.sessionStorage.removeItem(demoKey);
           setStatusMsg(`Auth error (${res.status}) — verify Finance Admin Bearer token.`);
           return;
         }
         const loaded = (await res.json()) as OverviewData;
+        if (demoOnly && !loaded.workspace.isDemo) {
+          window.sessionStorage.removeItem(demoKey);
+          setStatusMsg('Start a new demo to open a sample workspace.');
+          return;
+        }
+        if (connect || loaded.workspace.isDemo) storeVerifiedWorkspace(token, loaded.workspace.isDemo);
+        if (loaded.workspace.isDemo) window.history.replaceState({}, '', '/dashboard?autostart=demo');
+        setAdminToken(token);
         setData(loaded);
         setDebtorName((prev) => prev || loaded.workspace.name);
         setStatusMsg(null);
@@ -204,20 +215,15 @@ export default function FinanceDashboardPage() {
   const autostartRef = useRef(false);
 
   useEffect(() => {
-    const saved =
-      typeof window !== 'undefined' ? (window.localStorage.getItem('openpo_admin_token') ?? '') : '';
+    if (autostartRef.current) return;
+    autostartRef.current = true;
+    const demoOnly = new URLSearchParams(window.location.search).get('autostart') === 'demo';
+    const saved = demoOnly
+      ? window.sessionStorage.getItem(demoKey)
+      : window.localStorage.getItem(workspaceKey);
     if (saved) {
-      setAdminToken(saved);
-      loadOverview(saved);
-      return;
-    }
-    if (
-      typeof window !== 'undefined' &&
-      !autostartRef.current &&
-      new URLSearchParams(window.location.search).get('autostart') === 'demo'
-    ) {
-      autostartRef.current = true;
-      window.history.replaceState({}, '', '/dashboard');
+      void loadOverview(saved, demoOnly);
+    } else if (demoOnly) {
       void handleCreateWorkspace(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -248,8 +254,8 @@ export default function FinanceDashboardPage() {
         return null;
       }
       setQuotaPaywallMsg(null);
-      setStatusMsg(successNote);
       await loadOverview(adminToken);
+      setStatusMsg(successNote);
       return out;
     } catch {
       setStatusMsg('Request failed — verify API connectivity.');
@@ -267,16 +273,17 @@ export default function FinanceDashboardPage() {
     URL.revokeObjectURL(url);
   }
 
-  async function downloadDatev() {
+  async function downloadAccounting() {
     const out = await postAction(
       '/api/v1/finance/exports/datev',
       {},
-      'DATEV batch exported atomically.'
+      'Accounting CSV is ready.'
     );
-    if (!out?.payload) return;
+    if (!out) return;
+    if (!out.count) { setStatusMsg('No new invoices eligible for accounting export.'); return; }
     triggerDownload(
       out.payload,
-      `openpo-datev-${new Date().toISOString().slice(0, 10)}.csv`,
+      out.filename,
       'text/csv;charset=utf-8'
     );
   }
@@ -291,13 +298,43 @@ export default function FinanceDashboardPage() {
       },
       'SEPA pain.001.001.09 XML batch exported.'
     );
-    if (!out?.xml) return;
+    if (!out) return;
+    const withheld = (out.withheld ?? []) as Array<{ reason: string; count: number }>;
+    const reviewNotes = withheld.map(({ reason, count }) => {
+      if (reason === 'LEGACY_PAYABLE_UNVERIFIED') return `${count} older invoice(s) need their payable amount verified.`;
+      if (reason === 'LINKED_CREDIT_RECONCILIATION') return `${count} invoice(s) need reconciliation with linked credit notes.`;
+      return `${count} invoice(s) require review.`;
+    });
+    setStatusMsg([
+      out.count ? `Created a payment file for ${out.count} invoice(s).` : 'No new invoices eligible for SEPA export.',
+      ...reviewNotes,
+    ].join(' '));
+    if (!out.count) return;
     triggerDownload(
       out.xml,
-      `openpo-sepa-${new Date().toISOString().slice(0, 10)}.xml`,
+      out.filename,
       'application/xml;charset=utf-8'
     );
     setShowSepaPanel(false);
+  }
+
+  async function downloadPriorBatch(batch: OverviewData['exportBatches'][number]) {
+    try {
+      const response = await fetch(`${apiBase}/api/v1/finance/exports/${batch.id}/download`, {
+        headers: { authorization: `Bearer ${adminToken}` },
+        cache: 'no-store',
+      });
+      if (!response.ok) throw new Error(`Could not retrieve export (HTTP ${response.status}).`);
+      const file = await response.blob();
+      const url = URL.createObjectURL(file);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = batch.filename;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      setStatusMsg(error instanceof Error ? error.message : 'Export download failed.');
+    }
   }
 
   async function handleCreateBudget() {
@@ -440,9 +477,14 @@ export default function FinanceDashboardPage() {
       }
       const newAdminKey = String(json.credentials.adminApiKey);
       const newAgentKey = String(json.credentials.agentApiKey);
-      window.localStorage.setItem('openpo_admin_token', newAdminKey);
+      if (demoWalkthrough && json.workspace?.isDemo !== true) {
+        setStatusMsg('The API could not confirm an isolated demo. Please try again later.');
+        return;
+      }
+      storeVerifiedWorkspace(newAdminKey, demoWalkthrough);
+      window.history.replaceState({}, '', demoWalkthrough ? '/dashboard?autostart=demo' : '/dashboard');
       setAdminToken(newAdminKey);
-      setSignupWelcome({
+      setSignupWelcome(demoWalkthrough ? null : {
         workspaceName: String(json.workspace?.name ?? company),
         adminApiKey: newAdminKey,
         agentApiKey: newAgentKey,
@@ -629,7 +671,7 @@ export default function FinanceDashboardPage() {
                 onClick={() => handleCreateWorkspace(true)}
                 className="w-full rounded-md border border-neutral-900 bg-neutral-50 px-4 py-2 text-xs font-semibold text-neutral-900 transition hover:bg-neutral-900 hover:text-white disabled:opacity-60"
               >
-                Or Launch 1-Click Live Interactive Demo (Pre-Loaded PO, Fraud Queue &amp; Renewal Trap)
+                Try a sample workspace
               </button>
             </div>
           </div>
@@ -650,8 +692,7 @@ export default function FinanceDashboardPage() {
             <button
               type="button"
               onClick={() => {
-                window.localStorage.setItem('openpo_admin_token', adminToken);
-                loadOverview(adminToken);
+                void loadOverview(adminToken.trim(), false, true);
               }}
               className="w-full rounded-md bg-neutral-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-neutral-700"
             >
@@ -679,7 +720,7 @@ export default function FinanceDashboardPage() {
         <div>
           <h1 className="text-2xl font-semibold">{data.workspace.name}</h1>
           <p className="text-xs uppercase tracking-wide text-neutral-500">
-            Plan: {data.workspace.planTier} · Double-Entry Encumbrance Ledger
+            {data.workspace.isDemo ? 'Demo workspace · Sample data' : `Plan: ${data.workspace.planTier}`}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -696,22 +737,23 @@ export default function FinanceDashboardPage() {
             Docs &amp; Help
           </a>
           <a
-            href="/billing"
+            href={data.workspace.isDemo ? '/dashboard' : '/billing'}
             className="rounded border border-neutral-300 px-3 py-1.5 text-xs font-medium hover:bg-neutral-50"
           >
-            Billing &amp; Plan
+            {data.workspace.isDemo ? 'Return to company workspace' : 'Billing & plan'}
           </a>
           <button
+            disabled={!data.workspace.sepaExportEnabled}
             onClick={() => setShowSepaPanel((v) => !v)}
-            className="rounded border border-neutral-300 px-3 py-1.5 text-xs font-medium hover:bg-neutral-50"
+            className="rounded border border-neutral-300 px-3 py-1.5 text-xs font-medium hover:bg-neutral-50 disabled:opacity-60"
           >
-            Export SEPA XML
+            {data.workspace.sepaExportEnabled ? 'Export SEPA XML' : 'New payment files paused'}
           </button>
           <button
-            onClick={downloadDatev}
+            onClick={downloadAccounting}
             className="rounded border border-neutral-300 px-3 py-1.5 text-xs font-medium hover:bg-neutral-50"
           >
-            Export DATEV CSV
+            Export accounting CSV
           </button>
           <button
             onClick={() => loadOverview(adminToken)}
@@ -721,12 +763,9 @@ export default function FinanceDashboardPage() {
           </button>
           <button
             onClick={() => {
-              window.localStorage.removeItem('openpo_admin_token');
-              setAdminToken('');
-              setData(null);
-              setMintedSecret(null);
-              setSignupWelcome(null);
-              setStatusMsg(null);
+              if (data.workspace.isDemo) window.sessionStorage.removeItem(demoKey);
+              else window.localStorage.removeItem(workspaceKey);
+              window.location.assign('/dashboard');
             }}
             className="rounded border border-neutral-300 px-3 py-1.5 text-xs font-medium text-neutral-600 hover:bg-neutral-50"
           >
@@ -734,6 +773,21 @@ export default function FinanceDashboardPage() {
           </button>
         </div>
       </header>
+
+      {data.exportBatches.length > 0 && (
+        <section className="space-y-2 rounded-lg border p-4">
+          <h2 className="text-sm font-semibold">Recent exports</h2>
+          <p className="text-xs text-neutral-600">Download the original file again. Check your bank records before submitting a payment file a second time.</p>
+          <ul className="divide-y">
+            {data.exportBatches.map((batch) => (
+              <li key={batch.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs">
+                <span>{batch.filename} · {batch.itemCount} invoice(s) · {new Date(batch.createdAt).toLocaleDateString()}</span>
+                <button className="font-medium text-emerald-800 underline" onClick={() => downloadPriorBatch(batch)}>Download again</button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {showSepaPanel && (
         <section className="space-y-3 rounded-lg border bg-neutral-50 p-4">
@@ -765,7 +819,7 @@ export default function FinanceDashboardPage() {
               onClick={downloadSepa}
               className="rounded bg-neutral-900 px-3 py-1.5 text-xs font-medium text-white"
             >
-              Download Verified SEPA XML
+              Download payment file
             </button>
             <button
               onClick={() => setShowSepaPanel(false)}
@@ -780,14 +834,14 @@ export default function FinanceDashboardPage() {
       {quotaPaywallMsg && (
         <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-400 bg-emerald-50 p-4 text-xs text-emerald-950">
           <div>
-            <div className="font-bold">Plan Quota Reached — Upgrade Self-Serve in 30 Seconds</div>
+            <div className="font-bold">Workspace quota reached</div>
             <p className="mt-0.5 font-mono text-[11px]">{quotaPaywallMsg}</p>
           </div>
           <a
             href="/billing"
             className="shrink-0 rounded-md bg-emerald-600 px-4 py-2 font-semibold text-white hover:bg-emerald-700"
           >
-            Upgrade to Growth (€139) / Scale (€369) →
+            View plans and availability →
           </a>
         </section>
       )}
@@ -876,7 +930,7 @@ export default function FinanceDashboardPage() {
           </div>
           <a
             href={freshPortalLink.path}
-            target="_blank"
+            target={data.workspace.isDemo ? '_self' : '_blank'}
             rel="noreferrer"
             className="block break-all rounded bg-white px-2 py-1 font-mono text-xs underline"
           >
@@ -943,7 +997,7 @@ export default function FinanceDashboardPage() {
             <div className="rounded-lg border border-neutral-300 bg-white p-3">
               <div className="font-semibold">4. Match &amp; Export</div>
               <div className="mt-0.5 text-[11px] text-neutral-600">
-                Upload XRechnung/ZUGFeRD in portal, then export SEPA/DATEV.
+                Submit the invoice through the supplier portal. Review held items before exporting accounting or payment files.
               </div>
             </div>
           </div>
@@ -1149,12 +1203,12 @@ export default function FinanceDashboardPage() {
           3-Way Match Exception Holds ({data.heldInvoices.length})
         </h2>
         {data.heldInvoices.length === 0 ? (
-          <p className="text-xs text-neutral-500">Zero held invoices — all matched cleanly.</p>
+          <p className="text-xs text-neutral-500">No invoices are currently on hold.</p>
         ) : (
           <div className="divide-y rounded-lg border border-red-200">
             {data.heldInvoices.map(({ invoice, match }) => {
               const exList = match?.exceptionsJson ?? [];
-              const hasIbanMismatch = exList.some((e) => e.code === 'CRITICAL_IBAN_MISMATCH');
+              const hasIbanMismatch = exList.some((e) => ['CRITICAL_IBAN_MISMATCH', 'MISSING_INVOICE_IBAN_HOLD'].includes(e.code));
               const reasonText =
                 overrideReasonMap[invoice.id] ??
                 '';
@@ -1166,7 +1220,7 @@ export default function FinanceDashboardPage() {
                       {fmtMinor(invoice.totalGrossMinor, invoice.currency)}
                     </div>
                     <button
-                      disabled={reasonText.trim().length < 8}
+                      disabled={reasonText.trim().length < 8 || (hasIbanMismatch && !ibanConfirmMap[invoice.id])}
                       onClick={() =>
                         postAction(
                           `/api/v1/finance/invoices/${invoice.id}/override`,
@@ -1184,7 +1238,7 @@ export default function FinanceDashboardPage() {
                     </button>
                   </div>
                   <input
-                    placeholder="Audit reason (min 8 chars, logged for GoBD review)…"
+                    placeholder="Reason for approval (at least 8 characters)…"
                     value={reasonText}
                     onChange={(e) =>
                       setOverrideReasonMap((m) => ({ ...m, [invoice.id]: e.target.value }))
@@ -1208,7 +1262,7 @@ export default function FinanceDashboardPage() {
                           setIbanConfirmMap((m) => ({ ...m, [invoice.id]: e.target.checked }))
                         }
                       />
-                      I verified the supplier&apos;s new IBAN out-of-band via known phone contact.
+                      I confirmed the bank details with the supplier using independently verified contact information.
                     </label>
                   )}
                 </div>

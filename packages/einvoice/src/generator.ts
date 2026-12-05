@@ -13,15 +13,31 @@ export interface XRechnungPoFlipLineInput {
   vatRateBps?: number; // 1900 = 19.00%
 }
 
+export interface XRechnungPostalAddress {
+  street?: string;
+  city?: string;
+  postalCode?: string;
+  countryCode?: string; // ISO 3166-1 alpha-2, e.g. DE
+}
+
 export interface XRechnungPoFlipInput {
   invoiceNumber: string; // BT-1
   issueDateIso?: string; // YYYY-MM-DD (defaults to today UTC)
+  dueDateIso?: string; // YYYY-MM-DD (defaults to issueDate + paymentTermsDays)
+  deliveryDateIso?: string; // YYYY-MM-DD (defaults to issueDate)
+  paymentTermsDays?: number; // Default 30 (ensures BR-CO-25)
   poNumber: string; // BT-13
   buyerName: string;
   buyerReference?: string; // BT-10 (Leitweg-ID or cost center)
+  buyerEmail?: string; // BT-49 electronic address
+  buyerAddress?: XRechnungPostalAddress; // BG-8 (BR-10 / BR-11)
   sellerName: string;
   sellerVatId: string;
   sellerIban: string;
+  sellerEmail?: string; // BT-34 electronic address & BR-DE-2 contact email
+  sellerContactName?: string; // BR-DE-2 contact name
+  sellerContactPhone?: string; // BR-DE-2 contact phone
+  sellerAddress?: XRechnungPostalAddress; // BG-5 (BR-08 / BR-09 / BR-DE-3 / BR-DE-4)
   currency: string;
   lines: XRechnungPoFlipLineInput[];
 }
@@ -85,10 +101,33 @@ function toCiiDate102(isoDate: string): string {
   return cleaned.replace(/-/g, '');
 }
 
+function addDaysIso(isoDate: string, days: number): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + days));
+  return dt.toISOString().slice(0, 10);
+}
+
+function buildPostalAddressXml(addr: XRechnungPostalAddress | undefined, party: string): string {
+  const country = addr?.countryCode?.trim().toUpperCase() ?? '';
+  if (!addr?.postalCode?.trim() || !addr.street?.trim() || !addr.city?.trim() || !/^[A-Z]{2}$/.test(country)) {
+    throw new Error(`MISSING_${party}_POSTAL_ADDRESS`);
+  }
+  const postal = escapeXml(addr.postalCode.trim());
+  const street = escapeXml(addr.street.trim());
+  const city = escapeXml(addr.city.trim());
+  return `<ram:PostalTradeAddress>
+          <ram:PostcodeCode>${postal}</ram:PostcodeCode>
+          <ram:LineOne>${street}</ram:LineOne>
+          <ram:CityName>${city}</ram:CityName>
+          <ram:CountryID>${country}</ram:CountryID>
+        </ram:PostalTradeAddress>`;
+}
+
 /**
- * Generates an EN 16931 XRechnung 3.0 Cross-Industry Invoice (CII) XML directly from a Purchase Order.
- * All line, tax-basis, VAT, and gross totals are computed with exact BigInt arithmetic so
- * EN 16931 BR-CO-10, BR-CO-13, and BR-CO-15 invariants hold identically.
+ * Generates an EN 16931 CII XRechnung 3.0 XML directly from a Purchase Order.
+ * Includes mandatory EN 16931 / XRechnung 3.0 header blocks (BT-23 business process, BG-5/BG-8
+ * seller & buyer postal addresses for BR-08..BR-11, BR-DE-2 seller contact, BT-34/BT-49
+ * electronic addresses, and BR-CO-25 payment due date) with exact BigInt arithmetic.
  */
 export function buildXRechnungCiiXml(input: XRechnungPoFlipInput): XRechnungPoFlipResult {
   if (!input.lines || input.lines.length === 0) {
@@ -101,7 +140,19 @@ export function buildXRechnungCiiXml(input: XRechnungPoFlipInput): XRechnungPoFl
   const currency = input.currency.trim().toUpperCase() || 'EUR';
   const issueDateIso = input.issueDateIso ?? new Date().toISOString().slice(0, 10);
   const issueDate102 = toCiiDate102(issueDateIso);
+  const paymentTermsDays = Math.max(0, Math.min(365, Math.round(input.paymentTermsDays ?? 30)));
+  const dueDateIso = input.dueDateIso ?? addDaysIso(issueDateIso, paymentTermsDays);
+  const dueDate102 = toCiiDate102(dueDateIso);
+  const deliveryDateIso = input.deliveryDateIso ?? issueDateIso;
+  const deliveryDate102 = toCiiDate102(deliveryDateIso);
   const buyerRef = (input.buyerReference?.trim() || poNumber).slice(0, 120);
+  const sellerEmail = input.sellerEmail?.trim();
+  const buyerEmail = input.buyerEmail?.trim();
+  const sellerContactName = input.sellerContactName?.trim();
+  const sellerContactPhone = input.sellerContactPhone?.trim();
+  if (!sellerEmail || !buyerEmail || !sellerContactName || !sellerContactPhone || !input.buyerName.trim() || !input.sellerName.trim()) {
+    throw new Error('MISSING_INVOICE_PARTY_OR_CONTACT');
+  }
 
   if (!invoiceNumber) throw new Error('MISSING_INVOICE_NUMBER');
   if (!poNumber) throw new Error('MISSING_PO_NUMBER');
@@ -176,11 +227,17 @@ export function buildXRechnungCiiXml(input: XRechnungPoFlipInput): XRechnungPoFl
     ? `\n        <ram:SpecifiedTaxRegistration><ram:ID schemeID="VA">${escapeXml(sellerVatId)}</ram:ID></ram:SpecifiedTaxRegistration>`
     : '';
 
+  const sellerAddressXml = buildPostalAddressXml(input.sellerAddress, 'SELLER');
+  const buyerAddressXml = buildPostalAddressXml(input.buyerAddress, 'BUYER');
+
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <rsm:CrossIndustryInvoice xmlns:rsm="urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100"
   xmlns:ram="urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100"
   xmlns:udt="urn:un:unece:uncefact:data:standard:UnqualifiedDataType:100">
   <rsm:ExchangedDocumentContext>
+    <ram:BusinessProcessSpecifiedDocumentContextParameter>
+      <ram:ID>urn:fdc:peppol.eu:2017:poacc:billing:01:1.0</ram:ID>
+    </ram:BusinessProcessSpecifiedDocumentContextParameter>
     <ram:GuidelineSpecifiedDocumentContextParameter>
       <ram:ID>urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0</ram:ID>
     </ram:GuidelineSpecifiedDocumentContextParameter>
@@ -195,14 +252,27 @@ ${lineXmlBlocks.join('\n')}
     <ram:ApplicableHeaderTradeAgreement>
       <ram:BuyerReference>${escapeXml(buyerRef)}</ram:BuyerReference>
       <ram:SellerTradeParty>
-        <ram:Name>${escapeXml(input.sellerName.trim() || 'Supplier')}</ram:Name>${vatRegistrationXml}
+        <ram:Name>${escapeXml(input.sellerName.trim() || 'Supplier')}</ram:Name>
+        <ram:DefinedTradeContact>
+          <ram:PersonName>${escapeXml(sellerContactName)}</ram:PersonName>
+          <ram:TelephoneUniversalCommunication><ram:CompleteNumber>${escapeXml(sellerContactPhone)}</ram:CompleteNumber></ram:TelephoneUniversalCommunication>
+          <ram:EmailURIUniversalCommunication><ram:URIID>${escapeXml(sellerEmail)}</ram:URIID></ram:EmailURIUniversalCommunication>
+        </ram:DefinedTradeContact>
+        ${sellerAddressXml}
+        <ram:URIUniversalCommunication><ram:URIID schemeID="EM">${escapeXml(sellerEmail)}</ram:URIID></ram:URIUniversalCommunication>${vatRegistrationXml}
       </ram:SellerTradeParty>
       <ram:BuyerTradeParty>
         <ram:Name>${escapeXml(input.buyerName.trim() || 'Buyer')}</ram:Name>
+        ${buyerAddressXml}
+        <ram:URIUniversalCommunication><ram:URIID schemeID="EM">${escapeXml(buyerEmail)}</ram:URIID></ram:URIUniversalCommunication>
       </ram:BuyerTradeParty>
       <ram:BuyerOrderReferencedDocument><ram:IssuerAssignedID>${escapeXml(poNumber)}</ram:IssuerAssignedID></ram:BuyerOrderReferencedDocument>
     </ram:ApplicableHeaderTradeAgreement>
-    <ram:ApplicableHeaderTradeDelivery />
+    <ram:ApplicableHeaderTradeDelivery>
+      <ram:ActualDeliverySupplyChainEvent>
+        <ram:OccurrenceDateTime><udt:DateTimeString format="102">${deliveryDate102}</udt:DateTimeString></ram:OccurrenceDateTime>
+      </ram:ActualDeliverySupplyChainEvent>
+    </ram:ApplicableHeaderTradeDelivery>
     <ram:ApplicableHeaderTradeSettlement>
       <ram:InvoiceCurrencyCode>${escapeXml(currency)}</ram:InvoiceCurrencyCode>
       <ram:SpecifiedTradeSettlementPaymentMeans>
@@ -210,11 +280,16 @@ ${lineXmlBlocks.join('\n')}
         <ram:PayeePartyCreditorFinancialAccount><ram:IBANID>${escapeXml(sellerIban)}</ram:IBANID></ram:PayeePartyCreditorFinancialAccount>
       </ram:SpecifiedTradeSettlementPaymentMeans>
 ${taxSummaryXml}
+      <ram:SpecifiedTradePaymentTerms>
+        <ram:Description>Net ${paymentTermsDays} days</ram:Description>
+        <ram:DueDateDateTime><udt:DateTimeString format="102">${dueDate102}</udt:DateTimeString></ram:DueDateDateTime>
+      </ram:SpecifiedTradePaymentTerms>
       <ram:SpecifiedTradeSettlementHeaderMonetarySummation>
         <ram:LineTotalAmount>${netFormatted}</ram:LineTotalAmount>
         <ram:TaxBasisTotalAmount>${netFormatted}</ram:TaxBasisTotalAmount>
         <ram:TaxTotalAmount currencyID="${escapeXml(currency)}">${vatFormatted}</ram:TaxTotalAmount>
         <ram:GrandTotalAmount>${grossFormatted}</ram:GrandTotalAmount>
+        <ram:TotalPrepaidAmount>0.00</ram:TotalPrepaidAmount>
         <ram:DuePayableAmount>${grossFormatted}</ram:DuePayableAmount>
       </ram:SpecifiedTradeSettlementHeaderMonetarySummation>
     </ram:ApplicableHeaderTradeSettlement>

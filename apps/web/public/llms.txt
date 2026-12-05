@@ -1,29 +1,14 @@
-# OpenPO v2 (openpo.dev)
+# OpenPO
 
-> Open-source (AGPLv3 core / MIT CLI & SDK) agent-first procurement ledger, double-entry budget encumbrance, Purchase Orders, Supplier Portal PO-Flip (EN 16931 XRechnung 3.0 XML generator), Ed25519 Spend Leases, and deterministic EN 16931 (XRechnung 3.0 / ZUGFeRD 2.4 / Factur-X) 3-way matching.
+OpenPO compares structured invoices with purchase orders, receipts and approved supplier bank details. The checker performs selected document and reference checks. Its results support human review.
 
-## Live Endpoints
-- Website & Pricing (EN / DE): https://openpo.dev · https://openpo.dev/de
-- 1-Click Interactive Live Demo (No Form): https://openpo.dev/dashboard?autostart=demo
-- Self-Serve Docs & Error Diagnostics: https://openpo.dev/docs
-- Free Public EN 16931 / IBAN-Fraud Checker: https://openpo.dev/check
-- Self-Serve Billing & 1-Step Checkout: https://openpo.dev/billing
-- Instant Free Workspace Signup API: POST https://api.openpo.dev/api/v1/public/workspaces (pass `"seedDemoWalkthrough": true` for populated sandbox)
-- Stateless Inspection API: POST https://api.openpo.dev/api/v1/public/inspect-einvoice
-- Streamable HTTP MCP: https://api.openpo.dev/v1/mcp (Header: `Authorization: Bearer opo_live_...`)
-- Stdio CLI (MIT): `OPENPO_API_KEY="opo_live_..." npx -y @openpo/mcp`
-- Discovery JSON: https://openpo.dev/.well-known/openpo.json
-- Source Code: https://github.com/subtract0/openpo
-
-## Self-Serve Flat Pricing (Unlimited Human & Agent Seats · 0% FX Markup)
-- Free: €0 (15 POs/month, 1 budget, full 3-way match, PO-Flip supplier portal & MIT MCP CLI) — or self-host free under AGPLv3.
-- Growth: €139/mo (€1,390/yr) / $149/mo — 150 POs/month, 10 budgets, custom portal domain, 8-year EU GoBD WORM, DATEV CSV & SEPA pain.001.001.09.
-- Scale: €369/mo (€3,690/yr) / $399/mo — Unlimited POs & budgets, Slack/Telegram approvals, 60-day Renewal-Trap Watchdog, white-label portal.
-- Enterprise Commercial + 4h EU SLA: €2,490/mo (€24,900/yr) / $2,690/mo — Commercial non-AGPL / OEM license, ee/ hooks (SIEM, ERP sync), 4-business-hour EU SLA, AVV/DPA (100% self-serve Stripe Checkout with EU VAT Reverse Charge).
-
-## Core Rules for Autonomous Agents
-- All money amounts are integer minor units (`"400000"` = 4,000.00 EUR). Never pass decimals.
-- All quantities are integer micro-units (`"2500000"` = 2.5 units).
-- Always call `budget_check_availability` before `requisition_create`.
-- Never split one purchase into multiple small POs; rolling 24h and 7d same-vendor anti-smurfing caps automatically escalate split orders to human approval.
-- Never parse supplier PDFs yourself when submitting invoices; pass raw base64 bytes to `invoice_run_three_way_match`.
+- [Invoice checker](https://openpo.dev/check): Try a synthetic invoice.
+- [Workspace demo](https://openpo.dev/dashboard?autostart=demo): Try the purchasing workflow with fictional data.
+- [Finance guide](https://openpo.dev/docs): Invoice intake, holds, general accounting CSV, SEPA XML and hosted storage limits.
+- [Developer guide](https://openpo.dev/developers): Streamable HTTP MCP and source-build instructions for the local bridge and Node SDK.
+- [MCP server](https://api.openpo.dev/v1/mcp): Uses a scoped workspace agent bearer key.
+- [Billing](https://openpo.dev/billing): Plan and subscription information.
+- [Technical data handling](https://openpo.dev/privacy)
+- [Draft DPA](https://openpo.dev/dpa)
+- [Draft service terms](https://openpo.dev/terms)
+- [Repository](https://github.com/subtract0/openpo)

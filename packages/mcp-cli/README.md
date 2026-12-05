@@ -1,37 +1,13 @@
-# `@openpo/mcp`
+# OpenPO MCP bridge
 
-**MIT-licensed stdio-to-Streamable-HTTP MCP CLI bridge for [OpenPO v2](https://openpo.dev).**
+This MIT-licensed CLI connects a local stdio MCP client to the OpenPO Streamable HTTP service. Use Git, Node.js 22 or later and pnpm 9.15.0.
 
-Give Claude Code, Codex, OpenClaw, or Hermes a governed, least-privilege procurement front door with:
-- Double-entry PostgreSQL budget encumbrances (integer minor units, zero float math)
-- Rolling 24h / 7d anti-smurfing velocity caps
-- 10 granular MCP scopes (`budget:read`, `req:write`, `po:issue`, `lease:mint`, `invoice:match`, ...)
-- Single-use Ed25519 Spend Leases
-- Deterministic EN 16931 (XRechnung 3.0 / ZUGFeRD 2.4 / Factur-X) 3-way matching & IBAN-swap fraud halt
-
-Zero AGPL dependencies — safe to bundle in commercial agent frameworks.
-
-## Quickstart
-
-Add to your MCP client config:
-
-```json
-{
-  "mcpServers": {
-    "openpo": {
-      "command": "npx",
-      "args": ["-y", "@openpo/mcp"],
-      "env": {
-        "OPENPO_API_KEY": "opo_live_your_key_here",
-        "OPENPO_MCP_URL": "https://api.openpo.dev/v1/mcp"
-      }
-    }
-  }
-}
+```bash
+git clone https://github.com/subtract0/openpo.git
+cd openpo
+pnpm install --frozen-lockfile
+pnpm --filter @openpo/mcp build
+node packages/mcp-cli/dist/index.js --version
 ```
 
-## Links
-
-- Website & Free XRechnung / IBAN-Fraud Checker: https://openpo.dev/check
-- Source Code & Self-Host Quickstart: https://github.com/subtract0/openpo
-- License: MIT
+The version command prints `@openpo/mcp 2.0.0`. Set the MCP client's local command to `node` and its argument to the absolute path to `packages/mcp-cli/dist/index.js`. Supply a scoped agent token through your client's secret settings as `OPENPO_API_KEY`. The bridge defaults to `https://mcp.openpo.dev/v1/mcp`. Set `OPENPO_MCP_URL` to use your own instance. [Developer guide](https://openpo.dev/developers)

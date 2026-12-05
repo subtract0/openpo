@@ -1,79 +1,31 @@
+import { Guide } from '../_components/Guide';
+
+export const metadata = { title: 'Privacy and data handling | OpenPO', description: 'How the public checker, workspaces, hosted storage and subscriptions handle information.' };
+
 export default function PrivacyPage() {
   return (
-    <main className="mx-auto max-w-3xl space-y-6 px-6 py-12 font-sans text-neutral-900">
-      <header className="flex items-center justify-between border-b pb-4">
-        <div>
-          <a href="/" className="font-mono text-xs font-bold text-emerald-700 hover:underline">
-            openpo.dev
-          </a>
-          <h1 className="mt-1 text-2xl font-bold tracking-tight">
-            Privacy Policy &amp; DSGVO / GoBD Summary
-          </h1>
-        </div>
-        <a href="/impressum" className="text-xs underline text-neutral-600">
-          Impressum
-        </a>
-      </header>
-
-      <section className="space-y-2 text-sm text-neutral-700">
-        <h2 className="text-base font-semibold text-neutral-950">
-          1. Public E-Invoice Inspector (<code>/check</code>) — Zero Retention
-        </h2>
-        <p className="text-xs leading-relaxed">
-          Files uploaded to <code>openpo.dev/check</code> or{' '}
-          <code>POST /api/v1/public/inspect-einvoice</code> (XRechnung XML or ZUGFeRD / Factur-X
-          PDF/A-3) are parsed deterministically in memory and discarded immediately after the HTTP
-          response is sent. Uploaded invoices are never written to disk, database, or third-party
-          LLMs. Expected vendor IBAN values are SHA-256 hashed in memory and are never echoed back
-          in responses or server logs.
-        </p>
+    <Guide title="Privacy and data handling" intro="The public checker and a supplier portal handle files differently. For an evaluation, use the built-in samples.">
+      <section>
+        <h2>Who operates the service</h2>
+        <p>Dr. Alexander Monas operates OpenPO. The <a href="/impressum">legal notice</a> gives the postal address and contact information. For questions about personal data, email <a href="mailto:contact@openpo.dev">contact@openpo.dev</a>.</p>
       </section>
-
-      <section className="space-y-2 text-sm text-neutral-700">
-        <h2 className="text-base font-semibold text-neutral-950">
-          2. OpenPO Cloud Workspaces &amp; GoBD Compliance
-        </h2>
-        <ul className="list-disc space-y-1.5 pl-5 text-xs leading-relaxed">
-          <li>
-            <strong>EU Data Residency:</strong> OpenPO Cloud is designed for EU-resident PostgreSQL
-            and EU object storage (Cloudflare R2 EU / S3-compatible Compliance Object Lock).
-          </li>
-          <li>
-            <strong>Cryptographic Hygiene:</strong> API keys and supplier portal tokens are stored
-            strictly as SHA-256 hashes; supplier portal URL tokens are redacted from server access
-            logs (<code>/portal/o/[REDACTED]</code>). Vendor IBANs and notification bot tokens are
-            encrypted with AES-256-GCM bound to each workspace.
-          </li>
-          <li>
-            <strong>Statutory GoBD Archiving:</strong> Matched inbound EN 16931 e-invoices in paid
-            workspaces are archived in immutable WORM storage to support Germany&apos;s 8-year
-            statutory retention period (§ 147 AO / GoBD).
-          </li>
-          <li>
-            <strong>No Tracking Pixels or Ad Cookies:</strong> OpenPO does not run third-party ad
-            trackers. Browser <code>localStorage</code> stores only your local admin session token
-            when you explicitly connect or create a workspace.
-          </li>
-        </ul>
+      <section>
+        <h2>Public checker</h2>
+        <p>The checker sends your sample or file and the reference values you enter to the OpenPO server. The inspection handler processes them in memory and returns the findings. It has no document archive or database write step. A temporary rate-limit counter uses network information to limit repeated requests.</p>
       </section>
-
-      <section className="space-y-2 text-sm text-neutral-700">
-        <h2 className="text-base font-semibold text-neutral-950">
-          3. Billing &amp; GDPR Data Subject Requests (Art. 15–21 DSGVO)
-        </h2>
-        <p className="text-xs leading-relaxed">
-          Paid subscriptions and EU VAT Reverse Charge invoicing are processed via Stripe. For
-          access, export, deletion, or DPA (AVV) requests, contact{' '}
-          <a href="mailto:contact@openpo.dev" className="font-mono underline">
-            contact@openpo.dev
-          </a>{' '}
-          or{' '}
-          <a href="mailto:kontakt@openpo.dev" className="font-mono underline">
-            kontakt@openpo.dev
-          </a>
-          .
-        </p>
+      <section>
+        <h2>Workspaces and supplier portals</h2>
+        <p>A workspace stores procurement records, supplier contact and banking information, orders, receipts and matching results. Supplier portal uploads can retain the original invoice. The hosted configuration uses Hostinger infrastructure and local storage for originals. Encrypted recovery copies are stored on a separate operator-controlled computer. Maintain your accounting archive separately. The workspace owner should determine which staff or suppliers may use its keys and private portal links.</p>
+        <p className="mt-3">The dashboard uses browser storage to remember workspace access. Removing browser data may remove your saved key. Keep a separate secure copy. Use the <a href="/dpa">data-processing information</a> before considering identifiable supplier or employee data.</p>
       </section>
-    </main>
+      <section>
+        <h2>Billing, service operation and correspondence</h2>
+        <p>Stripe handles subscription checkout and billing. The account identifiers and subscription status connect billing with the workspace. Contact messages are forwarded to the operator&rsquo;s mailbox. Hosting providers process network requests to deliver the service. Purposes include providing the requested service, handling enquiries, protecting service availability and meeting applicable accounting obligations.</p>
+      </section>
+      <section>
+        <h2>Privacy requests</h2>
+        <p>Contact the operator to request access, correction, erasure, restriction or portability of personal data, or to object to processing. Where a company submitted an invoice as the controller, contact that company about its records. You may lodge a complaint with a data protection supervisory authority. <a href="https://eur-lex.europa.eu/eli/reg/2016/679/oj/eng">GDPR, Articles 15–21 and 77.</a></p>
+      </section>
+    </Guide>
   );
 }

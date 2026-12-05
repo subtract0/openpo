@@ -47,9 +47,15 @@ export interface InvoiceInspectionReport {
     vatFormatted: string;
     grossMinor: string;
     grossFormatted: string;
+    prepaidMinor: string;
+    prepaidFormatted: string;
+    roundingMinor: string;
+    duePayableMinor: string | null;
+    duePayableFormatted: string;
     allowancesMinor: string;
     chargesMinor: string;
   };
+  unverifiedChecks: string[];
   lineCount: number;
   lines: Array<{
     invoiceLineId: string;
@@ -101,13 +107,34 @@ function evaluateChecks(
   let fraudRisk = false;
   let complianceFailed = false;
 
-  // 1. Structured EN 16931 / German 2027 E-Rechnung format check
+  // 1. Structured XML / hybrid PDF syntax pre-check (does not substitute full KoSIT Schematron certification)
   checks.push({
     code: 'EN16931_FORMAT',
-    title: 'EN 16931 Structured E-Invoice (XRechnung / ZUGFeRD / Factur-X)',
+    title: 'Structured E-Invoice Syntax Pre-Check (UBL / CII / Hybrid PDF)',
     status: 'pass',
-    detail: `Parsed ${inv.sourceFormat} (${inv.profileUrn ?? 'standard profile'}) with ${inv.lines.length} line item(s) and zero LLM math.`,
+    detail: `Parsed ${inv.sourceFormat} (${inv.profileUrn ?? 'profile URN not declared'}) with ${inv.lines.length} line item(s) using deterministic BigInt math. Note: syntax & core arithmetic check (not a KoSIT Schematron certification).`,
   });
+
+  // 1b. CEN EN 16931 BR-08..BR-11 mandatory seller & buyer postal address check
+  if (inv.sellerPostalCountry && inv.buyerPostalCountry) {
+    checks.push({
+      code: 'BR_08_10_POSTAL_ADDRESSES',
+      title: 'EN 16931 BR-08 / BR-10 Seller & Buyer Postal Addresses',
+      status: 'pass',
+      detail: `Seller (${inv.sellerPostalCountry}) and Buyer (${inv.buyerPostalCountry}) postal address country codes are present.`,
+    });
+  } else {
+    complianceFailed = true;
+    const missing: string[] = [];
+    if (!inv.sellerPostalCountry) missing.push('Seller PostalAddress / Country (BR-08/BR-09)');
+    if (!inv.buyerPostalCountry) missing.push('Buyer PostalAddress / Country (BR-10/BR-11)');
+    checks.push({
+      code: 'BR_08_10_POSTAL_ADDRESSES',
+      title: 'EN 16931 BR-08 / BR-10 Seller & Buyer Postal Addresses',
+      status: 'fail',
+      detail: `Missing mandatory EN 16931 postal address fields: ${missing.join(' and ')}.`,
+    });
+  }
 
   // 2. BR-CO-10: Sum of line net amounts - allowances + charges == header net
   const lineSumMinor = inv.lines.reduce((acc, l) => acc + l.lineNetMinor, 0n);
@@ -178,6 +205,18 @@ function evaluateChecks(
       detail: `Tampered or malformed total: Net (${formatMinorUnits(inv.totalNetMinor)}) + VAT (${formatMinorUnits(inv.totalVatMinor)}) = ${formatMinorUnits(expectedGross)}, but stated gross is ${formatMinorUnits(inv.totalGrossMinor)} ${inv.currency}.`,
     });
   }
+
+  // 4b. BR-CO-16: Due Payable (BT-115) = Gross (BT-112) - Prepaid (BT-113) + Rounding (BT-114)
+  const expectedDue = inv.totalGrossMinor - inv.prepaidMinor + inv.roundingMinor;
+  const payableMatches = inv.duePayableMinor === expectedDue;
+  if (!payableMatches) complianceFailed = true;
+  checks.push({
+    code: 'BR_CO_16_DUE_PAYABLE',
+    title: 'Amount due = gross − prepaid + rounding',
+    status: payableMatches ? 'pass' : 'fail',
+    detail: inv.duePayableMinor === null ? 'Amount due (BT-115) is missing.' :
+      `Stated ${formatMinorUnits(inv.duePayableMinor)} ${inv.currency}. Calculated ${formatMinorUnits(expectedDue)} ${inv.currency}.`,
+  });
 
   // 5. Mandatory German B2B tax & payment hygiene (VAT ID + IBAN present)
   if (inv.sellerVatId && inv.sellerIbanHash) {
@@ -318,6 +357,7 @@ export async function inspectEn16931Invoice(
   const { checks, fraudRisk, complianceFailed } = evaluateChecks(inv, options);
 
   const hasWarn = checks.some((c) => c.status === 'warn');
+  const unverifiedChecks = checks.filter((c) => c.status === 'skipped').map((c) => c.code);
   const verdict: InvoiceInspectionReport['verdict'] = fraudRisk
     ? 'HALT_FRAUD_RISK'
     : complianceFailed
@@ -349,9 +389,15 @@ export async function inspectEn16931Invoice(
       vatFormatted: formatMinorUnits(inv.totalVatMinor),
       grossMinor: inv.totalGrossMinor.toString(),
       grossFormatted: formatMinorUnits(inv.totalGrossMinor),
+      prepaidMinor: inv.prepaidMinor.toString(),
+      prepaidFormatted: formatMinorUnits(inv.prepaidMinor),
+      roundingMinor: inv.roundingMinor.toString(),
+      duePayableMinor: inv.duePayableMinor?.toString() ?? null,
+      duePayableFormatted: inv.duePayableMinor === null ? 'Missing' : formatMinorUnits(inv.duePayableMinor),
       allowancesMinor: inv.docAllowancesMinor.toString(),
       chargesMinor: inv.docChargesMinor.toString(),
     },
+    unverifiedChecks,
     lineCount: inv.lines.length,
     lines: inv.lines.map((l) => ({
       invoiceLineId: l.invoiceLineId,
@@ -394,12 +440,28 @@ export const DEMO_EN16931_SAMPLES = {
   <cac:OrderReference><cbc:ID>PO-2027-00042</cbc:ID></cac:OrderReference>
   <cac:AccountingSupplierParty>
     <cac:Party>
+      <cac:PostalAddress>
+        <cbc:StreetName>Industriestr. 14</cbc:StreetName>
+        <cbc:CityName>Dortmund</cbc:CityName>
+        <cbc:PostalZone>44263</cbc:PostalZone>
+        <cac:Country><cbc:IdentificationCode>DE</cbc:IdentificationCode></cac:Country>
+      </cac:PostalAddress>
       <cac:PartyTaxScheme>
         <cbc:CompanyID>DE298765432</cbc:CompanyID>
         <cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme>
       </cac:PartyTaxScheme>
     </cac:Party>
   </cac:AccountingSupplierParty>
+  <cac:AccountingCustomerParty>
+    <cac:Party>
+      <cac:PostalAddress>
+        <cbc:StreetName>Friedrichstr. 100</cbc:StreetName>
+        <cbc:CityName>Berlin</cbc:CityName>
+        <cbc:PostalZone>10117</cbc:PostalZone>
+        <cac:Country><cbc:IdentificationCode>DE</cbc:IdentificationCode></cac:Country>
+      </cac:PostalAddress>
+    </cac:Party>
+  </cac:AccountingCustomerParty>
   <cac:PaymentMeans>
     <cbc:PaymentMeansCode>58</cbc:PaymentMeansCode>
     <cac:PayeeFinancialAccount><cbc:ID>DE89370400440532013000</cbc:ID></cac:PayeeFinancialAccount>
@@ -413,7 +475,7 @@ export const DEMO_EN16931_SAMPLES = {
   </cac:LegalMonetaryTotal>
   <cac:InvoiceLine>
     <cbc:ID>1</cbc:ID>
-    <cbc:InvoicedQuantity unitCode="HUR">10</cbc:InvoicedQuantity>
+    <cbc:InvoicedQuantity unitCode="C62">10</cbc:InvoicedQuantity>
     <cbc:LineExtensionAmount currencyID="EUR">2000.00</cbc:LineExtensionAmount>
     <cac:OrderLineReference><cbc:LineID>1</cbc:LineID></cac:OrderLineReference>
     <cac:Item>
@@ -445,12 +507,28 @@ export const DEMO_EN16931_SAMPLES = {
   <cac:OrderReference><cbc:ID>PO-2027-00042</cbc:ID></cac:OrderReference>
   <cac:AccountingSupplierParty>
     <cac:Party>
+      <cac:PostalAddress>
+        <cbc:StreetName>Industriestr. 14</cbc:StreetName>
+        <cbc:CityName>Dortmund</cbc:CityName>
+        <cbc:PostalZone>44263</cbc:PostalZone>
+        <cac:Country><cbc:IdentificationCode>DE</cbc:IdentificationCode></cac:Country>
+      </cac:PostalAddress>
       <cac:PartyTaxScheme>
         <cbc:CompanyID>DE298765432</cbc:CompanyID>
         <cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme>
       </cac:PartyTaxScheme>
     </cac:Party>
   </cac:AccountingSupplierParty>
+  <cac:AccountingCustomerParty>
+    <cac:Party>
+      <cac:PostalAddress>
+        <cbc:StreetName>Friedrichstr. 100</cbc:StreetName>
+        <cbc:CityName>Berlin</cbc:CityName>
+        <cbc:PostalZone>10117</cbc:PostalZone>
+        <cac:Country><cbc:IdentificationCode>DE</cbc:IdentificationCode></cac:Country>
+      </cac:PostalAddress>
+    </cac:Party>
+  </cac:AccountingCustomerParty>
   <cac:PaymentMeans>
     <cbc:PaymentMeansCode>58</cbc:PaymentMeansCode>
     <cac:PayeeFinancialAccount><cbc:ID>DE02500105170137075030</cbc:ID></cac:PayeeFinancialAccount>
@@ -464,7 +542,7 @@ export const DEMO_EN16931_SAMPLES = {
   </cac:LegalMonetaryTotal>
   <cac:InvoiceLine>
     <cbc:ID>1</cbc:ID>
-    <cbc:InvoicedQuantity unitCode="HUR">10</cbc:InvoicedQuantity>
+    <cbc:InvoicedQuantity unitCode="C62">10</cbc:InvoicedQuantity>
     <cbc:LineExtensionAmount currencyID="EUR">2600.00</cbc:LineExtensionAmount>
     <cac:OrderLineReference><cbc:LineID>1</cbc:LineID></cac:OrderLineReference>
     <cac:Item>
@@ -512,8 +590,21 @@ export const DEMO_EN16931_SAMPLES = {
     </ram:IncludedSupplyChainTradeLineItem>
     <ram:ApplicableHeaderTradeAgreement>
       <ram:SellerTradeParty>
+        <ram:PostalTradeAddress>
+          <ram:PostcodeCode>44263</ram:PostcodeCode>
+          <ram:CityName>Dortmund</ram:CityName>
+          <ram:CountryID>DE</ram:CountryID>
+        </ram:PostalTradeAddress>
         <ram:SpecifiedTaxRegistration><ram:ID schemeID="VA">DE298765432</ram:ID></ram:SpecifiedTaxRegistration>
       </ram:SellerTradeParty>
+      <ram:BuyerTradeParty>
+        <ram:Name>Buyer GmbH</ram:Name>
+        <ram:PostalTradeAddress>
+          <ram:PostcodeCode>10117</ram:PostcodeCode>
+          <ram:CityName>Berlin</ram:CityName>
+          <ram:CountryID>DE</ram:CountryID>
+        </ram:PostalTradeAddress>
+      </ram:BuyerTradeParty>
       <ram:BuyerOrderReferencedDocument><ram:IssuerAssignedID>PO-2027-00099</ram:IssuerAssignedID></ram:BuyerOrderReferencedDocument>
     </ram:ApplicableHeaderTradeAgreement>
     <ram:ApplicableHeaderTradeSettlement>
@@ -525,6 +616,7 @@ export const DEMO_EN16931_SAMPLES = {
         <ram:TaxBasisTotalAmount>1000.00</ram:TaxBasisTotalAmount>
         <ram:TaxTotalAmount currencyID="EUR">190.00</ram:TaxTotalAmount>
         <ram:GrandTotalAmount>1490.00</ram:GrandTotalAmount>
+        <ram:DuePayableAmount>1490.00</ram:DuePayableAmount>
       </ram:SpecifiedTradeSettlementHeaderMonetarySummation>
     </ram:ApplicableHeaderTradeSettlement>
   </rsm:SupplyChainTradeTransaction>
@@ -576,8 +668,21 @@ const DEMO_ZUGFERD_CII_XML = `<?xml version="1.0" encoding="UTF-8"?>
       <ram:BuyerReference>991-00077-42</ram:BuyerReference>
       <ram:SellerTradeParty>
         <ram:Name>NordCloud Rechenzentrum GmbH</ram:Name>
+        <ram:PostalTradeAddress>
+          <ram:PostcodeCode>20457</ram:PostcodeCode>
+          <ram:CityName>Hamburg</ram:CityName>
+          <ram:CountryID>DE</ram:CountryID>
+        </ram:PostalTradeAddress>
         <ram:SpecifiedTaxRegistration><ram:ID schemeID="VA">DE298765432</ram:ID></ram:SpecifiedTaxRegistration>
       </ram:SellerTradeParty>
+      <ram:BuyerTradeParty>
+        <ram:Name>Nordlicht Sandbox GmbH</ram:Name>
+        <ram:PostalTradeAddress>
+          <ram:PostcodeCode>10117</ram:PostcodeCode>
+          <ram:CityName>Berlin</ram:CityName>
+          <ram:CountryID>DE</ram:CountryID>
+        </ram:PostalTradeAddress>
+      </ram:BuyerTradeParty>
       <ram:BuyerOrderReferencedDocument><ram:IssuerAssignedID>PO-2027-00077</ram:IssuerAssignedID></ram:BuyerOrderReferencedDocument>
     </ram:ApplicableHeaderTradeAgreement>
     <ram:ApplicableHeaderTradeSettlement>
@@ -589,6 +694,7 @@ const DEMO_ZUGFERD_CII_XML = `<?xml version="1.0" encoding="UTF-8"?>
         <ram:TaxBasisTotalAmount>1990.00</ram:TaxBasisTotalAmount>
         <ram:TaxTotalAmount currencyID="EUR">378.10</ram:TaxTotalAmount>
         <ram:GrandTotalAmount>2368.10</ram:GrandTotalAmount>
+        <ram:DuePayableAmount>2368.10</ram:DuePayableAmount>
       </ram:SpecifiedTradeSettlementHeaderMonetarySummation>
     </ram:ApplicableHeaderTradeSettlement>
   </rsm:SupplyChainTradeTransaction>

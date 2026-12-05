@@ -6,40 +6,30 @@ export type PlanTier = 'free' | 'growth' | 'scale' | 'enterprise';
 
 export interface PlanLimits {
   maxPosPerMonth: number | null; // null = unlimited
-  maxBudgets: number | null;
-  customPortalDomain: boolean;
-  removePoweredByBadge: boolean;
-  multiStageApprovals: boolean;
+  maxBudgets: number | null; // active unexpired cost-center budgets
+  whiteLabelPortal: boolean; // removes Powered-by-OpenPO badge on supplier portal
 }
 
 export const PLAN_ENTITLEMENTS: Record<PlanTier, PlanLimits> = {
   free: {
     maxPosPerMonth: 15,
     maxBudgets: 1,
-    customPortalDomain: false,
-    removePoweredByBadge: false,
-    multiStageApprovals: false,
+    whiteLabelPortal: false,
   },
   growth: {
     maxPosPerMonth: 150,
     maxBudgets: 10,
-    customPortalDomain: true,
-    removePoweredByBadge: true,
-    multiStageApprovals: false,
+    whiteLabelPortal: false,
   },
   scale: {
     maxPosPerMonth: null,
     maxBudgets: null,
-    customPortalDomain: true,
-    removePoweredByBadge: true,
-    multiStageApprovals: true,
+    whiteLabelPortal: true,
   },
   enterprise: {
     maxPosPerMonth: null,
     maxBudgets: null,
-    customPortalDomain: true,
-    removePoweredByBadge: true,
-    multiStageApprovals: true,
+    whiteLabelPortal: true,
   },
 };
 
@@ -95,10 +85,16 @@ export async function assertBudgetQuotaAvailable(
   const limits = PLAN_ENTITLEMENTS[tier] ?? PLAN_ENTITLEMENTS.free;
   if (limits.maxBudgets === null) return;
 
+  const todayIso = new Date().toISOString().slice(0, 10);
   const [row] = await tx
     .select({ cnt: sql<number>`COUNT(*)::int` })
     .from(schema.budgetPeriods)
-    .where(eq(schema.budgetPeriods.workspaceId, workspaceId));
+    .where(
+      and(
+        eq(schema.budgetPeriods.workspaceId, workspaceId),
+        gte(schema.budgetPeriods.periodEnd, todayIso)
+      )
+    );
 
   if ((row?.cnt ?? 0) >= limits.maxBudgets) {
     const appBase = (process.env.OPENPO_APP_BASE_URL ?? 'https://app.openpo.dev').replace(/\/+$/, '');

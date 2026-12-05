@@ -86,7 +86,8 @@ export function createOpenPoApp(deps: OpenPoAppDeps) {
     c.header('x-content-type-options', 'nosniff');
     c.header('x-frame-options', 'DENY');
     c.header('referrer-policy', 'no-referrer');
-    if (c.req.path.startsWith('/api/') || c.req.path.startsWith('/v1/')) {
+    c.header('strict-transport-security', 'max-age=31536000');
+    if (c.req.path.startsWith('/api/') || c.req.path.startsWith('/v1/') || c.req.path.startsWith('/portal/')) {
       c.header('cache-control', 'no-store');
     }
   });
@@ -103,20 +104,17 @@ export function createOpenPoApp(deps: OpenPoAppDeps) {
   app.get('/health', (c) =>
     c.json({
       ok: true,
-      edition: deps.eeStatus.mode,
-      ee_features: deps.eeStatus.features,
       version: OPENPO_VERSION,
     })
   );
 
-  // Pass 9: Database-backed readiness probe for Fly.io / Kubernetes load balancers
+  // Pass 9: Database-backed readiness probe for load balancers
   app.get('/ready', async (c) => {
     try {
       await deps.db.execute(sql`SELECT 1`);
       return c.json({
         ok: true,
         db: 'connected',
-        edition: deps.eeStatus.mode,
         version: OPENPO_VERSION,
       });
     } catch {

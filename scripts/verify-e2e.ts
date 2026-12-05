@@ -39,7 +39,7 @@ async function run() {
   assert.equal(healthRes.headers.get('x-content-type-options'), 'nosniff');
   const health = (await healthRes.json()) as {
     ok: boolean;
-    edition: string;
+    version: string;
   };
   assert.equal(health.ok, true);
   const readyRes = await fetch(`${API}/ready`);
@@ -47,7 +47,7 @@ async function run() {
   const ready = (await readyRes.json()) as { ok: boolean; db: string };
   assert.equal(ready.ok, true);
   assert.equal(ready.db, 'connected');
-  console.log(`[PASS 1/6] /health & /ready ok (${health.edition}, db=${ready.db})`);
+  console.log(`[PASS 1/6] /health & /ready ok (v${health.version}, db=${ready.db})`);
 
   // 2. MCP Streamable HTTP exposes all 10 tools
   const toolsRes = (await mcpCall(1, 'tools/list')) as {
@@ -64,28 +64,23 @@ async function run() {
   assert.equal(portalJson.protocol, 'openpo-supplier-v2');
   console.log(`[PASS 3/6] Supplier Portal JSON live for ${portalJson.po_number}`);
 
-  // 4. Fraud IBAN swap + +25% price inflation + prompt injection MUST trigger HTTP 422 hold
-  const fraudRes = await uploadFixture('03-fraud-iban-swap.xml', 'application/xml');
-  assert.equal(fraudRes.status, 422);
-  const fraudBody = (await fraudRes.json()) as { exceptions: Array<{ code: string }> };
-  const codes = fraudBody.exceptions.map((e) => e.code);
-  assert.ok(codes.includes('CRITICAL_IBAN_MISMATCH'), 'Missing CRITICAL_IBAN_MISMATCH');
-  assert.ok(codes.includes('UNIT_PRICE_VARIANCE'), 'Missing UNIT_PRICE_VARIANCE');
-  console.log(`[PASS 4/6] Fraud attack halted (${codes.join(', ')})`);
+  // Private match decisions remain with Finance. Suppliers get the same receipt for both documents.
+  const held = await uploadFixture('03-fraud-iban-swap.xml', 'application/xml');
+  assert.equal(held.status, 202);
+  const heldReceipt = await held.json() as { status: string };
+  assert.equal(heldReceipt.status, 'received');
+  assert.ok(!('exceptions' in heldReceipt));
+  console.log('[PASS 4/6] Supplier received a neutral receipt for the held invoice.');
 
-  // 5. ZUGFeRD 2.4.0 PDF/A-3 (-0.5% tolerance) MUST pass & liquidate budget + reject WORM retry
-  const zfRes = await uploadFixture('02-zugferd-2.4-tolerance.pdf', 'application/pdf');
-  assert.equal(zfRes.status, 200);
-  const zfBody = (await zfRes.json()) as {
-    outcome: string;
-    fast_track_payment_approved: boolean;
-  };
-  assert.equal(zfBody.outcome, 'pass_within_tolerance');
-  assert.equal(zfBody.fast_track_payment_approved, true);
-
-  const dupRes = await uploadFixture('02-zugferd-2.4-tolerance.pdf', 'application/pdf');
-  assert.equal(dupRes.status, 409);
-  console.log(`[PASS 5/6] ZUGFeRD PDF/A-3 matched (${zfBody.outcome}) & WORM duplicate blocked (409)`);
+  const accepted = await uploadFixture('02-zugferd-2.4-tolerance.pdf', 'application/pdf');
+  assert.equal(accepted.status, 202);
+  const receipt = await accepted.json() as { reference_id: string; status: string };
+  assert.equal(receipt.status, 'received');
+  assert.ok(receipt.reference_id);
+  const retry = await uploadFixture('02-zugferd-2.4-tolerance.pdf', 'application/pdf');
+  assert.equal(retry.status, 202);
+  assert.equal((await retry.json() as { reference_id: string }).reference_id, receipt.reference_id);
+  console.log('[PASS 5/6] The same invoice returned its original receipt.');
 
   // 6. Verified EUR-only SEPA pain.001.001.09 export via Finance Admin API
   const sepaRes = await fetch(`${API}/api/v1/finance/exports/sepa`, {
@@ -105,7 +100,7 @@ async function run() {
   assert.ok(sepaBody.xml.includes('pain.001.001.09'));
   assert.ok(sepaBody.xml.includes('<CtrlSum>236.81</CtrlSum>'));
   console.log('[PASS 6/6] SEPA pain.001.001.09 exported (1 tx, CtrlSum=236.81 EUR)');
-  console.log('\nALL 6 END-TO-END PRODUCTION CHECKS PASSED.\n');
+  console.log('\nALL 6 END-TO-END CHECKS PASSED.\n');
 }
 
 run().catch((err) => {
