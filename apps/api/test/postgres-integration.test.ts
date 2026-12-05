@@ -1463,7 +1463,7 @@ describe.skipIf(!DATABASE_URL)('OpenPO v2 Live PostgreSQL Integration Suite', ()
       }>;
     };
 
-    // 1) PO-Flip with hijacked attacker IBAN -> Gate 5 CRITICAL_IBAN_MISMATCH fraud hold (HTTP 422)
+    // 1) PO-Flip with hijacked attacker IBAN -> Gate 2 CRITICAL_IBAN_MISMATCH fraud hold (HTTP 422)
     const attackerIban = 'DE02120300000000202051';
     const fraudFlip = buildXRechnungCiiXml({
       invoiceNumber: 'FLIP-FRAUD-9001',
@@ -1501,7 +1501,7 @@ describe.skipIf(!DATABASE_URL)('OpenPO v2 Live PostgreSQL Integration Suite', ()
     };
     expect(fraudUploadJson.outcome).toBe('fail');
     expect(fraudUploadJson.fast_track_payment_approved).toBe(false);
-    expect(fraudUploadJson.exceptions.some((e) => e.gate === 5 && e.code === 'CRITICAL_IBAN_MISMATCH')).toBe(true);
+    expect(fraudUploadJson.exceptions.some((e) => e.gate === 2 && e.code === 'CRITICAL_IBAN_MISMATCH')).toBe(true);
 
     // 2) PO-Flip with verified demo vendor IBAN -> Passes all 6 gates (HTTP 200)
     const verifiedIban = 'DE89370400440532013000';

@@ -177,7 +177,7 @@ export default function SupplierPoPortalPage() {
         sellerIban:
           mode === 'valid'
             ? 'DE89370400440532013000'
-            : 'DE02120300000000202051', // Swapped attacker IBAN -> Gate 5 CRITICAL_IBAN_MISMATCH
+            : 'DE02120300000000202051', // Swapped attacker IBAN -> Gate 2 CRITICAL_IBAN_MISMATCH
       });
       const file = new File([generated.xml], generated.filename, { type: 'application/xml' });
       await submitInvoiceFile(file);
@@ -297,7 +297,7 @@ export default function SupplierPoPortalPage() {
               onClick={() => handleDemoSimulate('iban_fraud')}
               className="rounded-md border border-red-400 bg-red-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
             >
-              1-Click: Simulate Hijacked IBAN Attack (Trigger Gate 5 Hold)
+              1-Click: Simulate Hijacked IBAN Attack (Trigger Gate 2 Hold)
             </button>
           </div>
         </section>
