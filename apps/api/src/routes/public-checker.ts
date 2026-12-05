@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import {
   buildXRechnungCiiXml,
+  buildZugferdHybridPdf,
   inspectEn16931Invoice,
   validateXRechnungInput,
   XRechnungValidationError,
@@ -119,13 +120,25 @@ export function createPublicCheckerRouter() {
 
   app.post('/api/v1/public/generate-xrechnung', async (c) => {
     try {
-      const body = (await c.req.json()) as XRechnungPoFlipInput;
+      const body = (await c.req.json()) as XRechnungPoFlipInput & {
+        format?: 'xml' | 'zugferd_pdf';
+        locale?: 'de' | 'en';
+      };
       const validation = validateXRechnungInput(body);
       if (!validation.ok) {
         return c.json(
           { ok: false, error: 'XRECHNUNG_VALIDATION_FAILED', issues: validation.issues },
           422
         );
+      }
+      if (body.format === 'zugferd_pdf') {
+        const hybrid = await buildZugferdHybridPdf(body, {
+          locale: body.locale === 'en' ? 'en' : 'de',
+        });
+        c.header('content-type', 'application/pdf');
+        c.header('content-disposition', `attachment; filename="${hybrid.filename}"`);
+        c.header('cache-control', 'no-store');
+        return c.body(Buffer.from(hybrid.pdfBytes), 200);
       }
       const built = buildXRechnungCiiXml(body);
       const inspection = await inspectEn16931Invoice(

@@ -24,7 +24,7 @@ import {
   sha256Hex,
   recordAuditEvent,
 } from '@openpo/core';
-import { generateAgentApiKey } from '../middleware/auth';
+import { generateAdminApiKey, generateAgentApiKey } from '../middleware/auth';
 import { GRANULAR_MCP_SCOPES } from '../mcp/security';
 
 export interface HumanAdminPrincipal {
@@ -1202,6 +1202,55 @@ export function createFinanceAdminRouter(deps: {
         apiKey: generated.rawKey,
         keyPrefix: generated.keyPrefix,
         scopes: body.scopes,
+      },
+      201
+    );
+  });
+
+  // ── POST /api/v1/finance/admin-keys (Mint backup finance admin / recovery key) ─
+  router.post('/api/v1/finance/admin-keys', async (c) => {
+    const { workspaceId, userId, role } = c.get('admin');
+    if (role !== 'owner') {
+      return c.json({ error: 'OWNER_ROLE_REQUIRED' }, 403);
+    }
+    const body = z
+      .object({
+        label: z.string().trim().min(2).max(64).default('finance-backup'),
+        role: z.enum(['owner', 'finance_admin']).default('finance_admin'),
+      })
+      .parse(await c.req.json().catch(() => ({})));
+    const generated = generateAdminApiKey();
+    const [created] = await db
+      .insert(schema.apiKeys)
+      .values({
+        workspaceId,
+        keyPrefix: generated.keyPrefix,
+        keyHash: generated.keyHash,
+        agentId: body.label,
+        requesterType: 'human',
+        role: body.role,
+        scopes: ['mcp:admin', 'mcp:read', 'mcp:write'],
+      })
+      .returning({ id: schema.apiKeys.id });
+
+    await recordAuditEvent(db, {
+      workspaceId,
+      actorType: 'human',
+      actorId: userId,
+      action: 'admin_key.created',
+      targetType: 'api_key',
+      targetId: created.id,
+      reason: `Backup ${body.role} key minted (${body.label})`,
+      metadata: { keyPrefix: generated.keyPrefix, role: body.role },
+    });
+
+    return c.json(
+      {
+        id: created.id,
+        label: body.label,
+        role: body.role,
+        adminApiKey: generated.rawKey,
+        keyPrefix: generated.keyPrefix,
       },
       201
     );

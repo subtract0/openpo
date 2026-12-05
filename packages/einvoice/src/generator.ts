@@ -22,10 +22,14 @@ export interface XRechnungPostalAddress {
   countryCode?: string; // ISO 3166-1 alpha-2, e.g. DE
 }
 
+export type OutgoingDocumentType = '380' | '381' | '384';
+
 export interface XRechnungPoFlipInput {
   invoiceNumber: string; // BT-1
+  documentType?: OutgoingDocumentType; // 380 = Invoice, 381 = Credit Note, 384 = Corrected Invoice (Rechnungskorrektur)
   prepaidMinor?: string | bigint; // BT-113, in minor units of the invoice currency
-  creditNoteFor?: string; // Issue a type 381 credit note referencing this original invoice (BT-25)
+  creditNoteFor?: string; // Shorthand: issue a type 381 credit note referencing this original invoice (BT-25)
+  precedingInvoiceNumber?: string; // BT-25 preceding invoice reference (required for 381 & 384)
   issueDateIso?: string; // YYYY-MM-DD (defaults to today UTC)
   dueDateIso?: string; // YYYY-MM-DD (defaults to issueDate + paymentTermsDays)
   deliveryDateIso?: string; // YYYY-MM-DD (defaults to issueDate)
@@ -73,7 +77,7 @@ export class XRechnungValidationError extends Error {
 export interface XRechnungPoFlipResult {
   xml: string;
   filename: string;
-  invoiceTypeCode: '380' | '381';
+  invoiceTypeCode: OutgoingDocumentType;
   totals: {
     netMinor: bigint;
     vatMinor: bigint;
@@ -477,18 +481,33 @@ export function validateXRechnungInput(input: XRechnungPoFlipInput): XRechnungVa
     }
   }
 
-  const creditReference = input.creditNoteFor?.trim();
-  if (input.creditNoteFor !== undefined && (!creditReference || creditReference === invoiceNumber)) {
+  const resolvedType: OutgoingDocumentType =
+    input.documentType ?? (input.creditNoteFor !== undefined ? '381' : '380');
+  if (!['380', '381', '384'].includes(resolvedType)) {
     issues.push({
-      field: 'creditNoteFor',
+      field: 'documentType',
+      code: 'UNSUPPORTED_DOCUMENT_TYPE',
+      btCode: 'BT-3',
+      rule: 'BR-DE-17',
+      message: 'Document type (BT-3) must be 380 (Invoice), 381 (Credit Note), or 384 (Corrected Invoice).',
+      messageDe: 'Belegart (BT-3) muss 380 (Rechnung), 381 (Gutschrift) oder 384 (Rechnungskorrektur) sein.',
+    });
+  }
+
+  const rawPreceding = input.precedingInvoiceNumber ?? input.creditNoteFor;
+  const precedingRef = rawPreceding?.trim();
+  const requiresPreceding = resolvedType === '381' || resolvedType === '384' || input.creditNoteFor !== undefined;
+  if (requiresPreceding && (!precedingRef || precedingRef === invoiceNumber)) {
+    issues.push({
+      field: input.precedingInvoiceNumber !== undefined ? 'precedingInvoiceNumber' : 'creditNoteFor',
       code: 'INVALID_CREDIT_NOTE_REFERENCE',
       btCode: 'BT-25',
       rule: 'EN16931-BT-25',
-      message: 'Credit note reference (BT-25) must name a different original invoice number.',
-      messageDe: 'Bezugsrechnungsnummer (BT-25) darf nicht leer oder identisch zur Gutschriftsnummer sein.',
+      message: `Document type ${resolvedType} requires a different original invoice reference (BT-25).`,
+      messageDe: `Belegart ${resolvedType} erfordert eine abweichende Bezugsrechnungsnummer (BT-25).`,
     });
   }
-  if (creditReference && /^\d+$/.test(prepaidStr) && BigInt(prepaidStr) !== 0n) {
+  if (resolvedType === '381' && /^\d+$/.test(prepaidStr) && BigInt(prepaidStr) !== 0n) {
     issues.push({
       field: 'prepaidMinor',
       code: 'UNSUPPORTED_CREDIT_NOTE_PREPAYMENT',
@@ -613,10 +632,11 @@ export function buildXRechnungCiiXml(input: XRechnungPoFlipInput): XRechnungPoFl
   const totalGrossMinor = totalNetMinor + totalVatMinor;
   const prepaidMinor = BigInt(input.prepaidMinor ?? 0n);
   const duePayableMinor = totalGrossMinor - prepaidMinor;
-  const creditReference = input.creditNoteFor?.trim();
-  const invoiceTypeCode: '380' | '381' = creditReference ? '381' : '380';
-  const referenceXml = creditReference
-    ? `\n      <ram:InvoiceReferencedDocument><ram:IssuerAssignedID>${escapeXml(creditReference)}</ram:IssuerAssignedID></ram:InvoiceReferencedDocument>`
+  const precedingReference = (input.precedingInvoiceNumber ?? input.creditNoteFor)?.trim();
+  const invoiceTypeCode: OutgoingDocumentType =
+    input.documentType ?? (input.creditNoteFor !== undefined ? '381' : '380');
+  const referenceXml = precedingReference
+    ? `\n      <ram:InvoiceReferencedDocument><ram:IssuerAssignedID>${escapeXml(precedingReference)}</ram:IssuerAssignedID></ram:InvoiceReferencedDocument>`
     : '';
   const headerPoXml = poNumber
     ? `\n      <ram:BuyerOrderReferencedDocument><ram:IssuerAssignedID>${escapeXml(poNumber)}</ram:IssuerAssignedID></ram:BuyerOrderReferencedDocument>`

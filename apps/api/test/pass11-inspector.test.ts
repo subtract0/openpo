@@ -173,5 +173,39 @@ describe('Pass 11: Public EN 16931 & IBAN-Fraud Inspector', () => {
     expect(okBody.totals.prepaidFormatted).toBe('100.00');
     expect(okBody.totals.duePayableFormatted).toBe('19.00');
     expect(okBody.inspection.verdict).toBe('PASS');
+
+    // ZUGFeRD Hybrid PDF download via format: 'zugferd_pdf'
+    const pdfRes = await app.request('http://localhost/api/v1/public/generate-xrechnung', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        invoiceNumber: 'KORR-2027-001',
+        documentType: '384',
+        precedingInvoiceNumber: 'MUSTER-002',
+        issueDateIso: '2027-01-20',
+        buyerReference: '991-00042-88',
+        currency: 'EUR',
+        format: 'zugferd_pdf',
+        locale: 'de',
+        sellerName: 'Müller & Söhne GmbH & Co. KG',
+        sellerVatId: 'DE298765432',
+        sellerIban: 'DE89370400440532013000',
+        sellerContactName: 'Buchhaltung',
+        sellerContactPhone: '+49 30 000000',
+        sellerEmail: 'rechnung@example.test',
+        sellerAddress: { street: 'Musterweg 1', postalCode: '10115', city: 'Berlin', countryCode: 'DE' },
+        buyerName: 'Nordlicht Handel GmbH',
+        buyerEmail: 'einkauf@example.test',
+        buyerAddress: { street: 'Friedrichstr. 100', postalCode: '10117', city: 'Berlin', countryCode: 'DE' },
+        lines: [{ description: 'Rechnungskorrektur', qtyMicro: '1000000', unitPriceMinor: '10000', vatRateBps: 1900 }],
+      }),
+    });
+    expect(pdfRes.status).toBe(200);
+    expect(pdfRes.headers.get('content-type')).toContain('application/pdf');
+    const pdfBuf = new Uint8Array(await pdfRes.arrayBuffer());
+    expect(Buffer.from(pdfBuf.slice(0, 4)).toString('ascii')).toBe('%PDF');
+    const parsedPdf = await inspectEn16931Invoice(pdfBuf, 'application/pdf');
+    expect(parsedPdf.invoiceTypeCode).toBe('384');
+    expect(parsedPdf.precedingInvoiceNumber).toBe('MUSTER-002');
   });
 });

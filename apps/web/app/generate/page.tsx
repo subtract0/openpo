@@ -16,7 +16,7 @@ interface FieldIssue {
 interface GeneratedResponse {
   ok: true;
   filename: string;
-  invoiceTypeCode: '380' | '381';
+  invoiceTypeCode: '380' | '381' | '384';
   xml: string;
   totals: {
     netFormatted: string;
@@ -35,7 +35,7 @@ interface GeneratedResponse {
 
 interface FormState {
   invoiceNumber: string;
-  docType: '380' | '381';
+  docType: '380' | '381' | '384';
   creditNoteFor: string;
   issueDateIso: string;
   paymentTermsDays: string;
@@ -65,7 +65,7 @@ interface FormState {
   lineVatPct: string;
 }
 
-const PRESETS: Record<'standard' | 'prepaid' | 'credit', FormState> = {
+const PRESETS: Record<'standard' | 'prepaid' | 'credit' | 'correction', FormState> = {
   standard: {
     invoiceNumber: 'MUSTER-001',
     docType: '380',
@@ -159,6 +159,37 @@ const PRESETS: Record<'standard' | 'prepaid' | 'credit', FormState> = {
     lineUnitPriceEur: '20.00',
     lineVatPct: '19',
   },
+  correction: {
+    invoiceNumber: 'KORR-001',
+    docType: '384',
+    creditNoteFor: 'MUSTER-001',
+    issueDateIso: '2027-01-22',
+    paymentTermsDays: '14',
+    poNumber: 'PO-2027-001',
+    buyerReference: 'PO-2027-001',
+    currency: 'EUR',
+    prepaidEur: '0.00',
+    sellerName: 'Müller & Söhne GmbH & Co. KG',
+    sellerVatId: 'DE298765432',
+    sellerIban: 'DE89370400440532013000',
+    sellerContactName: 'Buchhaltung',
+    sellerContactPhone: '+49 30 000000',
+    sellerEmail: 'rechnung@example.test',
+    sellerStreet: 'Musterweg 1',
+    sellerPostalCode: '10115',
+    sellerCity: 'Berlin',
+    sellerCountry: 'DE',
+    buyerName: 'Nordlicht Handel GmbH',
+    buyerEmail: 'einkauf@example.test',
+    buyerStreet: 'Friedrichstr. 100',
+    buyerPostalCode: '10117',
+    buyerCity: 'Berlin',
+    buyerCountry: 'DE',
+    lineDescription: 'Rechnungskorrektur (Typ 384) zu MUSTER-001',
+    lineQty: '1',
+    lineUnitPriceEur: '80.00',
+    lineVatPct: '19',
+  },
 };
 
 function decimalToScaledString(raw: string, decimals: number): string {
@@ -192,22 +223,17 @@ export default function GenerateXRechnungPage() {
     setForm((prev) => ({ ...prev, [key]: value }));
   }
 
-  async function submitForm(state: FormState) {
-    setLoading(true);
-    setIssues([]);
-    setErrorMsg(null);
-    setResult(null);
-    setCopied(false);
-
-    const payload = {
+  function buildPayload(state: FormState) {
+    return {
       invoiceNumber: state.invoiceNumber,
+      documentType: state.docType,
       issueDateIso: state.issueDateIso,
       paymentTermsDays: Number(state.paymentTermsDays) || 30,
       poNumber: state.poNumber.trim() || undefined,
       buyerReference: state.buyerReference.trim() || undefined,
       currency: state.currency.trim().toUpperCase() || 'EUR',
       prepaidMinor: state.docType === '381' ? '0' : decimalToScaledString(state.prepaidEur || '0', 2),
-      creditNoteFor: state.docType === '381' ? state.creditNoteFor : undefined,
+      precedingInvoiceNumber: state.docType === '381' || state.docType === '384' ? state.creditNoteFor : undefined,
       sellerName: state.sellerName,
       sellerVatId: state.sellerVatId,
       sellerIban: state.sellerIban,
@@ -238,6 +264,16 @@ export default function GenerateXRechnungPage() {
         },
       ],
     };
+  }
+
+  async function submitForm(state: FormState) {
+    setLoading(true);
+    setIssues([]);
+    setErrorMsg(null);
+    setResult(null);
+    setCopied(false);
+
+    const payload = buildPayload(state);
 
     try {
       const res = await fetch('/api/generate-xrechnung', {
@@ -259,10 +295,40 @@ export default function GenerateXRechnungPage() {
     }
   }
 
-  function handlePreset(kind: 'standard' | 'prepaid' | 'credit') {
+  function handlePreset(kind: 'standard' | 'prepaid' | 'credit' | 'correction') {
     const next = PRESETS[kind];
     setForm(next);
     void submitForm(next);
+  }
+
+  async function downloadZugferdPdf() {
+    setLoading(true);
+    setErrorMsg(null);
+    setIssues([]);
+    try {
+      const res = await fetch('/api/generate-xrechnung', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ...buildPayload(form), format: 'zugferd_pdf', locale }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        if (Array.isArray(data.issues)) setIssues(data.issues as FieldIssue[]);
+        else setErrorMsg(data.code || data.error || 'PDF_GENERATION_FAILED');
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${form.invoiceNumber.trim().replace(/[^A-Za-z0-9._-]+/g, '_') || 'invoice'}-zugferd.pdf`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Network error');
+    } finally {
+      setLoading(false);
+    }
   }
 
   function handleSubmit(e: FormEvent) {
@@ -330,7 +396,7 @@ export default function GenerateXRechnungPage() {
               {de ? 'Fiktive Musterdaten · sofort herunterladbar' : 'Fictional sample records · instant XML download'}
             </span>
           </div>
-          <div className="mt-4 grid gap-3 sm:grid-cols-3">
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <button
               type="button"
               disabled={loading}
@@ -364,10 +430,23 @@ export default function GenerateXRechnungPage() {
               className="rounded-lg border border-neutral-200 bg-neutral-50 p-4 text-left transition hover:border-emerald-800 hover:bg-white"
             >
               <div className="text-sm font-semibold text-neutral-900">
-                {de ? 'Gutschrift mit Bezug (381)' : 'Credit note with ref (381)'}
+                {de ? 'Gutschrift (381)' : 'Credit note (381)'}
               </div>
               <div className="mt-1 text-xs text-neutral-600">
                 {de ? 'GS-001 · 23,80 € · Bezug MUSTER-001 (BT-25)' : 'GS-001 · €23.80 · Ref MUSTER-001 (BT-25)'}
+              </div>
+            </button>
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => handlePreset('correction')}
+              className="rounded-lg border border-neutral-200 bg-neutral-50 p-4 text-left transition hover:border-emerald-800 hover:bg-white"
+            >
+              <div className="text-sm font-semibold text-neutral-900">
+                {de ? 'Rechnungskorrektur (384)' : 'Corrected invoice (384)'}
+              </div>
+              <div className="mt-1 text-xs text-neutral-600">
+                {de ? 'KORR-001 · 95,20 € · Bezug MUSTER-001 (BT-25)' : 'KORR-001 · €95.20 · Ref MUSTER-001 (BT-25)'}
               </div>
             </button>
           </div>
@@ -429,6 +508,14 @@ export default function GenerateXRechnungPage() {
                 </button>
                 <button
                   type="button"
+                  disabled={loading}
+                  onClick={downloadZugferdPdf}
+                  className="rounded-lg bg-neutral-900 px-4 py-2 text-xs font-semibold text-white hover:bg-neutral-700 disabled:opacity-60"
+                >
+                  {de ? 'ZUGFeRD-PDF herunterladen' : 'Download ZUGFeRD PDF'}
+                </button>
+                <button
+                  type="button"
                   onClick={copyXml}
                   className="rounded-lg border border-emerald-800 bg-white px-4 py-2 text-xs font-semibold text-emerald-900 hover:bg-emerald-50"
                 >
@@ -465,9 +552,10 @@ export default function GenerateXRechnungPage() {
             </label>
             <label className="block space-y-1">
               <span className="text-xs font-medium text-neutral-700">{de ? 'Belegart (BT-3)' : 'Document type (BT-3)'}</span>
-              <select value={form.docType} onChange={(e) => updateField('docType', e.target.value as '380' | '381')} className="w-full rounded-md border border-neutral-300 bg-white px-3 py-2 text-xs">
+              <select value={form.docType} onChange={(e) => updateField('docType', e.target.value as '380' | '381' | '384')} className="w-full rounded-md border border-neutral-300 bg-white px-3 py-2 text-xs">
                 <option value="380">{de ? '380 · Rechnung' : '380 · Commercial invoice'}</option>
                 <option value="381">{de ? '381 · Gutschrift' : '381 · Credit note'}</option>
+                <option value="384">{de ? '384 · Rechnungskorrektur' : '384 · Corrected invoice'}</option>
               </select>
             </label>
             <label className="block space-y-1">
@@ -476,11 +564,11 @@ export default function GenerateXRechnungPage() {
             </label>
             <label className="block space-y-1">
               <span className="text-xs font-medium text-neutral-700">
-                {form.docType === '381'
+                {form.docType === '381' || form.docType === '384'
                   ? de ? 'Bezugsrechnung (BT-25)' : 'Original invoice (BT-25)'
                   : de ? 'Anzahlung in EUR (BT-113)' : 'Prepaid EUR (BT-113)'}
               </span>
-              {form.docType === '381' ? (
+              {form.docType === '381' || form.docType === '384' ? (
                 <input value={form.creditNoteFor} onChange={(e) => updateField('creditNoteFor', e.target.value)} placeholder="MUSTER-001" className="w-full rounded-md border border-neutral-300 px-3 py-2 font-mono text-xs" />
               ) : (
                 <input value={form.prepaidEur} onChange={(e) => updateField('prepaidEur', e.target.value)} placeholder="0.00" className="w-full rounded-md border border-neutral-300 px-3 py-2 font-mono text-xs" />

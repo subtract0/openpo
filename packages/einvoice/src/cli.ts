@@ -4,16 +4,24 @@
  * Commands:
  *   check <invoice.xml|pdf> [--iban ...] [--po ...] [--net ...]
  *   verify <invoice.xml|pdf> [--context context.json]
- *   generate <input.json> [--out out.xml]
+ *   verify-batch <folder> [--context batch.json] [--html report.html] [--lang de|en]
+ *   generate <input.json> [--out out.xml] [--pdf out.pdf] [--lang de|en]
  */
-import { readFile, writeFile } from 'node:fs/promises';
+import { readdir, readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import { inspectEn16931Invoice } from './inspector';
 import {
   buildXRechnungCiiXml,
   validateXRechnungInput,
   type XRechnungPoFlipInput,
 } from './generator';
+import { buildZugferdHybridPdf } from './zugferd';
 import { verifyInvoiceLocally, type LocalVerifyContext } from './verifier';
+import {
+  renderBatchHtmlReport,
+  verifyInvoiceBatchLocally,
+  type LocalBatchVerifyContext,
+} from './batch';
 
 function readFlag(args: string[], flag: string): string | undefined {
   const idx = args.indexOf(flag);
@@ -31,12 +39,13 @@ async function main(): Promise<void> {
   if (!cmd || cmd === '--help' || cmd === '-h') {
     console.log(
       [
-        'openpo-einvoice — local EN 16931 / XRechnung 3.0 checker, 3-way verifier & generator (no database required)',
+        'openpo-einvoice — local EN 16931 / XRechnung 3.0 & ZUGFeRD checker, 3-way verifier, batch auditor & generator (no database required)',
         '',
         'Usage:',
         '  check <invoice.xml|pdf> [--iban IBAN] [--po PO-NO] [--net 1000.00]',
         '  verify <invoice.xml|pdf> [--context reference.json]',
-        '  generate <invoice.json> [--out invoice.xml]',
+        '  verify-batch <folder> [--context batch.json] [--html report.html] [--lang de|en]',
+        '  generate <invoice.json> [--out invoice.xml] [--pdf invoice.pdf] [--lang de|en]',
       ].join('\n')
     );
     return;
@@ -49,7 +58,7 @@ async function main(): Promise<void> {
 
   const inputPath = args[1];
   if (!inputPath) {
-    console.error(`Missing input file path for "${cmd}". Run with --help for usage.`);
+    console.error(`Missing input path for "${cmd}". Run with --help for usage.`);
     process.exitCode = 1;
     return;
   }
@@ -81,6 +90,40 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (cmd === 'verify-batch') {
+    const entries = await readdir(inputPath, { withFileTypes: true });
+    const fileNames = entries
+      .filter((e) => e.isFile() && /\.(xml|pdf)$/i.test(e.name))
+      .map((e) => e.name)
+      .sort();
+
+    const files = await Promise.all(
+      fileNames.map(async (name) => ({
+        filename: name,
+        bytes: await readFile(path.join(inputPath, name)),
+        mimeType: guessMime(name),
+      }))
+    );
+
+    const ctxPath = readFlag(args, '--context');
+    const context: LocalBatchVerifyContext = ctxPath
+      ? (JSON.parse(await readFile(ctxPath, 'utf8')) as LocalBatchVerifyContext)
+      : {};
+
+    const batch = await verifyInvoiceBatchLocally(files, context);
+    const htmlPath = readFlag(args, '--html');
+    const lang = readFlag(args, '--lang') === 'en' ? 'en' : 'de';
+    if (htmlPath) {
+      await writeFile(htmlPath, renderBatchHtmlReport(batch, lang), 'utf8');
+    }
+    console.log(JSON.stringify(batch, null, 2));
+    if (batch.totals.fraudCount > 0) process.exitCode = 3;
+    else if (batch.totals.holdCount > 0 || batch.totals.complianceFailCount > 0 || batch.totals.parseErrorCount > 0) {
+      process.exitCode = 2;
+    }
+    return;
+  }
+
   if (cmd === 'generate') {
     const raw = JSON.parse(await readFile(inputPath, 'utf8')) as XRechnungPoFlipInput;
     const validation = validateXRechnungInput(raw);
@@ -89,8 +132,38 @@ async function main(): Promise<void> {
       process.exitCode = 2;
       return;
     }
-    const built = buildXRechnungCiiXml(raw);
     const outPath = readFlag(args, '--out');
+    const pdfPath = readFlag(args, '--pdf');
+    const lang = readFlag(args, '--lang') === 'en' ? 'en' : 'de';
+
+    if (pdfPath) {
+      const hybrid = await buildZugferdHybridPdf(raw, { locale: lang });
+      await writeFile(pdfPath, hybrid.pdfBytes);
+      if (outPath) await writeFile(outPath, hybrid.xml, 'utf8');
+      console.log(
+        JSON.stringify(
+          {
+            ok: true,
+            pdfPath,
+            outPath: outPath ?? null,
+            filename: hybrid.filename,
+            invoiceTypeCode: hybrid.invoiceTypeCode,
+            totals: {
+              netFormatted: hybrid.totals.netFormatted,
+              vatFormatted: hybrid.totals.vatFormatted,
+              grossFormatted: hybrid.totals.grossFormatted,
+              prepaidFormatted: hybrid.totals.prepaidFormatted,
+              duePayableFormatted: hybrid.totals.duePayableFormatted,
+            },
+          },
+          null,
+          2
+        )
+      );
+      return;
+    }
+
+    const built = buildXRechnungCiiXml(raw);
     if (outPath) {
       await writeFile(outPath, built.xml, 'utf8');
       console.log(
@@ -118,7 +191,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  console.error(`Unknown command "${cmd}". Use check, verify, or generate.`);
+  console.error(`Unknown command "${cmd}". Use check, verify, verify-batch, or generate.`);
   process.exitCode = 1;
 }
 

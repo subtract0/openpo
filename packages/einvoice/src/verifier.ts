@@ -120,6 +120,7 @@ export function evaluateInvoiceLocally(
   const findings: LocalVerificationFinding[] = [];
   const matchedLines: LocalMatchedLine[] = [];
   const isCreditNote = inv.invoiceTypeCode === '381';
+  const isCorrectedInvoice = inv.invoiceTypeCode === '384';
   const toleranceBps = BigInt(Math.max(0, Math.min(2500, Math.round(context.toleranceBps ?? 100))));
 
   let fraudRisk = false;
@@ -221,30 +222,34 @@ export function evaluateInvoiceLocally(
     });
   }
 
-  // ── Gate 1: Credit note (Type 381) handling ────────────────────────────────
-  if (isCreditNote) {
+  // ── Gate 1: Credit note (Type 381) & Corrected invoice (Type 384) handling ──
+  if (isCreditNote || isCorrectedInvoice) {
     holdForReview = true;
     if (inv.precedingInvoiceNumber) {
       findings.push({
         gate: 1,
-        code: 'CREDIT_NOTE_RECONCILIATION_REQUIRED',
+        code: isCreditNote ? 'CREDIT_NOTE_RECONCILIATION_REQUIRED' : 'CORRECTED_INVOICE_RECONCILIATION_REQUIRED',
         severity: 'warn',
         field: 'precedingInvoiceNumber',
         actual: inv.precedingInvoiceNumber,
-        message: `Credit note (Type 381) references invoice ${inv.precedingInvoiceNumber}. Held for reconciliation; never wired as an outgoing payment.`,
-        messageDe: `Gutschrift (Typ 381) bezieht sich auf Rechnung ${inv.precedingInvoiceNumber}. Zur Verrechnung zurückgehalten, keine automatische Auszahlung.`,
+        message: isCreditNote
+          ? `Credit note (Type 381) references invoice ${inv.precedingInvoiceNumber}. Held for reconciliation; never wired as an outgoing payment.`
+          : `Corrected invoice (Type 384) references invoice ${inv.precedingInvoiceNumber}. Held for reconciliation against the original booking.`,
+        messageDe: isCreditNote
+          ? `Gutschrift (Typ 381) bezieht sich auf Rechnung ${inv.precedingInvoiceNumber}. Zur Verrechnung zurückgehalten, keine automatische Auszahlung.`
+          : `Rechnungskorrektur (Typ 384) bezieht sich auf Rechnung ${inv.precedingInvoiceNumber}. Zur Abstimmung gegen den Originalbeleg zurückgehalten.`,
       });
     } else {
       complianceFailed = true;
       findings.push({
         gate: 1,
-        code: 'CREDIT_NOTE_MISSING_PRECEDING_INVOICE_REF',
+        code: isCreditNote ? 'CREDIT_NOTE_MISSING_PRECEDING_INVOICE_REF' : 'CORRECTED_INVOICE_MISSING_PRECEDING_REF',
         severity: 'fail',
         field: 'precedingInvoiceNumber',
         expected: 'BT-25',
         actual: 'missing',
-        message: 'Credit note (Type 381) is missing the preceding invoice reference (BT-25).',
-        messageDe: 'Gutschrift (Typ 381) enthält keinen Bezug zur Originalrechnung (BT-25).',
+        message: `Document type ${inv.invoiceTypeCode} is missing the preceding invoice reference (BT-25).`,
+        messageDe: `Belegart ${inv.invoiceTypeCode} enthält keinen Bezug zur Originalrechnung (BT-25).`,
       });
     }
   }

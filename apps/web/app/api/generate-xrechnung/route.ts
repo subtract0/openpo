@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import {
   buildXRechnungCiiXml,
+  buildZugferdHybridPdf,
   inspectEn16931Invoice,
   validateXRechnungInput,
   XRechnungValidationError,
@@ -31,6 +32,11 @@ function checkRateLimit(ip: string): boolean {
   return true;
 }
 
+type GeneratePayload = XRechnungPoFlipInput & {
+  format?: 'xml' | 'zugferd_pdf';
+  locale?: 'de' | 'en';
+};
+
 export async function POST(req: NextRequest) {
   const ip =
     req.headers.get('cf-connecting-ip') ??
@@ -45,7 +51,7 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const body = (await req.json()) as XRechnungPoFlipInput;
+    const body = (await req.json()) as GeneratePayload;
     const validation = validateXRechnungInput(body);
     if (!validation.ok) {
       return NextResponse.json(
@@ -56,6 +62,18 @@ export async function POST(req: NextRequest) {
         },
         { status: 422, headers: { 'cache-control': 'no-store' } }
       );
+    }
+
+    if (body.format === 'zugferd_pdf') {
+      const hybrid = await buildZugferdHybridPdf(body, { locale: body.locale === 'en' ? 'en' : 'de' });
+      return new NextResponse(Buffer.from(hybrid.pdfBytes), {
+        status: 200,
+        headers: {
+          'content-type': 'application/pdf',
+          'content-disposition': `attachment; filename="${hybrid.filename}"`,
+          'cache-control': 'no-store',
+        },
+      });
     }
 
     const built = buildXRechnungCiiXml(body);

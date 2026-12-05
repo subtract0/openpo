@@ -23,7 +23,7 @@ pnpm install --frozen-lockfile
 pnpm --filter @openpo/einvoice build
 node packages/einvoice/dist/cli.js --help`}</code></pre>
         <p>
-          Available commands: <code>check &lt;invoice.xml|pdf&gt;</code>, <code>verify &lt;invoice.xml|pdf&gt; --context reference.json</code> (full 3-way order/receipt/IBAN match returning exact BT-115 payable amount), and <code>generate &lt;invoice.json&gt; --out invoice.xml</code> (with field-level EN 16931 diagnostics). You can also import <code>verifyInvoiceLocally</code>, <code>validateXRechnungInput</code>, and <code>buildXRechnungCiiXml</code> directly from <code>packages/einvoice/dist/index.js</code>.
+          Available commands: <code>check &lt;invoice.xml|pdf&gt;</code>, <code>verify &lt;invoice.xml|pdf&gt; --context reference.json</code> (single-invoice 3-way match returning exact BT-115 payable amount), <code>verify-batch &lt;folder&gt; --context batch.json --html report.html</code> (folder audit + standalone HTML report), and <code>generate &lt;invoice.json&gt; --out invoice.xml --pdf invoice.pdf</code> (XRechnung 3.0 XML + ZUGFeRD Hybrid PDF with Types 380, 381, and 384). You can also import <code>verifyInvoiceLocally</code>, <code>verifyInvoiceBatchLocally</code>, <code>buildZugferdHybridPdf</code>, <code>validateXRechnungInput</code>, and <code>buildXRechnungCiiXml</code> directly from <code>packages/einvoice/dist/index.js</code>.
         </p>
       </section>
       <section>
@@ -37,7 +37,11 @@ curl -sS -X POST https://api.openpo.dev/api/v1/public/inspect-einvoice \\
 
 # Generate and round-trip check an outgoing XRechnung 3.0 XML from JSON
 curl -sS -X POST https://api.openpo.dev/api/v1/public/generate-xrechnung \\
-  -H "content-type: application/json" -d @invoice.json`}</code></pre>
+  -H "content-type: application/json" -d @invoice.json
+
+# Generate a readable ZUGFeRD Hybrid PDF (with embedded factur-x.xml)
+curl -sS -X POST https://api.openpo.dev/api/v1/public/generate-xrechnung \\
+  -H "content-type: application/json" -d '{"format":"zugferd_pdf", ...}' -o invoice-zugferd.pdf`}</code></pre>
         <p>
           Missing or invalid input fields return HTTP 422 with exact field paths and EN 16931 / XRechnung rule codes. You can also try the interactive generator at <a href="/generate">/generate</a>.
         </p>
