@@ -20,7 +20,10 @@ if [ -f "${REPO_DIR}/.env" ]; then
   PG_DB=$(grep -E '^POSTGRES_DB=' "${REPO_DIR}/.env" | tail -n1 | cut -d= -f2- | tr -d '"' || echo "openpo")
 fi
 
-docker compose -f "${REPO_DIR}/deploy/docker-compose.prod.yml" exec -T postgres \
+COMPOSE_FILE="${OPENPO_COMPOSE_FILE:-${REPO_DIR}/deploy/docker-compose.prod.yml}"
+COMPOSE_PROJECT="${OPENPO_COMPOSE_PROJECT:-openpo}"
+
+docker compose --env-file "${REPO_DIR}/.env" -p "${COMPOSE_PROJECT}" -f "${COMPOSE_FILE}" exec -T postgres \
   pg_dump -U "${PG_USER:-openpo}" -d "${PG_DB:-openpo}" --no-owner --no-privileges \
   | gzip -9 > "${OUT_FILE}"
 

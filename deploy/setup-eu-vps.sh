@@ -78,11 +78,11 @@ else
 fi
 
 echo "[deploy] Building and starting PostgreSQL 16, migrate, API, Web & Caddy..."
-docker compose -f deploy/docker-compose.prod.yml up -d --build
+docker compose --env-file "$REPO_DIR/.env" -p openpo -f deploy/docker-compose.prod.yml up -d --build
 
 # Install idempotent cron jobs for daily Postgres backup (03:15 UTC) & Renewal Watchdog (07:00 UTC)
 BACKUP_CRON="15 3 * * * ${REPO_DIR}/deploy/backup-pg.sh >> /var/log/openpo-backup.log 2>&1 # openpo-backup"
-WATCHDOG_CRON="0 7 * * * docker compose -f ${REPO_DIR}/deploy/docker-compose.prod.yml exec -T api node dist/renewal-watchdog-job.js >> /var/log/openpo-watchdog.log 2>&1 # openpo-watchdog"
+WATCHDOG_CRON="0 7 * * * docker compose --env-file ${REPO_DIR}/.env -p openpo -f ${REPO_DIR}/deploy/docker-compose.prod.yml exec -T api node dist/renewal-watchdog-job.js >> /var/log/openpo-watchdog.log 2>&1 # openpo-watchdog"
 
 if command -v crontab >/dev/null 2>&1; then
   CURRENT_CRON=$(crontab -l 2>/dev/null || true)
@@ -97,7 +97,7 @@ if command -v crontab >/dev/null 2>&1; then
   echo "[cron] Installed daily Postgres backup & 60-day Renewal Watchdog cron entries."
 fi
 
-docker compose -f deploy/docker-compose.prod.yml ps
+docker compose --env-file "$REPO_DIR/.env" -p openpo -f deploy/docker-compose.prod.yml ps
 echo ""
 echo "=== Next Checks ==="
 echo "1. Point Porkbun DNS A records (@, www, app, po, api, mcp) to this server's public IPv4."
