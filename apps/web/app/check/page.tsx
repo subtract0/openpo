@@ -503,24 +503,42 @@ export default function EinvoiceCheckerPage() {
                     Scale (unlimited seats, 0% FX), or Enterprise Commercial SLA (€2,490/mo).
                   </p>
                 </div>
-                <div className="flex shrink-0 gap-3">
+                <div className="flex shrink-0 flex-wrap gap-3">
                   <a
-                    href="/dashboard"
+                    href="/dashboard?autostart=demo"
                     className="rounded-md bg-emerald-500 px-4 py-2 text-xs font-semibold text-neutral-950 hover:bg-emerald-400"
                   >
-                    Create Free Workspace →
+                    Launch 1-Click Live Demo →
                   </a>
                   <a
-                    href="/docs"
-                    className="rounded-md border border-neutral-600 px-4 py-2 text-xs font-semibold text-white hover:border-white"
+                    href="/dashboard"
+                    className="rounded-md border border-neutral-500 px-4 py-2 text-xs font-semibold text-white hover:border-white"
                   >
-                    Read Docs
+                    Create Free Workspace
                   </a>
                 </div>
               </div>
             </div>
           </section>
         )}
+
+        {/* Zero-Setup Stateless API Snippet for CI / Scripts */}
+        <section className="rounded-xl border bg-white p-6 shadow-sm">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 className="text-sm font-semibold uppercase tracking-wide text-neutral-800">
+              Stateless CLI / CI Verification API (No Auth Required)
+            </h2>
+            <a href="/docs" className="font-mono text-xs text-emerald-700 underline">
+              Full API &amp; Error Diagnostics →
+            </a>
+          </div>
+          <pre className="mt-3 overflow-x-auto rounded-lg bg-neutral-950 p-4 font-mono text-xs text-neutral-100">
+{`curl -sS -X POST https://api.openpo.dev/api/v1/public/inspect-einvoice \\
+  -F "file=@invoice.xml" \\
+  -F "expectedIban=DE89370400440532013000" \\
+  -F "expectedPoNumber=PO-2027-00042" | jq '{verdict, fraudRisk, totals, checks}'`}
+          </pre>
+        </section>
       </main>
     </div>
   );

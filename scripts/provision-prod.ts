@@ -1,11 +1,18 @@
 #!/usr/bin/env tsx
 /**
- * OpenPO v2 Production Infrastructure Provisioner (Idempotent)
+ * OpenPO v2 Production Infrastructure Provisioner (Idempotent — Pass 15)
  * Provisions:
  *  1. Cloudflare R2 EU-Jurisdiction Bucket + 8-Year GoBD Bucket Lock + Lifecycle Rule
- *  2. Stripe Growth ($149/mo) & Scale ($399/mo) Products, USD/EUR Monthly+Annual Prices,
- *     Customer Billing Portal, and Production Webhook Endpoint
+ *     (skipped cleanly when --stripe-only is passed)
+ *  2. Stripe Growth (€139/$149), Scale (€369/$399) & Enterprise Commercial + 4h EU SLA (€2,490/$2,690)
+ *     Products, all 12 Monthly+Annual USD/EUR Prices, Customer Billing Portal, and Production Webhook
+ *     (skipped cleanly when --r2-only is passed)
+ *  3. Outputs ready-to-paste lines for BOTH Hetzner EU VPS `.env` and `fly secrets set`.
  */
+
+const cliFlags = new Set(process.argv.slice(2));
+const skipR2 = cliFlags.has('--stripe-only');
+const skipStripe = cliFlags.has('--r2-only');
 
 function requireEnv(name: string): string {
   const val = process.env[name]?.trim();
@@ -13,16 +20,14 @@ function requireEnv(name: string): string {
   return val;
 }
 
-const CF_ACCOUNT_ID = requireEnv('CLOUDFLARE_ACCOUNT_ID');
-const CF_API_TOKEN = requireEnv('CLOUDFLARE_API_TOKEN');
-const STRIPE_SECRET_KEY = requireEnv('STRIPE_SECRET_KEY');
-const API_BASE = requireEnv('OPENPO_API_BASE_URL').replace(/\/+$/, '');
-const APP_BASE = requireEnv('OPENPO_APP_BASE_URL').replace(/\/+$/, '');
+const API_BASE = (process.env.OPENPO_API_BASE_URL ?? 'https://api.openpo.dev').replace(/\/+$/, '');
+const APP_BASE = (process.env.OPENPO_APP_BASE_URL ?? 'https://openpo.dev').replace(/\/+$/, '');
 const R2_BUCKET = process.env.R2_BUCKET_NAME ?? 'openpo-worm-eu';
 const RETENTION_DAYS = Number(process.env.R2_LOCK_RETENTION_DAYS ?? '2922');
 
 // ── Part A: Cloudflare R2 EU-Jurisdiction + 8-Year WORM Bucket Lock ──────────
 async function cfRequest(
+  cfToken: string,
   method: string,
   reqPath: string,
   body?: unknown,
@@ -31,7 +36,7 @@ async function cfRequest(
   const res = await fetch(`https://api.cloudflare.com/client/v4${reqPath}`, {
     method,
     headers: {
-      authorization: `Bearer ${CF_API_TOKEN}`,
+      authorization: `Bearer ${cfToken}`,
       'content-type': 'application/json',
       // Mandatory on all bucket creation, lock, and lifecycle calls for EU-jurisdiction buckets
       'cf-r2-jurisdiction': 'eu',
@@ -47,10 +52,14 @@ async function cfRequest(
 }
 
 async function provisionCloudflareR2EuWorm() {
+  const cfAccountId = requireEnv('CLOUDFLARE_ACCOUNT_ID');
+  const cfApiToken = requireEnv('CLOUDFLARE_API_TOKEN');
+
   console.log(`\n[1/4] Provisioning Cloudflare R2 EU bucket "${R2_BUCKET}"...`);
   const createRes = await cfRequest(
+    cfApiToken,
     'POST',
-    `/accounts/${CF_ACCOUNT_ID}/r2/buckets`,
+    `/accounts/${cfAccountId}/r2/buckets`,
     { name: R2_BUCKET, storageClass: 'Standard' },
     [409]
   );
@@ -62,7 +71,7 @@ async function provisionCloudflareR2EuWorm() {
 
   // 8-year GoBD WORM Bucket Lock Rule on `invoices/` prefix (2922 * 86400 = 252,460,800s)
   const maxAgeSeconds = RETENTION_DAYS * 86_400;
-  await cfRequest('PUT', `/accounts/${CF_ACCOUNT_ID}/r2/buckets/${R2_BUCKET}/lock`, {
+  await cfRequest(cfApiToken, 'PUT', `/accounts/${cfAccountId}/r2/buckets/${R2_BUCKET}/lock`, {
     rules: [
       {
         id: 'gobd-invoices-8y',
@@ -77,7 +86,7 @@ async function provisionCloudflareR2EuWorm() {
   );
 
   // Abort incomplete multipart uploads after 7 days
-  await cfRequest('PUT', `/accounts/${CF_ACCOUNT_ID}/r2/buckets/${R2_BUCKET}/lifecycle`, {
+  await cfRequest(cfApiToken, 'PUT', `/accounts/${cfAccountId}/r2/buckets/${R2_BUCKET}/lifecycle`, {
     rules: [
       {
         id: 'abort-incomplete-multipart-7d',
@@ -92,7 +101,7 @@ async function provisionCloudflareR2EuWorm() {
   console.log('  -> Lifecycle rule active: incomplete multipart uploads aborted after 7 days.');
 
   return {
-    euS3Endpoint: `https://${CF_ACCOUNT_ID}.eu.r2.cloudflarestorage.com`,
+    euS3Endpoint: `https://${cfAccountId}.eu.r2.cloudflarestorage.com`,
     bucket: R2_BUCKET,
   };
 }
@@ -119,6 +128,7 @@ function toFormBody(obj: Record<string, unknown>, prefix = ''): URLSearchParams 
 }
 
 async function stripeRequest<T = any>(
+  stripeKey: string,
   method: 'GET' | 'POST',
   reqPath: string,
   body?: Record<string, unknown>
@@ -130,7 +140,7 @@ async function stripeRequest<T = any>(
   const res = await fetch(url, {
     method,
     headers: {
-      authorization: `Bearer ${STRIPE_SECRET_KEY}`,
+      authorization: `Bearer ${stripeKey}`,
       'stripe-version': '2025-02-24.acacia',
       ...(method === 'POST' ? { 'content-type': 'application/x-www-form-urlencoded' } : {}),
     },
@@ -145,18 +155,21 @@ async function stripeRequest<T = any>(
   return data as T;
 }
 
-async function ensureStripeProduct(params: {
-  id: string;
-  name: string;
-  description: string;
-  metadata: Record<string, string>;
-}): Promise<string> {
+async function ensureStripeProduct(
+  stripeKey: string,
+  params: {
+    id: string;
+    name: string;
+    description: string;
+    metadata: Record<string, string>;
+  }
+): Promise<string> {
   try {
-    const existing = await stripeRequest('GET', `/products/${params.id}`);
+    const existing = await stripeRequest(stripeKey, 'GET', `/products/${params.id}`);
     console.log(`  -> Product "${params.name}" exists (${existing.id}).`);
     return existing.id;
   } catch {
-    const created = await stripeRequest('POST', '/products', {
+    const created = await stripeRequest(stripeKey, 'POST', '/products', {
       id: params.id,
       name: params.name,
       description: params.description,
@@ -168,15 +181,18 @@ async function ensureStripeProduct(params: {
   }
 }
 
-async function ensureStripePrice(params: {
-  lookupKey: string;
-  productId: string;
-  currency: 'usd' | 'eur';
-  unitAmount: number;
-  interval: 'month' | 'year';
-  tier: 'growth' | 'scale';
-}): Promise<string> {
-  const list = await stripeRequest('GET', '/prices', {
+async function ensureStripePrice(
+  stripeKey: string,
+  params: {
+    lookupKey: string;
+    productId: string;
+    currency: 'usd' | 'eur';
+    unitAmount: number;
+    interval: 'month' | 'year';
+    tier: 'growth' | 'scale' | 'enterprise';
+  }
+): Promise<string> {
+  const list = await stripeRequest(stripeKey, 'GET', '/prices', {
     lookup_keys: [params.lookupKey],
     active: 'true',
   });
@@ -184,7 +200,7 @@ async function ensureStripePrice(params: {
     console.log(`  -> Price ${params.lookupKey} exists (${list.data[0].id}).`);
     return list.data[0].id;
   }
-  const created = await stripeRequest('POST', '/prices', {
+  const created = await stripeRequest(stripeKey, 'POST', '/prices', {
     product: params.productId,
     lookup_key: params.lookupKey,
     currency: params.currency,
@@ -198,24 +214,39 @@ async function ensureStripePrice(params: {
 }
 
 async function provisionStripeBilling() {
-  console.log('\n[2/4] Provisioning Stripe Growth & Scale Products and Prices...');
-  const growthProdId = await ensureStripeProduct({
+  const stripeKey = requireEnv('STRIPE_SECRET_KEY');
+
+  console.log('\n[2/4] Provisioning Stripe Growth, Scale & Enterprise Products and 12 Prices...');
+  const growthProdId = await ensureStripeProduct(stripeKey, {
     id: 'prod_openpo_growth_v2',
     name: 'OpenPO Growth',
     description:
       'Unlimited human & agent seats, 150 POs/month, 10 cost-center budgets, custom supplier portal domain, EN 16931 3-way match, DATEV & SEPA pain.001.',
     metadata: { plan_tier: 'growth', max_pos_per_month: '150', max_budgets: '10' },
   });
-  const scaleProdId = await ensureStripeProduct({
+  const scaleProdId = await ensureStripeProduct(stripeKey, {
     id: 'prod_openpo_scale_v2',
     name: 'OpenPO Scale',
     description:
-      'Unlimited seats, unlimited POs & budgets, multi-stage approvals, RFQ comparison, 60-day renewal watchdog, and high-throughput MCP leases.',
+      'Unlimited seats, unlimited POs & budgets, multi-stage approvals, 60-day renewal watchdog, white-label portal, and high-throughput MCP leases.',
     metadata: { plan_tier: 'scale', max_pos_per_month: 'unlimited', max_budgets: 'unlimited' },
+  });
+  const enterpriseProdId = await ensureStripeProduct(stripeKey, {
+    id: 'prod_openpo_enterprise_v2',
+    name: 'OpenPO Enterprise Commercial + SLA',
+    description:
+      'Commercial non-AGPL / OEM license rights, commercial ee/ hooks (SIEM sink, ERP sync), dedicated 4-business-hour EU support SLA, and AVV/DPA.',
+    metadata: {
+      plan_tier: 'enterprise',
+      max_pos_per_month: 'unlimited',
+      max_budgets: 'unlimited',
+      commercial_non_agpl_license: 'true',
+      sla_response_hours: '4',
+    },
   });
 
   const prices = {
-    growthMonthlyUsd: await ensureStripePrice({
+    growthMonthlyUsd: await ensureStripePrice(stripeKey, {
       lookupKey: 'openpo_growth_monthly_usd',
       productId: growthProdId,
       currency: 'usd',
@@ -223,7 +254,7 @@ async function provisionStripeBilling() {
       interval: 'month',
       tier: 'growth',
     }),
-    growthAnnualUsd: await ensureStripePrice({
+    growthAnnualUsd: await ensureStripePrice(stripeKey, {
       lookupKey: 'openpo_growth_annual_usd',
       productId: growthProdId,
       currency: 'usd',
@@ -231,7 +262,7 @@ async function provisionStripeBilling() {
       interval: 'year',
       tier: 'growth',
     }),
-    growthMonthlyEur: await ensureStripePrice({
+    growthMonthlyEur: await ensureStripePrice(stripeKey, {
       lookupKey: 'openpo_growth_monthly_eur',
       productId: growthProdId,
       currency: 'eur',
@@ -239,7 +270,7 @@ async function provisionStripeBilling() {
       interval: 'month',
       tier: 'growth',
     }),
-    growthAnnualEur: await ensureStripePrice({
+    growthAnnualEur: await ensureStripePrice(stripeKey, {
       lookupKey: 'openpo_growth_annual_eur',
       productId: growthProdId,
       currency: 'eur',
@@ -247,7 +278,7 @@ async function provisionStripeBilling() {
       interval: 'year',
       tier: 'growth',
     }),
-    scaleMonthlyUsd: await ensureStripePrice({
+    scaleMonthlyUsd: await ensureStripePrice(stripeKey, {
       lookupKey: 'openpo_scale_monthly_usd',
       productId: scaleProdId,
       currency: 'usd',
@@ -255,7 +286,7 @@ async function provisionStripeBilling() {
       interval: 'month',
       tier: 'scale',
     }),
-    scaleAnnualUsd: await ensureStripePrice({
+    scaleAnnualUsd: await ensureStripePrice(stripeKey, {
       lookupKey: 'openpo_scale_annual_usd',
       productId: scaleProdId,
       currency: 'usd',
@@ -263,7 +294,7 @@ async function provisionStripeBilling() {
       interval: 'year',
       tier: 'scale',
     }),
-    scaleMonthlyEur: await ensureStripePrice({
+    scaleMonthlyEur: await ensureStripePrice(stripeKey, {
       lookupKey: 'openpo_scale_monthly_eur',
       productId: scaleProdId,
       currency: 'eur',
@@ -271,7 +302,7 @@ async function provisionStripeBilling() {
       interval: 'month',
       tier: 'scale',
     }),
-    scaleAnnualEur: await ensureStripePrice({
+    scaleAnnualEur: await ensureStripePrice(stripeKey, {
       lookupKey: 'openpo_scale_annual_eur',
       productId: scaleProdId,
       currency: 'eur',
@@ -279,14 +310,46 @@ async function provisionStripeBilling() {
       interval: 'year',
       tier: 'scale',
     }),
+    enterpriseMonthlyUsd: await ensureStripePrice(stripeKey, {
+      lookupKey: 'openpo_enterprise_monthly_usd',
+      productId: enterpriseProdId,
+      currency: 'usd',
+      unitAmount: 269000,
+      interval: 'month',
+      tier: 'enterprise',
+    }),
+    enterpriseAnnualUsd: await ensureStripePrice(stripeKey, {
+      lookupKey: 'openpo_enterprise_annual_usd',
+      productId: enterpriseProdId,
+      currency: 'usd',
+      unitAmount: 2690000,
+      interval: 'year',
+      tier: 'enterprise',
+    }),
+    enterpriseMonthlyEur: await ensureStripePrice(stripeKey, {
+      lookupKey: 'openpo_enterprise_monthly_eur',
+      productId: enterpriseProdId,
+      currency: 'eur',
+      unitAmount: 249000,
+      interval: 'month',
+      tier: 'enterprise',
+    }),
+    enterpriseAnnualEur: await ensureStripePrice(stripeKey, {
+      lookupKey: 'openpo_enterprise_annual_eur',
+      productId: enterpriseProdId,
+      currency: 'eur',
+      unitAmount: 2490000,
+      interval: 'year',
+      tier: 'enterprise',
+    }),
   };
 
-  console.log('\n[3/4] Configuring Stripe Customer Billing Portal...');
-  const portalCfg = await stripeRequest('POST', '/billing_portal/configurations', {
+  console.log('\n[3/4] Configuring Stripe Self-Serve Customer Billing Portal...');
+  const portalCfg = await stripeRequest(stripeKey, 'POST', '/billing_portal/configurations', {
     business_profile: {
-      headline: 'Manage your OpenPO workspace subscription & VAT invoices',
+      headline: 'Manage your OpenPO workspace subscription & EU VAT invoices',
     },
-    default_return_url: `${APP_BASE}/dashboard`,
+    default_return_url: `${APP_BASE}/billing`,
     features: {
       customer_update: { enabled: true, allowed_updates: ['email', 'address', 'tax_id'] },
       invoice_history: { enabled: true },
@@ -315,6 +378,15 @@ async function provisionStripeBilling() {
               prices.scaleAnnualEur,
             ],
           },
+          {
+            product: enterpriseProdId,
+            prices: [
+              prices.enterpriseMonthlyUsd,
+              prices.enterpriseAnnualUsd,
+              prices.enterpriseMonthlyEur,
+              prices.enterpriseAnnualEur,
+            ],
+          },
         ],
       },
     },
@@ -323,7 +395,7 @@ async function provisionStripeBilling() {
 
   console.log('\n[4/4] Ensuring Stripe Production Webhook Endpoint...');
   const webhookUrl = `${API_BASE}/webhooks/stripe`;
-  const existingHooks = await stripeRequest('GET', '/webhook_endpoints', { limit: 100 });
+  const existingHooks = await stripeRequest(stripeKey, 'GET', '/webhook_endpoints', { limit: 100 });
   const foundHook = existingHooks.data?.find(
     (h: any) => h.url === webhookUrl && h.status === 'enabled'
   );
@@ -331,7 +403,7 @@ async function provisionStripeBilling() {
   if (foundHook) {
     console.log(`  -> Webhook already registered (${foundHook.id}) -> ${webhookUrl}`);
   } else {
-    const createdHook = await stripeRequest('POST', '/webhook_endpoints', {
+    const createdHook = await stripeRequest(stripeKey, 'POST', '/webhook_endpoints', {
       url: webhookUrl,
       enabled_events: [
         'checkout.session.completed',
@@ -339,7 +411,7 @@ async function provisionStripeBilling() {
         'customer.subscription.deleted',
         'invoice.payment_failed',
       ],
-      description: 'OpenPO v2 Workspace Entitlement Sync (Fly.io fra)',
+      description: 'OpenPO v2 Workspace Entitlement Sync (openpo.dev)',
     });
     webhookSecret = createdHook.secret;
     console.log(`  -> Created Webhook (${createdHook.id}) -> ${webhookUrl}`);
@@ -349,24 +421,44 @@ async function provisionStripeBilling() {
 }
 
 async function main() {
-  const r2 = await provisionCloudflareR2EuWorm();
-  const stripe = await provisionStripeBilling();
+  const r2 = skipR2 ? null : await provisionCloudflareR2EuWorm();
+  const stripe = skipStripe ? null : await provisionStripeBilling();
+
+  const envLines: string[] = [];
+  if (r2) {
+    envLines.push(`WORM_PROVIDER=r2`);
+    envLines.push(`WORM_S3_ENDPOINT=${r2.euS3Endpoint}`);
+    envLines.push(`WORM_S3_REGION=auto`);
+    envLines.push(`WORM_S3_BUCKET=${r2.bucket}`);
+  }
+  if (stripe) {
+    envLines.push(`STRIPE_WEBHOOK_SECRET=${stripe.webhookSecret}`);
+    envLines.push(`STRIPE_PRICE_GROWTH=${stripe.prices.growthMonthlyUsd}`);
+    envLines.push(`STRIPE_PRICE_GROWTH_ANNUAL=${stripe.prices.growthAnnualUsd}`);
+    envLines.push(`STRIPE_PRICE_GROWTH_EUR=${stripe.prices.growthMonthlyEur}`);
+    envLines.push(`STRIPE_PRICE_GROWTH_ANNUAL_EUR=${stripe.prices.growthAnnualEur}`);
+    envLines.push(`STRIPE_PRICE_SCALE=${stripe.prices.scaleMonthlyUsd}`);
+    envLines.push(`STRIPE_PRICE_SCALE_ANNUAL=${stripe.prices.scaleAnnualUsd}`);
+    envLines.push(`STRIPE_PRICE_SCALE_EUR=${stripe.prices.scaleMonthlyEur}`);
+    envLines.push(`STRIPE_PRICE_SCALE_ANNUAL_EUR=${stripe.prices.scaleAnnualEur}`);
+    envLines.push(`STRIPE_PRICE_ENTERPRISE=${stripe.prices.enterpriseMonthlyUsd}`);
+    envLines.push(`STRIPE_PRICE_ENTERPRISE_ANNUAL=${stripe.prices.enterpriseAnnualUsd}`);
+    envLines.push(`STRIPE_PRICE_ENTERPRISE_EUR=${stripe.prices.enterpriseMonthlyEur}`);
+    envLines.push(`STRIPE_PRICE_ENTERPRISE_ANNUAL_EUR=${stripe.prices.enterpriseAnnualEur}`);
+    envLines.push(`STRIPE_PORTAL_CONFIG_ID=${stripe.portalConfigId}`);
+  }
 
   console.log('\n====================================================================');
-  console.log('OpenPO v2 Production Provisioning Complete — Paste into Fly.io CLI:');
+  console.log('1) Paste into Hetzner EU VPS `.env` (then run docker compose up -d):');
   console.log('====================================================================\n');
-  console.log('fly secrets set --app openpo-api-eu \\');
-  console.log(`  WORM_S3_ENDPOINT="${r2.euS3Endpoint}" \\`);
-  console.log(`  STRIPE_WEBHOOK_SECRET="${stripe.webhookSecret}" \\`);
-  console.log(`  STRIPE_PRICE_GROWTH="${stripe.prices.growthMonthlyUsd}" \\`);
-  console.log(`  STRIPE_PRICE_GROWTH_ANNUAL="${stripe.prices.growthAnnualUsd}" \\`);
-  console.log(`  STRIPE_PRICE_GROWTH_EUR="${stripe.prices.growthMonthlyEur}" \\`);
-  console.log(`  STRIPE_PRICE_GROWTH_ANNUAL_EUR="${stripe.prices.growthAnnualEur}" \\`);
-  console.log(`  STRIPE_PRICE_SCALE="${stripe.prices.scaleMonthlyUsd}" \\`);
-  console.log(`  STRIPE_PRICE_SCALE_ANNUAL="${stripe.prices.scaleAnnualUsd}" \\`);
-  console.log(`  STRIPE_PRICE_SCALE_EUR="${stripe.prices.scaleMonthlyEur}" \\`);
-  console.log(`  STRIPE_PRICE_SCALE_ANNUAL_EUR="${stripe.prices.scaleAnnualEur}" \\`);
-  console.log(`  STRIPE_PORTAL_CONFIG_ID="${stripe.portalConfigId}"\n`);
+  console.log(envLines.join('\n'));
+
+  console.log('\n====================================================================');
+  console.log('2) Or set on Fly.io (`openpo-api-eu`):');
+  console.log('====================================================================\n');
+  console.log(
+    `fly secrets set --app openpo-api-eu \\\n  ${envLines.map((l) => l.replace(/=(.*)$/, '="$1"')).join(' \\\n  ')}\n`
+  );
 }
 
 main().catch((err) => {

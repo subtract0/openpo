@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 interface OverviewData {
   workspace: { name: string; planTier: string; baseCurrency: string };
@@ -201,13 +201,26 @@ export default function FinanceDashboardPage() {
     [apiBase]
   );
 
+  const autostartRef = useRef(false);
+
   useEffect(() => {
     const saved =
       typeof window !== 'undefined' ? (window.localStorage.getItem('openpo_admin_token') ?? '') : '';
     if (saved) {
       setAdminToken(saved);
       loadOverview(saved);
+      return;
     }
+    if (
+      typeof window !== 'undefined' &&
+      !autostartRef.current &&
+      new URLSearchParams(window.location.search).get('autostart') === 'demo'
+    ) {
+      autostartRef.current = true;
+      window.history.replaceState({}, '', '/dashboard');
+      void handleCreateWorkspace(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadOverview]);
 
   async function postAction(
@@ -438,7 +451,7 @@ export default function FinanceDashboardPage() {
       if (json.demoWalkthrough?.poNumber && json.demoWalkthrough?.supplierPortalPath) {
         setFreshPortalLink({
           poNumber: json.demoWalkthrough.poNumber,
-          path: json.demoWalkthrough.supplierPortalPath,
+          path: `${json.demoWalkthrough.supplierPortalPath}?demo=1`,
         });
       }
       await loadOverview(newAdminKey);

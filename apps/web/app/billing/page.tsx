@@ -18,15 +18,28 @@ export default function BillingPage() {
   const [usage, setUsage] = useState<BillingUsage | null>(null);
   const [currency, setCurrency] = useState<'eur' | 'usd'>('eur');
   const [interval, setInterval] = useState<'month' | 'year'>('month');
+  const [highlightedPlan, setHighlightedPlan] = useState<'growth' | 'scale' | 'enterprise' | null>(
+    null
+  );
+  const [quickCompany, setQuickCompany] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [checkoutBanner, setCheckoutBanner] = useState<'success' | 'cancelled' | null>(null);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
-      const status = new URLSearchParams(window.location.search).get('checkout');
+      const params = new URLSearchParams(window.location.search);
+      const status = params.get('checkout');
       if (status === 'success' || status === 'cancelled') {
         setCheckoutBanner(status);
+      }
+      const planParam = params.get('plan');
+      if (planParam === 'growth' || planParam === 'scale' || planParam === 'enterprise') {
+        setHighlightedPlan(planParam);
+      }
+      const curParam = params.get('currency');
+      if (curParam === 'eur' || curParam === 'usd') {
+        setCurrency(curParam);
       }
     }
     const saved =
@@ -41,14 +54,65 @@ export default function BillingPage() {
       .catch((e: Error) => setErr(e.message));
   }, [apiBase]);
 
+  async function ensureTokenOrProvision(): Promise<string> {
+    if (token) return token;
+    const company = quickCompany.trim();
+    if (company.length < 2) {
+      throw new Error('Enter your company name above (at least 2 characters) to start checkout.');
+    }
+    const signupRes = await fetch(`${apiBase}/api/v1/public/workspaces`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        companyName: company,
+        baseCurrency: currency.toUpperCase(),
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Berlin',
+        seedStarterData: true,
+      }),
+    });
+    const signupData = await signupRes.json();
+    if (!signupRes.ok || !signupData?.credentials?.adminApiKey) {
+      throw new Error(signupData?.error ?? `Workspace creation failed (HTTP ${signupRes.status})`);
+    }
+    const adminKey = String(signupData.credentials.adminApiKey);
+    window.localStorage.setItem('openpo_admin_token', adminKey);
+    setToken(adminKey);
+
+    // Auto-download JSON backup of keys before redirecting to Stripe so credentials are never lost
+    try {
+      const backupPayload = JSON.stringify(
+        {
+          workspace: signupData.workspace,
+          adminApiKey: adminKey,
+          agentApiKey: signupData.credentials.agentApiKey,
+          mcpConfig: signupData.mcpConfig,
+        },
+        null,
+        2
+      );
+      const blob = new Blob([backupPayload], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `openpo-keys-${company.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      // Non-fatal if browser blocks download prior to redirect
+    }
+
+    return adminKey;
+  }
+
   async function startCheckout(tier: 'growth' | 'scale' | 'enterprise') {
     setBusy(true);
     setErr(null);
     try {
+      const activeToken = await ensureTokenOrProvision();
       const res = await fetch(`${apiBase}/api/v1/finance/billing/checkout`, {
         method: 'POST',
         headers: {
-          authorization: `Bearer ${token}`,
+          authorization: `Bearer ${activeToken}`,
           'content-type': 'application/json',
         },
         body: JSON.stringify({ tier, interval, currency }),
@@ -96,9 +160,14 @@ export default function BillingPage() {
             Unlimited human &amp; agent seats · 0% FX markup · EU VAT Reverse Charge supported
           </p>
         </div>
-        <a href="/dashboard" className="text-xs underline">
-          Back to Finance Dashboard
-        </a>
+        <div className="flex items-center gap-4 text-xs">
+          <a href="/dashboard?autostart=demo" className="font-medium text-emerald-700 underline">
+            1-Click Live Demo
+          </a>
+          <a href="/dashboard" className="underline">
+            Back to Finance Dashboard
+          </a>
+        </div>
       </header>
 
       {checkoutBanner === 'success' && (
@@ -119,18 +188,29 @@ export default function BillingPage() {
       )}
 
       {!token && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-300 bg-emerald-50 p-4 text-xs text-emerald-950">
-          <div>
-            <strong>No workspace connected yet.</strong> Create a Free workspace in 10 seconds (or
-            connect an existing admin token) to track quotas and upgrade to Growth or Scale.
+        <section className="space-y-3 rounded-lg border border-emerald-300 bg-emerald-50 p-4 text-xs text-emerald-950">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <strong>1-Step Instant Checkout (No Separate Signup Required):</strong> Enter your
+              company name below and click any plan — OpenPO creates your workspace, downloads your
+              API keys backup, and opens Stripe Checkout immediately.
+            </div>
+            <a href="/dashboard" className="shrink-0 font-semibold text-emerald-900 underline">
+              Or start Free (€0) →
+            </a>
           </div>
-          <a
-            href="/dashboard"
-            className="shrink-0 rounded-md bg-emerald-600 px-3.5 py-2 font-semibold text-white hover:bg-emerald-700"
-          >
-            Create Free Workspace →
-          </a>
-        </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              value={quickCompany}
+              onChange={(e) => setQuickCompany(e.target.value)}
+              placeholder="Your company name (e.g. Acme GmbH)"
+              className="min-w-[260px] flex-1 rounded-md border border-emerald-400 bg-white px-3 py-2 text-xs text-neutral-900"
+            />
+            <span className="font-mono text-[11px] text-emerald-900">
+              Then click Growth, Scale, or Enterprise below ↓
+            </span>
+          </div>
+        </section>
       )}
 
       {usage && (
@@ -208,7 +288,11 @@ export default function BillingPage() {
       </div>
 
       <section className="grid gap-6 md:grid-cols-3">
-        <div className="flex flex-col justify-between space-y-4 rounded-lg border p-6">
+        <div
+          className={`flex flex-col justify-between space-y-4 rounded-lg p-6 ${
+            highlightedPlan === 'growth' ? 'border-2 border-emerald-600' : 'border'
+          }`}
+        >
           <div className="space-y-2">
             <div className="font-mono text-[11px] uppercase text-neutral-500">100% Self-Serve</div>
             <h2 className="text-lg font-semibold">Growth</h2>
@@ -229,15 +313,25 @@ export default function BillingPage() {
             </ul>
           </div>
           <button
-            disabled={busy || !token || usage?.planTier === 'growth'}
+            disabled={busy || usage?.planTier === 'growth'}
             onClick={() => startCheckout('growth')}
-            className="w-full rounded bg-neutral-900 py-2 text-xs font-medium text-white disabled:opacity-50"
+            className="w-full rounded bg-neutral-900 py-2 text-xs font-medium text-white hover:bg-neutral-700 disabled:opacity-50"
           >
-            {usage?.planTier === 'growth' ? 'Active Plan' : 'Upgrade to Growth'}
+            {usage?.planTier === 'growth'
+              ? 'Active Plan'
+              : token
+                ? 'Upgrade to Growth'
+                : 'Create Workspace & Subscribe →'}
           </button>
         </div>
 
-        <div className="flex flex-col justify-between space-y-4 rounded-lg border-2 border-emerald-600 p-6">
+        <div
+          className={`flex flex-col justify-between space-y-4 rounded-lg p-6 ${
+            highlightedPlan === 'scale' || !highlightedPlan
+              ? 'border-2 border-emerald-600'
+              : 'border'
+          }`}
+        >
           <div className="space-y-2">
             <div className="font-mono text-[11px] font-semibold uppercase text-emerald-700">
               100% Self-Serve · Best Value
@@ -260,15 +354,23 @@ export default function BillingPage() {
             </ul>
           </div>
           <button
-            disabled={busy || !token || usage?.planTier === 'scale'}
+            disabled={busy || usage?.planTier === 'scale'}
             onClick={() => startCheckout('scale')}
             className="w-full rounded bg-emerald-600 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
           >
-            {usage?.planTier === 'scale' ? 'Active Plan' : 'Upgrade to Scale'}
+            {usage?.planTier === 'scale'
+              ? 'Active Plan'
+              : token
+                ? 'Upgrade to Scale'
+                : 'Create Workspace & Subscribe →'}
           </button>
         </div>
 
-        <div className="flex flex-col justify-between space-y-4 rounded-lg border bg-neutral-950 p-6 text-white">
+        <div
+          className={`flex flex-col justify-between space-y-4 rounded-lg bg-neutral-950 p-6 text-white ${
+            highlightedPlan === 'enterprise' ? 'border-2 border-emerald-400' : 'border'
+          }`}
+        >
           <div className="space-y-2">
             <div className="font-mono text-[11px] uppercase text-emerald-400">
               Commercial License + Managed SLA
@@ -291,11 +393,15 @@ export default function BillingPage() {
             </ul>
           </div>
           <button
-            disabled={busy || !token || usage?.planTier === 'enterprise'}
+            disabled={busy || usage?.planTier === 'enterprise'}
             onClick={() => startCheckout('enterprise')}
             className="w-full rounded bg-emerald-500 py-2 text-xs font-semibold text-neutral-950 hover:bg-emerald-400 disabled:opacity-50"
           >
-            {usage?.planTier === 'enterprise' ? 'Active Plan' : 'Subscribe to Enterprise'}
+            {usage?.planTier === 'enterprise'
+              ? 'Active Plan'
+              : token
+                ? 'Subscribe to Enterprise'
+                : 'Create Workspace & Subscribe →'}
           </button>
         </div>
       </section>

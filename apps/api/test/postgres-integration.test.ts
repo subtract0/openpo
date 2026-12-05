@@ -8,7 +8,7 @@ import { eq } from 'drizzle-orm';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import * as schema from '@openpo/db';
 import { runProdMigrations } from '../../../packages/db/src/migrate-prod';
-import { sha256Iban, parseEn16931Document } from '@openpo/einvoice';
+import { sha256Iban, parseEn16931Document, buildXRechnungCiiXml } from '@openpo/einvoice';
 import {
   fundBudgetPeriod,
   getBudgetBalances,
@@ -1409,5 +1409,155 @@ describe.skipIf(!DATABASE_URL)('OpenPO v2 Live PostgreSQL Integration Suite', ()
     const portalJson = (await portalRes.json()) as { po_number: string; powered_by: string | null };
     expect(portalJson.po_number).toBe(demo.demoWalkthrough!.poNumber);
     expect(portalJson.powered_by).toBeTruthy();
+  });
+
+  it('completes end-to-end PO-Flip XRechnung 3.0 IBAN-fraud hold + valid match -> SEPA pain.001 export on demo workspace (Pass 15)', async () => {
+    const wormStorage = createWormStorageAdapter({
+      provider: 'local_fs',
+      bucket: 'local',
+      region: 'local',
+      localDir: wormDir,
+    });
+    const app = createOpenPoApp({
+      db,
+      wormStorage,
+      leasePrivateKeyPem: keypair.privateKey,
+      masterKeyHex: masterKey,
+      eeStatus: { mode: 'community_agpl', features: [] },
+      appBaseUrl: 'https://openpo.dev',
+    });
+
+    const demoRes = await app.request('/api/v1/public/workspaces', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.45' },
+      body: JSON.stringify({
+        companyName: 'PO-Flip E2E GmbH',
+        baseCurrency: 'EUR',
+        timezone: 'Europe/Berlin',
+        seedStarterData: true,
+        seedDemoWalkthrough: true,
+      }),
+    });
+    expect(demoRes.status).toBe(201);
+    const demo = (await demoRes.json()) as {
+      credentials: { adminApiKey: string };
+      demoWalkthrough: { poNumber: string; supplierPortalPath: string };
+    };
+    const demoToken = demo.demoWalkthrough.supplierPortalPath.replace(/^\/o\//, '');
+
+    const portalRes = await app.request(`/portal/o/${demoToken}`);
+    expect(portalRes.status).toBe(200);
+    const po = (await portalRes.json()) as {
+      buyer_name: string;
+      vendor_name: string;
+      po_number: string;
+      currency: string;
+      lines: Array<{
+        line_number_bt132: number;
+        sku: string | null;
+        description: string;
+        uom_code: string;
+        qty_ordered_micro: string;
+        unit_price_minor: string;
+        vat_rate_bps: number;
+      }>;
+    };
+
+    // 1) PO-Flip with hijacked attacker IBAN -> Gate 5 CRITICAL_IBAN_MISMATCH fraud hold (HTTP 422)
+    const attackerIban = 'DE02120300000000202051';
+    const fraudFlip = buildXRechnungCiiXml({
+      invoiceNumber: 'FLIP-FRAUD-9001',
+      issueDateIso: '2026-12-05',
+      poNumber: po.po_number,
+      buyerName: po.buyer_name,
+      sellerName: po.vendor_name,
+      sellerVatId: 'DE298765432',
+      sellerIban: attackerIban,
+      currency: po.currency,
+      lines: po.lines.map((l) => ({
+        poLineNumber: l.line_number_bt132,
+        sku: l.sku,
+        description: l.description,
+        uomCode: l.uom_code,
+        qtyMicro: l.qty_ordered_micro,
+        unitPriceMinor: l.unit_price_minor,
+        vatRateBps: l.vat_rate_bps,
+      })),
+    });
+    const fraudForm = new FormData();
+    fraudForm.append(
+      'invoice',
+      new File([fraudFlip.xml], fraudFlip.filename, { type: 'application/xml' })
+    );
+    const fraudUploadRes = await app.request(`/portal/o/${demoToken}/invoices`, {
+      method: 'POST',
+      body: fraudForm,
+    });
+    expect(fraudUploadRes.status).toBe(422);
+    const fraudUploadJson = (await fraudUploadRes.json()) as {
+      outcome: string;
+      fast_track_payment_approved: boolean;
+      exceptions: Array<{ gate: number; code: string }>;
+    };
+    expect(fraudUploadJson.outcome).toBe('fail');
+    expect(fraudUploadJson.fast_track_payment_approved).toBe(false);
+    expect(fraudUploadJson.exceptions.some((e) => e.gate === 5 && e.code === 'CRITICAL_IBAN_MISMATCH')).toBe(true);
+
+    // 2) PO-Flip with verified demo vendor IBAN -> Passes all 6 gates (HTTP 200)
+    const verifiedIban = 'DE89370400440532013000';
+    const validFlip = buildXRechnungCiiXml({
+      invoiceNumber: 'FLIP-OK-9002',
+      issueDateIso: '2026-12-05',
+      poNumber: po.po_number,
+      buyerName: po.buyer_name,
+      sellerName: po.vendor_name,
+      sellerVatId: 'DE298765432',
+      sellerIban: verifiedIban,
+      currency: po.currency,
+      lines: po.lines.map((l) => ({
+        poLineNumber: l.line_number_bt132,
+        sku: l.sku,
+        description: l.description,
+        uomCode: l.uom_code,
+        qtyMicro: l.qty_ordered_micro,
+        unitPriceMinor: l.unit_price_minor,
+        vatRateBps: l.vat_rate_bps,
+      })),
+    });
+    const validForm = new FormData();
+    validForm.append(
+      'invoice',
+      new File([validFlip.xml], validFlip.filename, { type: 'application/xml' })
+    );
+    const validUploadRes = await app.request(`/portal/o/${demoToken}/invoices`, {
+      method: 'POST',
+      body: validForm,
+    });
+    expect(validUploadRes.status).toBe(200);
+    const validUploadJson = (await validUploadRes.json()) as {
+      outcome: string;
+      fast_track_payment_approved: boolean;
+    };
+    expect(validUploadJson.outcome).toBe('pass');
+    expect(validUploadJson.fast_track_payment_approved).toBe(true);
+
+    // 3) Export SEPA pain.001.001.09 XML -> wires ONLY verified invoice, never attacker IBAN
+    const sepaRes = await app.request('/api/v1/finance/exports/sepa', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${demo.credentials.adminApiKey}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        debtorName: 'PO-Flip E2E GmbH',
+        debtorIban: 'DE44500105175407324931',
+      }),
+    });
+    expect(sepaRes.status).toBe(200);
+    const sepaJson = (await sepaRes.json()) as { count: number; xml: string };
+    expect(sepaJson.count).toBe(1);
+    expect(sepaJson.xml).toContain('pain.001.001.09');
+    expect(sepaJson.xml).toContain(verifiedIban);
+    expect(sepaJson.xml).not.toContain(attackerIban);
   });
 });

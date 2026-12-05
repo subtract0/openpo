@@ -11,10 +11,15 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "default": "./dist/index.js"
+    },
+    "./generator": {
+      "types": "./dist/generator.d.ts",
+      "import": "./dist/generator.js",
+      "default": "./dist/generator.js"
     }
   },
   "scripts": {
-    "build": "tsup src/index.ts src/parser.ts --format esm --dts --clean",
+    "build": "tsup src/index.ts src/parser.ts src/generator.ts --format esm --dts --clean",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

@@ -6,9 +6,55 @@ export const metadata: Metadata = {
     'Quelloffene EN-16931-Engine (XRechnung 3.0 & ZUGFeRD 2.4 PDF/A-3) für den 1. Januar 2027: deterministischer 3-Wege-Abgleich, IBAN-Swap-Stopp, 8-Jahres-GoBD-WORM, DATEV-CSV, SEPA XML & KI-Agenten-Budgetschutz. 100 % Self-Serve ab 0 €.',
 };
 
+const DE_JSON_LD = {
+  '@context': 'https://schema.org',
+  '@graph': [
+    {
+      '@type': 'SoftwareApplication',
+      name: 'OpenPO',
+      inLanguage: 'de',
+      url: 'https://openpo.dev/de',
+      applicationCategory: 'BusinessApplication',
+      description:
+        'Quelloffene EN-16931-Engine für XRechnung 3.0 & ZUGFeRD 2.4 PDF/A-3: deterministischer 3-Wege-Abgleich, PO-Flip XRechnung-Generator, IBAN-Betrugsstopp, 8-Jahres-GoBD-WORM, DATEV-CSV & SEPA pain.001.001.09.',
+      offers: [
+        { '@type': 'Offer', name: 'Free', price: '0', priceCurrency: 'EUR' },
+        { '@type': 'Offer', name: 'Growth', price: '139', priceCurrency: 'EUR' },
+        { '@type': 'Offer', name: 'Scale', price: '369', priceCurrency: 'EUR' },
+        { '@type': 'Offer', name: 'Enterprise Commercial + 4h EU SLA', price: '2490', priceCurrency: 'EUR' },
+      ],
+    },
+    {
+      '@type': 'FAQPage',
+      mainEntity: [
+        {
+          '@type': 'Question',
+          name: 'Was gilt ab dem 1. Januar 2027 für die B2B-E-Rechnungspflicht in Deutschland?',
+          acceptedAnswer: {
+            '@type': 'Answer',
+            text: 'Ab dem 1. Januar 2027 müssen inländische B2B-Unternehmen mit über 800.000 € Vorjahresumsatz strukturierte EN-16931-Rechnungen (XRechnung oder ZUGFeRD) ausstellen und alle strukturierten XML-Belege 8 Jahre revisionssicher nach GoBD aufbewahren.',
+          },
+        },
+        {
+          '@type': 'Question',
+          name: 'Können kleine Lieferanten ohne eigene XRechnung-Software direkt über OpenPO abrechnen?',
+          acceptedAnswer: {
+            '@type': 'Answer',
+            text: 'Ja. Das OpenPO-Lieferantenportal enthält 1-Klick-PO-Flip: Lieferanten erzeugen direkt aus der Bestellung eine gültige EN-16931-XRechnung-3.0-XML-Datei im Browser und übermitteln sie sofort für den 3-Wege-Abgleich.',
+          },
+        },
+      ],
+    },
+  ],
+};
+
 export default function GermanLandingPage() {
   return (
     <div className="min-h-screen bg-white text-neutral-900">
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(DE_JSON_LD) }}
+      />
       <nav className="sticky top-0 z-20 border-b bg-white/95 backdrop-blur">
         <div className="mx-auto flex max-w-6xl items-center justify-between px-6 py-4">
           <div className="flex items-center gap-3">
@@ -62,16 +108,22 @@ export default function GermanLandingPage() {
 
             <div className="flex flex-wrap gap-3 pt-2">
               <a
-                href="/dashboard"
+                href="/dashboard?autostart=demo"
                 className="rounded-lg bg-emerald-600 px-5 py-3 text-sm font-semibold text-white transition hover:bg-emerald-700"
               >
-                Kostenlosen Workspace in 10 Sek. starten →
+                1-Klick Live-Demo starten (ohne Formular) →
               </a>
               <a
                 href="/check"
                 className="rounded-lg bg-neutral-950 px-5 py-3 text-sm font-semibold text-white transition hover:bg-neutral-800"
               >
                 XRechnung / ZUGFeRD &amp; IBAN gratis prüfen
+              </a>
+              <a
+                href="/dashboard"
+                className="rounded-lg border border-neutral-300 bg-white px-5 py-3 text-sm font-semibold text-neutral-900 transition hover:border-neutral-950"
+              >
+                Eigenen Workspace anlegen (0 €)
               </a>
             </div>
           </div>
@@ -153,7 +205,7 @@ export default function GermanLandingPage() {
               </ul>
             </div>
             <a
-              href="/billing"
+              href="/billing?plan=growth&currency=eur"
               className="mt-6 block rounded-md bg-neutral-950 py-2 text-center text-xs font-semibold text-white hover:bg-neutral-700"
             >
               Growth buchen
@@ -177,7 +229,7 @@ export default function GermanLandingPage() {
               </ul>
             </div>
             <a
-              href="/billing"
+              href="/billing?plan=scale&currency=eur"
               className="mt-6 block rounded-md bg-emerald-600 py-2 text-center text-xs font-semibold text-white hover:bg-emerald-700"
             >
               Scale buchen
@@ -201,7 +253,7 @@ export default function GermanLandingPage() {
               </ul>
             </div>
             <a
-              href="/billing"
+              href="/billing?plan=enterprise&currency=eur"
               className="mt-6 block rounded-md bg-emerald-500 py-2 text-center text-xs font-semibold text-neutral-950 hover:bg-emerald-400"
             >
               Direkt buchen →

@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type ChangeEvent } from 'react';
 import { useParams } from 'next/navigation';
+import { buildXRechnungCiiXml } from '@openpo/einvoice/generator';
 
 interface PoPortalPayload {
   buyer_name: string;
@@ -20,6 +21,7 @@ interface PoPortalPayload {
     qty_ordered_micro: string;
     unit_price_minor: string;
     line_net_minor: string;
+    vat_rate_bps?: number;
   }>;
 }
 
@@ -45,6 +47,12 @@ export default function SupplierPoPortalPage() {
   const [po, setPo] = useState<PoPortalPayload | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [isDemoQuery, setIsDemoQuery] = useState(false);
+  const [showPoFlip, setShowPoFlip] = useState(false);
+  const [flipInvoiceNo, setFlipInvoiceNo] = useState('');
+  const [flipVatId, setFlipVatId] = useState('');
+  const [flipIban, setFlipIban] = useState('');
+  const [flipBuyerRef, setFlipBuyerRef] = useState('');
   const [matchResult, setMatchResult] = useState<{
     outcome: string;
     fast_track_payment_approved: boolean;
@@ -53,9 +61,22 @@ export default function SupplierPoPortalPage() {
   } | null>(null);
 
   useEffect(() => {
+    if (typeof window !== 'undefined') {
+      setIsDemoQuery(new URLSearchParams(window.location.search).get('demo') === '1');
+    }
     fetch(`${apiBase}/portal/o/${token}`)
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error('Invalid or expired PO link'))))
-      .then(setPo)
+      .then((loaded: PoPortalPayload) => {
+        setPo(loaded);
+        const year = new Date().getUTCFullYear();
+        const suffix = String(Math.floor(1000 + Math.random() * 9000));
+        setFlipInvoiceNo(`INV-${year}-${suffix}`);
+        setFlipBuyerRef(loaded.po_number);
+        if (loaded.vendor_name === 'NordCloud Rechenzentrum GmbH') {
+          setFlipVatId('DE298765432');
+          setFlipIban('DE89370400440532013000');
+        }
+      })
       .catch((e: Error) => setError(e.message));
   }, [apiBase, token]);
 
@@ -64,9 +85,7 @@ export default function SupplierPoPortalPage() {
     if (res.ok && po) setPo({ ...po, status: 'acknowledged' });
   }
 
-  async function handleInvoiceUpload(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  async function submitInvoiceFile(file: File) {
     setUploading(true);
     setMatchResult(null);
     setError(null);
@@ -87,6 +106,86 @@ export default function SupplierPoPortalPage() {
     }
   }
 
+  async function handleInvoiceUpload(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    await submitInvoiceFile(file);
+  }
+
+  function buildPoFlipPayload(overrides?: {
+    invoiceNumber?: string;
+    sellerVatId?: string;
+    sellerIban?: string;
+  }) {
+    if (!po) throw new Error('PO not loaded');
+    return buildXRechnungCiiXml({
+      invoiceNumber: overrides?.invoiceNumber ?? flipInvoiceNo,
+      poNumber: po.po_number,
+      buyerName: po.buyer_name,
+      buyerReference: flipBuyerRef || po.po_number,
+      sellerName: po.vendor_name,
+      sellerVatId: overrides?.sellerVatId ?? flipVatId,
+      sellerIban: overrides?.sellerIban ?? flipIban,
+      currency: po.currency,
+      lines: po.lines.map((l) => ({
+        poLineNumber: l.line_number_bt132,
+        sku: l.sku,
+        description: l.description,
+        uomCode: l.uom_code,
+        qtyMicro: l.qty_ordered_micro,
+        unitPriceMinor: l.unit_price_minor,
+        vatRateBps: l.vat_rate_bps ?? 1900,
+      })),
+    });
+  }
+
+  async function handlePoFlipSubmit() {
+    setError(null);
+    try {
+      const generated = buildPoFlipPayload();
+      const file = new File([generated.xml], generated.filename, { type: 'application/xml' });
+      await submitInvoiceFile(file);
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : 'Unable to generate XRechnung XML');
+    }
+  }
+
+  function handlePoFlipDownload() {
+    setError(null);
+    try {
+      const generated = buildPoFlipPayload();
+      const blob = new Blob([generated.xml], { type: 'application/xml;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = generated.filename;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : 'Unable to generate XRechnung XML');
+    }
+  }
+
+  async function handleDemoSimulate(mode: 'valid' | 'iban_fraud') {
+    if (!po) return;
+    setError(null);
+    const stamp = Date.now().toString().slice(-5);
+    try {
+      const generated = buildPoFlipPayload({
+        invoiceNumber: mode === 'valid' ? `DEMO-OK-${stamp}` : `DEMO-FRAUD-${stamp}`,
+        sellerVatId: 'DE298765432',
+        sellerIban:
+          mode === 'valid'
+            ? 'DE89370400440532013000'
+            : 'DE02120300000000202051', // Swapped attacker IBAN -> Gate 5 CRITICAL_IBAN_MISMATCH
+      });
+      const file = new File([generated.xml], generated.filename, { type: 'application/xml' });
+      await submitInvoiceFile(file);
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : 'Demo simulation failed');
+    }
+  }
+
   if (error && !po) {
     return <main className="mx-auto max-w-2xl p-8 text-sm text-red-700">{error}</main>;
   }
@@ -97,6 +196,8 @@ export default function SupplierPoPortalPage() {
       </main>
     );
   }
+
+  const isDemoMode = isDemoQuery || po.vendor_name === 'NordCloud Rechenzentrum GmbH';
 
   return (
     <main className="mx-auto max-w-3xl space-y-6 p-6 font-sans text-neutral-900">
@@ -167,6 +268,41 @@ export default function SupplierPoPortalPage() {
         </table>
       </section>
 
+      {isDemoMode && (
+        <section className="space-y-3 rounded-lg border border-emerald-300 bg-emerald-50/80 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="font-mono text-[11px] font-bold uppercase text-emerald-800">
+                1-Click Interactive Sandbox Simulator
+              </div>
+              <p className="text-xs text-emerald-950">
+                No sample file needed — generate a live EN 16931 XRechnung 3.0 XML for{' '}
+                <code className="rounded bg-white px-1 py-0.5 font-mono">{po.po_number}</code> and
+                watch all 6 deterministic gates execute in real time.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={uploading}
+              onClick={() => handleDemoSimulate('valid')}
+              className="rounded-md bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+            >
+              1-Click: Submit Valid XRechnung (Pass Match → Unlock SEPA/DATEV)
+            </button>
+            <button
+              type="button"
+              disabled={uploading}
+              onClick={() => handleDemoSimulate('iban_fraud')}
+              className="rounded-md border border-red-400 bg-red-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+            >
+              1-Click: Simulate Hijacked IBAN Attack (Trigger Gate 5 Hold)
+            </button>
+          </div>
+        </section>
+      )}
+
       <section className="space-y-3 rounded-lg border bg-neutral-50 p-5">
         <h2 className="text-base font-semibold">Submit EN 16931 E-Invoice for Fast-Track Payment</h2>
         <p className="text-xs text-neutral-600">
@@ -182,6 +318,90 @@ export default function SupplierPoPortalPage() {
           onChange={handleInvoiceUpload}
           className="block w-full text-sm file:mr-4 file:rounded-md file:border-0 file:bg-neutral-900 file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-white hover:file:bg-neutral-800"
         />
+
+        {/* Viral Self-Serve PO-Flip Generator (Zero Supplier Friction before Jan 1, 2027) */}
+        <div className="rounded-md border border-neutral-200 bg-white p-3.5">
+          <button
+            type="button"
+            onClick={() => setShowPoFlip((v) => !v)}
+            className="flex w-full items-center justify-between text-left text-xs font-semibold text-neutral-900"
+          >
+            <span>
+              No XRechnung software? 1-Click PO-Flip → Generate EN 16931 XRechnung 3.0 XML from this PO
+            </span>
+            <span className="font-mono text-neutral-500">{showPoFlip ? '− Hide' : '+ Open'}</span>
+          </button>
+
+          {showPoFlip && (
+            <div className="mt-3 space-y-3 border-t pt-3 text-xs">
+              <p className="text-neutral-600">
+                Prefilled with all PO line items, exact BigInt totals, and{' '}
+                <code className="font-mono">BT-13: {po.po_number}</code>. Generates a compliant
+                XRechnung 3.0 CII XML directly in your browser.
+              </p>
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                <label className="space-y-1">
+                  <span className="block font-medium text-neutral-700">Invoice Number (BT-1)</span>
+                  <input
+                    value={flipInvoiceNo}
+                    onChange={(e) => setFlipInvoiceNo(e.target.value)}
+                    placeholder="INV-2026-0001"
+                    className="w-full rounded border px-2.5 py-1.5 font-mono text-xs"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="block font-medium text-neutral-700">
+                    Buyer Reference / Leitweg-ID (BT-10)
+                  </span>
+                  <input
+                    value={flipBuyerRef}
+                    onChange={(e) => setFlipBuyerRef(e.target.value)}
+                    placeholder={po.po_number}
+                    className="w-full rounded border px-2.5 py-1.5 font-mono text-xs"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="block font-medium text-neutral-700">Seller VAT ID (USt-IdNr.)</span>
+                  <input
+                    value={flipVatId}
+                    onChange={(e) => setFlipVatId(e.target.value)}
+                    placeholder="DE298765432"
+                    className="w-full rounded border px-2.5 py-1.5 font-mono text-xs"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="block font-medium text-neutral-700">
+                    Verified Payout IBAN (BT-84)
+                  </span>
+                  <input
+                    value={flipIban}
+                    onChange={(e) => setFlipIban(e.target.value)}
+                    placeholder="DE89370400440532013000"
+                    className="w-full rounded border px-2.5 py-1.5 font-mono text-xs"
+                  />
+                </label>
+              </div>
+              <div className="flex flex-wrap gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={uploading || !flipInvoiceNo.trim() || !flipIban.trim()}
+                  onClick={handlePoFlipSubmit}
+                  className="rounded-md bg-neutral-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-neutral-700 disabled:opacity-50"
+                >
+                  Generate &amp; Submit XRechnung Now
+                </button>
+                <button
+                  type="button"
+                  disabled={!flipInvoiceNo.trim() || !flipIban.trim()}
+                  onClick={handlePoFlipDownload}
+                  className="rounded-md border border-neutral-300 bg-white px-3.5 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-50 disabled:opacity-50"
+                >
+                  Download XRechnung 3.0 (.xml)
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
 
         {uploading && (
           <p className="text-xs text-neutral-600">Running 6-gate deterministic 3-way match…</p>
@@ -213,8 +433,8 @@ export default function SupplierPoPortalPage() {
           >
             <p className="font-semibold">
               {matchResult.fast_track_payment_approved
-                ? `Matched (${matchResult.outcome}) — Fast-tracked for payment`
-                : 'Exception Hold — Finance Review Required'}
+                ? `Matched (${matchResult.outcome}) — Fast-tracked for payment${matchResult.invoice_number ? ` (${matchResult.invoice_number})` : ''}`
+                : `Exception Hold — Finance Review Required${matchResult.invoice_number ? ` (${matchResult.invoice_number})` : ''}`}
             </p>
             {matchResult.exceptions && matchResult.exceptions.length > 0 && (
               <ul className="mt-2 list-disc pl-4 font-mono">
@@ -225,6 +445,18 @@ export default function SupplierPoPortalPage() {
                   </li>
                 ))}
               </ul>
+            )}
+            {isDemoMode && (
+              <p className="mt-2.5">
+                <a
+                  href="/dashboard"
+                  className="inline-block rounded bg-neutral-900 px-3 py-1 font-semibold text-white hover:bg-neutral-700"
+                >
+                  {matchResult.fast_track_payment_approved
+                    ? 'Open Dashboard → Export SEPA XML & DATEV CSV →'
+                    : 'Open Dashboard → Inspect Fraud Hold Queue →'}
+                </a>
+              </p>
             )}
             {!matchResult.fast_track_payment_approved && (
               <p className="mt-2 text-[11px]">
@@ -267,7 +499,7 @@ export default function SupplierPoPortalPage() {
             >
               OpenPO
             </a>{' '}
-            — Automated EN 16931 XRechnung/ZUGFeRD 3-Way Match &amp; IBAN-Fraud Guard
+            — Free XRechnung 3.0 PO-Flip, Automated 3-Way Match &amp; IBAN-Fraud Guard
           </div>
           <div className="mt-1.5 flex flex-wrap items-center justify-center gap-4">
             <a
@@ -279,12 +511,12 @@ export default function SupplierPoPortalPage() {
               Free E-Invoice Checker
             </a>
             <a
-              href="https://openpo.dev/dashboard"
+              href="https://openpo.dev/dashboard?autostart=demo"
               target="_blank"
               rel="noreferrer"
               className="rounded bg-emerald-700 px-3 py-1 font-semibold text-white hover:bg-emerald-800"
             >
-              Get Your Own Portal Free (10 sec) →
+              Try 1-Click Live Demo / Get Your Own Portal Free →
             </a>
           </div>
         </footer>

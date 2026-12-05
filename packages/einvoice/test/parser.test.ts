@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import {
   parseEn16931Document,
+  inspectEn16931Invoice,
+  buildXRechnungCiiXml,
   decimalToScaledBigInt,
   sha256Iban,
 } from '@openpo/einvoice';
@@ -193,5 +195,84 @@ describe('EN 16931 Parser Hardening Suite (Passes 1–3)', () => {
     expect(parsed.totalVatMinor).toBe(1900n); // Picked EUR TaxTotal over USD TaxTotal
     expect(parsed.lines[0].unitPriceMinor).toBe(1000n); // €100.00 / BaseQuantity 10 = €10.00
     expect(parsed.lines[0].poLineRef).toBeNull(); // Overflowing int32 LineID rejected cleanly
+  });
+
+  it('builds a valid EN 16931 XRechnung 3.0 PO-Flip XML that round-trips cleanly through parser & inspector (Pass 15)', async () => {
+    const generated = buildXRechnungCiiXml({
+      invoiceNumber: 'INV-2026-FLIP-01',
+      issueDateIso: '2026-12-05',
+      poNumber: 'PO-2026-00001',
+      buyerName: 'Nordlicht & Partner GmbH',
+      sellerName: 'NordCloud <EU> GmbH',
+      sellerVatId: 'DE298765432',
+      sellerIban: 'DE89 3704 0044 0532 0130 00',
+      currency: 'EUR',
+      lines: [
+        {
+          poLineNumber: 1,
+          sku: 'SRV-NVME',
+          description: 'EU NVMe Nodes & Backup',
+          uomCode: 'C62',
+          qtyMicro: '2500000', // 2.5 units
+          unitPriceMinor: '20000', // €200.00 -> €500.00 net
+          vatRateBps: 1900,
+        },
+        {
+          poLineNumber: 2,
+          description: 'Printed GoBD Handbook',
+          uomCode: 'C62',
+          qtyMicro: 1_000_000n,
+          unitPriceMinor: 10_000n, // €100.00 net
+          vatRateBps: 700,
+        },
+      ],
+    });
+
+    // Net = 500.00 + 100.00 = 600.00; VAT = 95.00 + 7.00 = 102.00; Gross = 702.00
+    expect(generated.totals.netMinor).toBe(60_000n);
+    expect(generated.totals.vatMinor).toBe(10_200n);
+    expect(generated.totals.grossMinor).toBe(70_200n);
+
+    const report = await inspectEn16931Invoice(Buffer.from(generated.xml, 'utf8'), 'application/xml', {
+      expectedIban: 'DE89370400440532013000',
+      expectedPoNumber: 'PO-2026-00001',
+      expectedNetEur: '600.00',
+    });
+    expect(report.verdict).toBe('PASS');
+    expect(report.fraudRisk).toBe(false);
+    expect(report.invoiceNumber).toBe('INV-2026-FLIP-01');
+    expect(report.lines.length).toBe(2);
+    expect(report.lines[0].poLineRef).toBe(1);
+    expect(report.lines[1].poLineRef).toBe(2);
+
+    // Swapping IBAN on PO-Flip XML triggers instant BEC fraud halt
+    const fraud = buildXRechnungCiiXml({
+      invoiceNumber: 'INV-2026-FRAUD-01',
+      issueDateIso: '2026-12-05',
+      poNumber: 'PO-2026-00001',
+      buyerName: 'Nordlicht GmbH',
+      sellerName: 'NordCloud GmbH',
+      sellerVatId: 'DE298765432',
+      sellerIban: 'DE02120300000000202051',
+      currency: 'EUR',
+      lines: [
+        {
+          poLineNumber: 1,
+          description: 'EU NVMe Nodes',
+          qtyMicro: 10_000_000n,
+          unitPriceMinor: 20_000n,
+        },
+      ],
+    });
+    const fraudReport = await inspectEn16931Invoice(
+      Buffer.from(fraud.xml, 'utf8'),
+      'application/xml',
+      {
+        expectedIban: 'DE89370400440532013000',
+        expectedPoNumber: 'PO-2026-00001',
+      }
+    );
+    expect(fraudReport.verdict).toBe('HALT_FRAUD_RISK');
+    expect(fraudReport.fraudRisk).toBe(true);
   });
 });

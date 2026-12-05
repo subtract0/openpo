@@ -1,6 +1,53 @@
+const HOME_JSON_LD = {
+  '@context': 'https://schema.org',
+  '@graph': [
+    {
+      '@type': 'SoftwareApplication',
+      name: 'OpenPO',
+      url: 'https://openpo.dev',
+      applicationCategory: 'BusinessApplication',
+      operatingSystem: 'Web, Docker, Linux, macOS',
+      license: 'https://www.gnu.org/licenses/agpl-3.0.en.html',
+      description:
+        'Open-source agent-first procurement ledger, double-entry PostgreSQL budget encumbrance, anti-smurfing MCP spend guard, PO-Flip XRechnung 3.0 generator, deterministic EN 16931 3-way match, IBAN-swap fraud halt, 8-year GoBD WORM archive, DATEV CSV and SEPA pain.001.001.09 export.',
+      offers: [
+        { '@type': 'Offer', name: 'Free', price: '0', priceCurrency: 'EUR' },
+        { '@type': 'Offer', name: 'Growth', price: '139', priceCurrency: 'EUR' },
+        { '@type': 'Offer', name: 'Scale', price: '369', priceCurrency: 'EUR' },
+        { '@type': 'Offer', name: 'Enterprise Commercial + 4h EU SLA', price: '2490', priceCurrency: 'EUR' },
+      ],
+    },
+    {
+      '@type': 'FAQPage',
+      mainEntity: [
+        {
+          '@type': 'Question',
+          name: 'Is OpenPO ready for Germany’s January 1, 2027 E-Rechnung mandate?',
+          acceptedAnswer: {
+            '@type': 'Answer',
+            text: 'Yes. OpenPO deterministically parses XRechnung 3.0 (UBL 2.1/CII) and ZUGFeRD 2.4 / Factur-X PDF/A-3 with zero LLM math, verifies EN 16931 BR-CO-10/13/15 invariants, generates XRechnung 3.0 XML via Supplier Portal PO-Flip, archives immutably for 8 years (GoBD WORM), and exports DATEV CSV and ISO 20022 SEPA pain.001.001.09.',
+          },
+        },
+        {
+          '@type': 'Question',
+          name: 'How does OpenPO stop rogue or prompt-injected AI agents from draining budgets?',
+          acceptedAnswer: {
+            '@type': 'Answer',
+            text: 'OpenPO enforces PostgreSQL BIGINT double-entry budget encumbrances, row-locked rolling 24-hour and 7-day same-vendor anti-smurfing velocity caps, 10 least-privilege MCP scopes, and single-use offline Ed25519 Spend Leases.',
+          },
+        },
+      ],
+    },
+  ],
+};
+
 export default function HomePage() {
   return (
     <div className="min-h-screen bg-white text-neutral-900">
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(HOME_JSON_LD) }}
+      />
       {/* Top Navigation */}
       <nav className="sticky top-0 z-20 border-b bg-white/95 backdrop-blur">
         <div className="mx-auto flex max-w-6xl items-center justify-between px-6 py-4">
@@ -63,22 +110,22 @@ export default function HomePage() {
 
             <div className="flex flex-wrap gap-3 pt-2">
               <a
-                href="/dashboard"
+                href="/dashboard?autostart=demo"
                 className="rounded-lg bg-emerald-600 px-5 py-3 text-sm font-semibold text-white transition hover:bg-emerald-700"
               >
-                Create Free Workspace (10 sec) →
+                Launch 1-Click Live Demo (2 sec) →
               </a>
               <a
                 href="/check"
                 className="rounded-lg bg-neutral-950 px-5 py-3 text-sm font-semibold text-white transition hover:bg-neutral-800"
               >
-                Test Free XRechnung &amp; IBAN-Fraud Checker
+                Free XRechnung &amp; IBAN-Fraud Checker
               </a>
               <a
-                href="/docs"
+                href="/dashboard"
                 className="rounded-lg border border-neutral-300 bg-white px-5 py-3 text-sm font-semibold text-neutral-900 transition hover:border-neutral-950"
               >
-                Self-Serve Docs &amp; MCP Guide
+                Create Free Workspace
               </a>
             </div>
           </div>
@@ -255,7 +302,7 @@ export default function HomePage() {
                 </ul>
               </div>
               <a
-                href="/billing"
+                href="/billing?plan=growth&currency=eur"
                 className="mt-6 block rounded-md bg-neutral-950 py-2 text-center text-xs font-semibold text-white hover:bg-neutral-700"
               >
                 Upgrade to Growth
@@ -288,7 +335,7 @@ export default function HomePage() {
                 </ul>
               </div>
               <a
-                href="/billing"
+                href="/billing?plan=scale&currency=eur"
                 className="mt-6 block rounded-md bg-emerald-600 py-2 text-center text-xs font-semibold text-white hover:bg-emerald-700"
               >
                 Upgrade to Scale
@@ -316,7 +363,7 @@ export default function HomePage() {
                 </ul>
               </div>
               <a
-                href="/billing"
+                href="/billing?plan=enterprise&currency=eur"
                 className="mt-6 block rounded-md bg-emerald-500 py-2 text-center text-xs font-semibold text-neutral-950 hover:bg-emerald-400"
               >
                 Subscribe Self-Serve →
