@@ -7,7 +7,8 @@ export function SiteNav({ locale = 'en' }: { locale?: 'en' | 'de' }) {
           <span className="text-emerald-700">Open</span>PO
         </a>
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-neutral-700">
-          <a className="hover:underline" href="/check">{de ? 'Rechnung prüfen' : 'Invoice checker'}</a>
+          <a className="hover:underline" href={de ? '/check?lang=de' : '/check'}>{de ? 'Rechnung prüfen' : 'Check invoice'}</a>
+          <a className="hover:underline" href={de ? '/generate?lang=de' : '/generate'}>{de ? 'XRechnung erstellen' : 'Create XRechnung'}</a>
           <a className="hover:underline" href="/docs">{de ? 'Anleitung' : 'Guide'}</a>
           <a className="hover:underline" href="/developers">{de ? 'Entwickler' : 'Developers'}</a>
           <a className="hover:underline" href="/billing">{de ? 'Tarife' : 'Plans'}</a>

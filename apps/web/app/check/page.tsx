@@ -1,7 +1,9 @@
 'use client';
 
 import { statedPayable } from './stated-payable';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { SiteNav } from '../_components/SiteNav';
+import { SiteFooter } from '../_components/SiteFooter';
 
 interface InspectionCheck {
   code: string;
@@ -33,6 +35,8 @@ interface InspectionReport {
     vatFormatted: string;
     grossMinor: string;
     grossFormatted: string;
+    prepaidMinor?: string;
+    prepaidFormatted?: string;
     duePayableMinor?: string | null;
   };
   lineCount: number;
@@ -57,17 +61,32 @@ interface InspectionReport {
 const SAMPLES = [
   {
     id: 'clean-xrechnung',
-    label: 'Matching XML invoice',
-    hint: 'IBAN and order reference match the sample records.',
+    labelEn: 'Matching XML invoice',
+    labelDe: 'Passende XRechnung (XML)',
+    hintEn: 'IBAN and order reference match the sample records.',
+    hintDe: 'IBAN und Bestellreferenz stimmen mit den Musterdaten überein.',
     expectedIban: 'DE89370400440532013000',
     expectedPoNumber: 'PO-2027-00042',
     expectedNetEur: '2000.00',
     fileTag: '.xml',
   },
   {
+    id: 'prepaid-xrechnung',
+    labelEn: 'Prepaid invoice (€19 due)',
+    labelDe: 'Mit Anzahlung (19 € offen)',
+    hintEn: '€119 gross minus €100 prepaid leaves €19.00 due (BT-115).',
+    hintDe: '119 € brutto minus 100 € Anzahlung ergeben 19,00 € Zahlbetrag (BT-115).',
+    expectedIban: 'DE89370400440532013000',
+    expectedPoNumber: 'PO-2027-00119',
+    expectedNetEur: '100.00',
+    fileTag: '.xml',
+  },
+  {
     id: 'zugferd-pdf',
-    label: 'Hybrid PDF invoice',
-    hint: 'Read the invoice XML embedded in a sample PDF.',
+    labelEn: 'Hybrid PDF invoice',
+    labelDe: 'ZUGFeRD-PDF (Hybrid)',
+    hintEn: 'Read the invoice XML embedded in a sample PDF.',
+    hintDe: 'Liest das eingebettete Rechnungs-XML aus einem Muster-PDF.',
     expectedIban: 'DE89370400440532013000',
     expectedPoNumber: 'PO-2027-00077',
     expectedNetEur: '2000.00',
@@ -75,8 +94,10 @@ const SAMPLES = [
   },
   {
     id: 'fraud-iban-swap',
-    label: 'Changed bank details',
-    hint: 'Compare a changed IBAN and a €600 price increase.',
+    labelEn: 'Changed bank details',
+    labelDe: 'Geänderte IBAN (Stopp)',
+    hintEn: 'Compare a changed IBAN and a €600 price increase.',
+    hintDe: 'Erkennt eine abweichende IBAN und 600 € Preisaufschlag.',
     expectedIban: 'DE89370400440532013000',
     expectedPoNumber: 'PO-2027-00042',
     expectedNetEur: '2000.00',
@@ -84,8 +105,10 @@ const SAMPLES = [
   },
   {
     id: 'math-tampered-cii',
-    label: 'Incorrect invoice total',
-    hint: 'The stated gross differs from net plus VAT.',
+    labelEn: 'Incorrect invoice total',
+    labelDe: 'Fehlerhafte Summe',
+    hintEn: 'The stated gross differs from net plus VAT.',
+    hintDe: 'Angegebenes Brutto weicht von Netto plus Umsatzsteuer ab.',
     expectedIban: 'DE89370400440532013000',
     expectedPoNumber: 'PO-2027-00099',
     expectedNetEur: '1000.00',
@@ -94,6 +117,7 @@ const SAMPLES = [
 ] as const;
 
 export default function EinvoiceCheckerPage() {
+  const [locale, setLocale] = useState<'en' | 'de'>('en');
   const [file, setFile] = useState<File | null>(null);
   const [expectedIban, setExpectedIban] = useState('');
   const [expectedPoNumber, setExpectedPoNumber] = useState('');
@@ -103,11 +127,21 @@ export default function EinvoiceCheckerPage() {
   const [report, setReport] = useState<InspectionReport | null>(null);
   const [activeLabel, setActiveLabel] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const lang = new URLSearchParams(window.location.search).get('lang');
+      if (lang === 'de') setLocale('de');
+      else if (lang === 'en') setLocale('en');
+    }
+  }, []);
+
+  const de = locale === 'de';
+
   async function runSample(sample: (typeof SAMPLES)[number]) {
     setLoading(true);
     setReport(null);
     setError(null);
-    setActiveLabel(sample.label);
+    setActiveLabel(de ? sample.labelDe : sample.labelEn);
     try {
       const res = await fetch('/api/inspect-einvoice', {
         method: 'POST',
@@ -136,7 +170,11 @@ export default function EinvoiceCheckerPage() {
   async function handleFileSubmit(e: FormEvent) {
     e.preventDefault();
     if (!file) {
-      setError('Select an XRechnung (.xml) or ZUGFeRD / Factur-X (.pdf) file first, or click a live sample above.');
+      setError(
+        de
+          ? 'Wähle zuerst eine XRechnung (.xml) oder ein ZUGFeRD-/Factur-X-PDF (.pdf) aus oder starte ein Muster oben.'
+          : 'Select an XRechnung (.xml) or ZUGFeRD / Factur-X (.pdf) file first, or click a live sample above.'
+      );
       return;
     }
     setLoading(true);
@@ -196,49 +234,56 @@ export default function EinvoiceCheckerPage() {
 
   const payable = report ? statedPayable(report.totals.duePayableMinor, report.currency) : null;
   const verdict = report?.verdict === 'PASS' && !payable ? 'PASS_WITH_WARNINGS' : report?.verdict;
-  const verdictLabels = {
-    PASS: 'Selected checks passed',
-    PASS_WITH_WARNINGS: 'Review warnings',
-    HALT_FRAUD_RISK: 'Review bank or order discrepancy',
-    FAIL_COMPLIANCE: 'Invoice checks failed',
-  };
+  const verdictLabels = de
+    ? {
+        PASS: 'Ausgewählte Prüfungen bestanden',
+        PASS_WITH_WARNINGS: 'Hinweise prüfen',
+        HALT_FRAUD_RISK: 'IBAN- oder Betragsabweichung prüfen',
+        FAIL_COMPLIANCE: 'Rechnungsprüfung fehlgeschlagen',
+      }
+    : {
+        PASS: 'Selected checks passed',
+        PASS_WITH_WARNINGS: 'Review warnings',
+        HALT_FRAUD_RISK: 'Review bank or order discrepancy',
+        FAIL_COMPLIANCE: 'Invoice checks failed',
+      };
 
   return (
-    <div className="min-h-screen bg-neutral-50 text-neutral-900">
-      <nav className="border-b bg-white">
-        <div className="mx-auto flex max-w-5xl items-center justify-between px-6 py-4">
-          <a href="/" className="font-mono text-sm font-bold tracking-tight text-neutral-900">
-            openpo.dev
-          </a>
-          <div className="flex items-center gap-5 text-xs font-medium text-neutral-600">
-            <a href="/" className="hover:text-neutral-950">
-              Overview
-            </a>
-            <a href="/dashboard" className="hover:text-neutral-950">
-              Control Plane
-            </a>
-            <a href="/billing" className="hover:text-neutral-950">
-              Pricing
-            </a>
-            <a
-              href="https://github.com/subtract0/openpo"
-              target="_blank"
-              rel="noreferrer"
-              className="rounded-md bg-neutral-900 px-3 py-1.5 text-white hover:bg-neutral-700"
-            >
-              GitHub
-            </a>
-          </div>
-        </div>
-      </nav>
+    <div lang={locale} className="min-h-screen bg-neutral-50 text-neutral-900">
+      <SiteNav locale={locale} />
 
-      <main className="mx-auto max-w-5xl space-y-8 px-6 py-10">
+      <main className="mx-auto max-w-5xl space-y-8 px-5 py-10 sm:px-8">
         <header className="space-y-3">
-          <h1 className="text-3xl font-bold tracking-tight text-neutral-950">Check an invoice</h1>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h1 className="text-3xl font-bold tracking-tight text-neutral-950">
+              {de ? 'E-Rechnung prüfen' : 'Check an invoice'}
+            </h1>
+            <div className="flex items-center gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => setLocale('de')}
+                className={`rounded border px-2.5 py-1 ${de ? 'border-emerald-800 bg-emerald-800 text-white' : 'bg-white text-neutral-700'}`}
+              >
+                DE
+              </button>
+              <button
+                type="button"
+                onClick={() => setLocale('en')}
+                className={`rounded border px-2.5 py-1 ${!de ? 'border-emerald-800 bg-emerald-800 text-white' : 'bg-white text-neutral-700'}`}
+              >
+                EN
+              </button>
+            </div>
+          </div>
           <p className="max-w-3xl text-sm leading-relaxed text-neutral-600">
-            Inspect structured XML or a hybrid PDF. OpenPO checks selected arithmetic and address fields.
-            Add independently verified bank details or a purchase order to compare with the invoice.
-            A passing result covers the checks shown. Full XRechnung validation and payment approval are separate steps.
+            {de
+              ? 'Prüfe strukturierte XML-Rechnungen (XRechnung UBL/CII) oder hybride ZUGFeRD-PDFs. OpenPO prüft Rechenregeln (inkl. Anzahlung BT-113/BT-115), Adresspflichtfelder und vergleicht optional gegen bekannte Lieferanten-IBAN und Bestellung.'
+              : 'Inspect structured XML or a hybrid PDF. OpenPO checks selected arithmetic (including prepayments BT-113/BT-115) and address fields. Add independently verified bank details or a purchase order to compare with the invoice.'}
+          </p>
+          <p className="text-xs text-neutral-600">
+            <a href={de ? '/generate?lang=de' : '/generate'} className="font-semibold text-emerald-800 underline">
+              {de ? 'Eigene XRechnung 3.0 erstellen →' : 'Need to create an XRechnung 3.0? →'}
+            </a>
           </p>
         </header>
 
@@ -246,13 +291,13 @@ export default function EinvoiceCheckerPage() {
         <section className="rounded-xl border bg-white p-6 shadow-sm">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h2 className="text-sm font-semibold uppercase tracking-wide text-neutral-800">
-              Try a sample invoice
+              {de ? 'Musterrechnung ausprobieren' : 'Try a sample invoice'}
             </h2>
             <span className="font-mono text-xs text-neutral-500">
-              Sample records are fictional
+              {de ? 'Fiktive Musterdaten' : 'Sample records are fictional'}
             </span>
           </div>
-          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
             {SAMPLES.map((s) => (
               <div
                 key={s.id}
@@ -264,8 +309,8 @@ export default function EinvoiceCheckerPage() {
                   onClick={() => runSample(s)}
                   className="text-left disabled:opacity-60"
                 >
-                  <div className="text-sm font-semibold text-neutral-900">{s.label}</div>
-                  <div className="mt-1 text-xs text-neutral-600">{s.hint}</div>
+                  <div className="text-sm font-semibold text-neutral-900">{de ? s.labelDe : s.labelEn}</div>
+                  <div className="mt-1 text-xs text-neutral-600">{de ? s.hintDe : s.hintEn}</div>
                 </button>
                 <div className="mt-3 flex items-center justify-between border-t pt-2 text-[11px]">
                   <button
@@ -274,13 +319,13 @@ export default function EinvoiceCheckerPage() {
                     onClick={() => runSample(s)}
                     className="font-semibold text-emerald-700 hover:underline"
                   >
-                    Run Live →
+                    {de ? 'Prüfen →' : 'Run Live →'}
                   </button>
                   <a
                     href={`/api/inspect-einvoice?download=${s.id}`}
                     className="font-mono text-neutral-500 underline hover:text-neutral-900"
                   >
-                    Download {s.fileTag}
+                    {s.fileTag}
                   </a>
                 </div>
               </div>
@@ -295,17 +340,17 @@ export default function EinvoiceCheckerPage() {
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold uppercase tracking-wide text-neutral-800">
-              Inspect Your Own Invoice (.xml or .pdf, max 2 MB)
+              {de ? 'Eigene Rechnung prüfen (.xml oder .pdf, max. 2 MB)' : 'Inspect Your Own Invoice (.xml or .pdf, max 2 MB)'}
             </h2>
             <span className="font-mono text-[11px] text-neutral-500">
-              Processed in memory on the OpenPO server
+              {de ? 'Nur im Arbeitsspeicher geprüft · nicht gespeichert' : 'Processed in memory · not saved'}
             </span>
           </div>
 
           <div className="grid gap-4 md:grid-cols-2">
             <label className="block space-y-1.5">
               <span className="text-xs font-medium text-neutral-700">
-                XRechnung XML or ZUGFeRD / Factur-X PDF/A-3
+                XRechnung XML / ZUGFeRD / Factur-X PDF
               </span>
               <input
                 type="file"
@@ -317,7 +362,7 @@ export default function EinvoiceCheckerPage() {
 
             <label className="block space-y-1.5">
               <span className="text-xs font-medium text-neutral-700">
-                Known supplier IBAN (optional)
+                {de ? 'Bekannte Lieferanten-IBAN (optional)' : 'Known supplier IBAN (optional)'}
               </span>
               <input
                 type="text"
@@ -330,7 +375,7 @@ export default function EinvoiceCheckerPage() {
 
             <label className="block space-y-1.5">
               <span className="text-xs font-medium text-neutral-700">
-                Expected PO Reference / BT-13 (optional)
+                {de ? 'Erwartete Bestellnummer / BT-13 (optional)' : 'Expected PO Reference / BT-13 (optional)'}
               </span>
               <input
                 type="text"
@@ -343,7 +388,7 @@ export default function EinvoiceCheckerPage() {
 
             <label className="block space-y-1.5">
               <span className="text-xs font-medium text-neutral-700">
-                Expected net total in the invoice currency (optional, ±2% tolerance)
+                {de ? 'Erwartetes Netto (optional, ±2 % Toleranz)' : 'Expected net total (optional, ±2% tolerance)'}
               </span>
               <input
                 type="text"
@@ -361,17 +406,19 @@ export default function EinvoiceCheckerPage() {
               disabled={loading}
               className="rounded-md bg-neutral-900 px-5 py-2.5 text-xs font-semibold text-white transition hover:bg-neutral-700 disabled:opacity-60"
             >
-              {loading ? 'Running Deterministic Inspection…' : 'Check invoice'}
+              {loading
+                ? de ? 'Prüfung läuft…' : 'Running Deterministic Inspection…'
+                : de ? 'Rechnung prüfen' : 'Check invoice'}
             </button>
             <p className="text-xs text-neutral-500">
-              Your original file is not saved by this checker.
+              {de ? 'Die hochgeladene Datei wird nicht gespeichert.' : 'Your original file is not saved by this checker.'}
             </p>
           </div>
         </form>
 
         {error && (
           <div className="rounded-xl border border-red-300 bg-red-50 p-4 font-mono text-xs text-red-900">
-            <strong>Inspection Rejected:</strong> {error}
+            <strong>{de ? 'Prüfung abgelehnt:' : 'Inspection Rejected:'}</strong> {error}
           </div>
         )}
 
@@ -388,12 +435,17 @@ export default function EinvoiceCheckerPage() {
                   </h2>
                 </div>
                 <div className="text-right font-mono">
-                  <div className="text-xs opacity-75">Stated amount due (BT-115)</div>
+                  <div className="text-xs opacity-75">
+                    {de ? 'Zahlbetrag (BT-115)' : 'Stated amount due (BT-115)'}
+                  </div>
                   <div className="text-2xl font-bold">
-                    {payable ?? 'Unavailable'}
+                    {payable ?? (de ? 'Fehlt' : 'Unavailable')}
                   </div>
                   <div className="text-xs opacity-75">
-                    Gross {report.totals.grossFormatted} · VAT {report.totals.vatFormatted}
+                    {de ? 'Brutto' : 'Gross'} {report.totals.grossFormatted} · {de ? 'USt' : 'VAT'} {report.totals.vatFormatted}
+                    {report.totals.prepaidMinor && report.totals.prepaidMinor !== '0'
+                      ? ` · ${de ? 'Anzahlung' : 'Prepaid'} ${report.totals.prepaidFormatted}`
+                      : ''}
                   </div>
                 </div>
               </div>
@@ -401,44 +453,52 @@ export default function EinvoiceCheckerPage() {
 
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
               <div className="rounded-lg border bg-white p-4">
-                <div className="font-mono text-[11px] uppercase text-neutral-500">Invoice # / Type</div>
+                <div className="font-mono text-[11px] uppercase text-neutral-500">
+                  {de ? 'Belegnr. / Art' : 'Invoice # / Type'}
+                </div>
                 <div className="mt-1 font-mono text-sm font-semibold">{report.invoiceNumber}</div>
                 <div className="text-xs text-neutral-600">
-                  BT-3 Code {report.invoiceTypeCode} ({report.isCreditNote ? 'Credit Note' : 'Invoice'}) · {report.issueDate}
+                  BT-3 {report.invoiceTypeCode} ({report.isCreditNote ? (de ? 'Gutschrift' : 'Credit Note') : de ? 'Rechnung' : 'Invoice'}) · {report.issueDate}
                 </div>
               </div>
               <div className="rounded-lg border bg-white p-4">
-                <div className="font-mono text-[11px] uppercase text-neutral-500">PO Reference (BT-13)</div>
+                <div className="font-mono text-[11px] uppercase text-neutral-500">
+                  {de ? 'Bestellreferenz (BT-13)' : 'PO Reference (BT-13)'}
+                </div>
                 <div className="mt-1 font-mono text-sm font-semibold">
-                  {report.poReferenceRaw ?? 'None'}
+                  {report.poReferenceRaw ?? (de ? 'Keine' : 'None')}
                 </div>
                 <div className="text-xs text-neutral-600">
-                  Buyer Ref: {report.buyerReference ?? '—'}
+                  BT-10: {report.buyerReference ?? '—'}
                 </div>
               </div>
               <div className="rounded-lg border bg-white p-4">
-                <div className="font-mono text-[11px] uppercase text-neutral-500">Seller VAT &amp; IBAN Hash</div>
+                <div className="font-mono text-[11px] uppercase text-neutral-500">
+                  {de ? 'USt-IdNr. & IBAN-Hash' : 'Seller VAT & IBAN Hash'}
+                </div>
                 <div className="mt-1 font-mono text-sm font-semibold">
-                  {report.sellerVatId ?? 'Missing VAT'}
+                  {report.sellerVatId ?? (de ? 'Keine USt-IdNr.' : 'Missing VAT')}
                 </div>
                 <div className="font-mono text-[11px] text-neutral-600">
                   IBAN SHA-256: {report.sellerIbanSha256Prefix ? `${report.sellerIbanSha256Prefix}…` : 'None'}
                 </div>
               </div>
               <div className="rounded-lg border bg-white p-4">
-                <div className="font-mono text-[11px] uppercase text-neutral-500">Document fingerprint</div>
+                <div className="font-mono text-[11px] uppercase text-neutral-500">
+                  {de ? 'Prüfsumme' : 'Document fingerprint'}
+                </div>
                 <div className="mt-1 font-mono text-xs font-semibold break-all">
                   {report.gobdSummary.wormFingerprintSha256.slice(0, 24)}…
                 </div>
                 <div className="text-xs text-neutral-600">
-                  SHA-256 of the uploaded document
+                  SHA-256
                 </div>
               </div>
             </div>
 
             <div className="rounded-xl border bg-white p-6 shadow-sm">
               <h3 className="text-sm font-semibold uppercase tracking-wide text-neutral-800">
-                Checks performed
+                {de ? 'Durchgeführte Prüfungen' : 'Checks performed'}
               </h3>
               <ul className="mt-4 divide-y">
                 {report.checks.map((c) => (
@@ -462,17 +522,17 @@ export default function EinvoiceCheckerPage() {
 
             <div className="overflow-x-auto rounded-xl border bg-white p-6 shadow-sm">
               <h3 className="text-sm font-semibold uppercase tracking-wide text-neutral-800">
-                Parsed Line Items ({report.lineCount})
+                {de ? `Positionen (${report.lineCount})` : `Parsed Line Items (${report.lineCount})`}
               </h3>
               <table className="mt-3 w-full text-left text-xs">
                 <thead className="border-b font-mono text-[11px] uppercase text-neutral-500">
                   <tr>
-                    <th className="py-2 pr-3">Line</th>
-                    <th className="py-2 pr-3">PO Line</th>
-                    <th className="py-2 pr-3">Description</th>
-                    <th className="py-2 pr-3 text-right">Qty</th>
-                    <th className="py-2 pr-3 text-right">Unit Price</th>
-                    <th className="py-2 text-right">Line Net</th>
+                    <th className="py-2 pr-3">{de ? 'Pos' : 'Line'}</th>
+                    <th className="py-2 pr-3">{de ? 'Bestell-Pos' : 'PO Line'}</th>
+                    <th className="py-2 pr-3">{de ? 'Beschreibung' : 'Description'}</th>
+                    <th className="py-2 pr-3 text-right">{de ? 'Menge' : 'Qty'}</th>
+                    <th className="py-2 pr-3 text-right">{de ? 'Einzelpreis' : 'Unit Price'}</th>
+                    <th className="py-2 text-right">{de ? 'Netto' : 'Line Net'}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y">
@@ -500,10 +560,12 @@ export default function EinvoiceCheckerPage() {
               <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
                 <div className="space-y-1">
                   <h3 className="text-base font-semibold">
-                    See how a buyer reviews an invoice
+                    {de ? 'Vollständigen Einkaufs- und Freigabeablauf ansehen' : 'See how a buyer reviews an invoice'}
                   </h3>
                   <p className="text-xs text-neutral-300">
-                    Open a sample workspace with a purchase order and a recorded delivery.
+                    {de
+                      ? 'Öffne einen Demo-Arbeitsbereich mit Bestellung, Wareneingang und Lieferantenportal.'
+                      : 'Open a sample workspace with a purchase order and a recorded delivery.'}
                   </p>
                 </div>
                 <div className="flex shrink-0 flex-wrap gap-3">
@@ -511,13 +573,13 @@ export default function EinvoiceCheckerPage() {
                     href="/dashboard?autostart=demo"
                     className="rounded-md bg-emerald-500 px-4 py-2 text-xs font-semibold text-neutral-950 hover:bg-emerald-400"
                   >
-                    Open demo workspace →
+                    {de ? 'Demo-Arbeitsbereich öffnen →' : 'Open demo workspace →'}
                   </a>
                   <a
                     href="/dashboard"
                     className="rounded-md border border-neutral-500 px-4 py-2 text-xs font-semibold text-white hover:border-white"
                   >
-                    Create Free Workspace
+                    {de ? 'Kostenlosen Arbeitsbereich anlegen' : 'Create Free Workspace'}
                   </a>
                 </div>
               </div>
@@ -529,10 +591,10 @@ export default function EinvoiceCheckerPage() {
         <section className="rounded-xl border bg-white p-6 shadow-sm">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h2 className="text-sm font-semibold uppercase tracking-wide text-neutral-800">
-              Stateless CLI / CI Verification API (No Auth Required)
+              {de ? 'Zustandslose Prüf-API für Skripte & CI (ohne Anmeldung)' : 'Stateless CLI / CI Verification API (No Auth Required)'}
             </h2>
-            <a href="/docs" className="font-mono text-xs text-emerald-700 underline">
-              Full API &amp; Error Diagnostics →
+            <a href="/developers" className="font-mono text-xs text-emerald-700 underline">
+              {de ? 'Lokale Bibliothek & CLI →' : 'Local Library & CLI →'}
             </a>
           </div>
           <pre className="mt-3 overflow-x-auto rounded-lg bg-neutral-950 p-4 font-mono text-xs text-neutral-100">
@@ -543,6 +605,7 @@ export default function EinvoiceCheckerPage() {
           </pre>
         </section>
       </main>
+      <SiteFooter locale={locale} />
     </div>
   );
 }

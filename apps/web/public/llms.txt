@@ -1,11 +1,12 @@
 # OpenPO
 
-OpenPO compares structured invoices with purchase orders, receipts and approved supplier bank details. The checker performs selected document and reference checks. Its results support human review.
+OpenPO compares structured invoices with purchase orders, receipts and approved supplier bank details, and generates EN 16931 CII XRechnung 3.0 XML (standard invoices, prepayments BT-113/BT-115, and Type 381 credit notes with BT-25 references) with field-level diagnostics. Its results support human review.
 
-- [Invoice checker](https://openpo.dev/check): Try a synthetic invoice.
+- [Invoice checker](https://openpo.dev/check): Inspect XRechnung XML or ZUGFeRD PDF with 1-click samples (including prepaid BT-115).
+- [XRechnung 3.0 generator](https://openpo.dev/generate): Generate and round-trip check XRechnung 3.0 XML with field-level error diagnostics.
 - [Workspace demo](https://openpo.dev/dashboard?autostart=demo): Try the purchasing workflow with fictional data.
 - [Finance guide](https://openpo.dev/docs): Invoice intake, holds, general accounting CSV, SEPA XML and hosted storage limits.
-- [Developer guide](https://openpo.dev/developers): Streamable HTTP MCP and source-build instructions for the local bridge and Node SDK.
+- [Developer guide](https://openpo.dev/developers): Zero-database local E-Rechnung CLI & 3-way verifier, stateless HTTP API, Streamable HTTP MCP, and MIT Node SDK.
 - [MCP server](https://api.openpo.dev/v1/mcp): Uses a scoped workspace agent bearer key.
 - [Billing](https://openpo.dev/billing): Plan and subscription information.
 - [Technical data handling](https://openpo.dev/privacy)

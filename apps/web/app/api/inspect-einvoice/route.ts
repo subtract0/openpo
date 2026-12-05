@@ -36,6 +36,7 @@ const XML_SAMPLE_BY_ID: Record<
   (typeof DEMO_EN16931_SAMPLES)[keyof typeof DEMO_EN16931_SAMPLES]
 > = {
   'clean-xrechnung': DEMO_EN16931_SAMPLES.cleanXrechnung,
+  'prepaid-xrechnung': DEMO_EN16931_SAMPLES.prepaidXrechnung,
   'fraud-iban-swap': DEMO_EN16931_SAMPLES.fraudIbanSwap,
   'math-tampered-cii': DEMO_EN16931_SAMPLES.mathTamperedCii,
 };

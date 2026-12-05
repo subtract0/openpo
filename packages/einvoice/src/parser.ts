@@ -113,10 +113,43 @@ function asArray<T>(val: T | T[] | undefined | null): T[] {
   return Array.isArray(val) ? val : [val];
 }
 
+const PREDEFINED_XML_ENTITIES: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+};
+
+/**
+ * Single-pass decoding of ONLY XML 1.0 predefined entities and safe numeric character references.
+ * Keeps `processEntities: false` and the `<!DOCTYPE`/`<!ENTITY` hard block intact (zero XXE risk)
+ * while restoring real-world names like "Müller & Söhne GmbH & Co. KG" and references like "MUSTER-&1".
+ */
+export function decodeXmlEntities(raw: string): string {
+  if (!raw.includes('&')) return raw;
+  return raw.replace(/&(#x[0-9a-fA-F]{1,6}|#\d{1,7}|amp|lt|gt|quot|apos);/g, (match, token: string) => {
+    const named = PREDEFINED_XML_ENTITIES[token];
+    if (named !== undefined) return named;
+    const codePoint = token.startsWith('#x')
+      ? Number.parseInt(token.slice(2), 16)
+      : Number.parseInt(token.slice(1), 10);
+    if (
+      !Number.isFinite(codePoint) ||
+      codePoint > 0x10ffff ||
+      (codePoint >= 0xd800 && codePoint <= 0xdfff) ||
+      (codePoint < 0x20 && codePoint !== 0x09 && codePoint !== 0x0a && codePoint !== 0x0d)
+    ) {
+      return match;
+    }
+    return String.fromCodePoint(codePoint);
+  });
+}
+
 function textVal(node: unknown): string | null {
   if (node === undefined || node === null) return null;
   if (typeof node === 'string') {
-    const s = node.trim();
+    const s = decodeXmlEntities(node).trim();
     return s.length > 0 ? s : null;
   }
   if (typeof node === 'number' || typeof node === 'boolean') return String(node);

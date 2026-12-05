@@ -19,11 +19,14 @@ export function FinanceHome({ locale = 'en' }: { locale?: 'en' | 'de' }) {
                   'OpenPO compares an invoice with the purchase order, recorded receipt and supplier bank details. Finance can see which invoices need a closer look.'}
               </p>
               <div className="mt-7 flex flex-wrap items-center gap-5">
-                <a className="rounded-lg bg-emerald-800 px-5 py-3 text-sm font-semibold text-white hover:bg-emerald-900" href="/check">
+                <a className="rounded-lg bg-emerald-800 px-5 py-3 text-sm font-semibold text-white hover:bg-emerald-900" href={de ? '/check?lang=de' : '/check'}>
                   {de ? 'E-Rechnung prüfen' : 'Check an e-invoice'}
                 </a>
+                <a className="rounded-lg border border-emerald-800 bg-white px-5 py-3 text-sm font-semibold text-emerald-900 hover:bg-emerald-50" href={de ? '/generate?lang=de' : '/generate'}>
+                  {de ? 'XRechnung 3.0 erstellen' : 'Create XRechnung 3.0'}
+                </a>
                 <a className="text-sm font-semibold text-emerald-900 underline underline-offset-4" href="/dashboard?autostart=demo">
-                  {de ? 'Mit Beispieldaten ausprobieren' : 'Explore a demo workspace'}
+                  {de ? 'Demo-Arbeitsbereich' : 'Demo workspace'}
                 </a>
               </div>
             </div>

@@ -117,4 +117,61 @@ describe('Pass 11: Public EN 16931 & IBAN-Fraud Inspector', () => {
     expect(report.poReferenceRaw).toBe('PO-2027-00077');
     expect(JSON.stringify(report)).not.toContain(DEMO_ZUGFERD_SAMPLE_META.expectedIban);
   });
+
+  it('serves POST /api/v1/public/generate-xrechnung with round-trip inspection & field-level 422 diagnostics', async () => {
+    const app = createPublicCheckerRouter();
+
+    const badRes = await app.request('http://localhost/api/v1/public/generate-xrechnung', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        invoiceNumber: '',
+        currency: 'EUR',
+        buyerName: 'Buyer GmbH',
+        sellerName: 'Seller GmbH',
+        sellerVatId: 'DE298765432',
+        sellerIban: 'BAD',
+        lines: [],
+      }),
+    });
+    expect(badRes.status).toBe(422);
+    const badBody = (await badRes.json()) as { ok: boolean; issues: Array<{ field: string }> };
+    expect(badBody.ok).toBe(false);
+    expect(badBody.issues.some((i) => i.field === 'invoiceNumber')).toBe(true);
+    expect(badBody.issues.some((i) => i.field === 'sellerIban')).toBe(true);
+
+    const okRes = await app.request('http://localhost/api/v1/public/generate-xrechnung', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        invoiceNumber: 'MUSTER-002',
+        issueDateIso: '2027-01-18',
+        buyerReference: '991-00042-88',
+        currency: 'EUR',
+        prepaidMinor: '10000',
+        sellerName: 'Müller & Söhne GmbH & Co. KG',
+        sellerVatId: 'DE298765432',
+        sellerIban: 'DE89370400440532013000',
+        sellerContactName: 'Buchhaltung',
+        sellerContactPhone: '+49 30 000000',
+        sellerEmail: 'rechnung@example.test',
+        sellerAddress: { street: 'Musterweg 1', postalCode: '10115', city: 'Berlin', countryCode: 'DE' },
+        buyerName: 'Nordlicht Handel GmbH',
+        buyerEmail: 'einkauf@example.test',
+        buyerAddress: { street: 'Friedrichstr. 100', postalCode: '10117', city: 'Berlin', countryCode: 'DE' },
+        lines: [{ description: 'Schlussrechnung', qtyMicro: '1000000', unitPriceMinor: '10000', vatRateBps: 1900 }],
+      }),
+    });
+    expect(okRes.status).toBe(200);
+    const okBody = (await okRes.json()) as {
+      ok: boolean;
+      totals: { grossFormatted: string; prepaidFormatted: string; duePayableFormatted: string };
+      inspection: { verdict: string };
+    };
+    expect(okBody.ok).toBe(true);
+    expect(okBody.totals.grossFormatted).toBe('119.00');
+    expect(okBody.totals.prepaidFormatted).toBe('100.00');
+    expect(okBody.totals.duePayableFormatted).toBe('19.00');
+    expect(okBody.inspection.verdict).toBe('PASS');
+  });
 });

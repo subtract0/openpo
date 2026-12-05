@@ -1,5 +1,11 @@
 import { Hono } from 'hono';
-import { inspectEn16931Invoice } from '@openpo/einvoice';
+import {
+  buildXRechnungCiiXml,
+  inspectEn16931Invoice,
+  validateXRechnungInput,
+  XRechnungValidationError,
+  type XRechnungPoFlipInput,
+} from '@openpo/einvoice';
 import { createPortalRateLimit } from '../middleware/portal-guard';
 
 const MAX_PUBLIC_UPLOAD_BYTES = 2 * 1024 * 1024; // 2 MB strict cap for public inspector
@@ -105,6 +111,67 @@ export function createPublicCheckerRouter() {
           code: err instanceof Error ? err.message : 'PARSE_ERROR',
         },
         422
+      );
+    }
+  });
+
+  app.use('/api/v1/public/generate-xrechnung', createPortalRateLimit(20, 5 * 60_000));
+
+  app.post('/api/v1/public/generate-xrechnung', async (c) => {
+    try {
+      const body = (await c.req.json()) as XRechnungPoFlipInput;
+      const validation = validateXRechnungInput(body);
+      if (!validation.ok) {
+        return c.json(
+          { ok: false, error: 'XRECHNUNG_VALIDATION_FAILED', issues: validation.issues },
+          422
+        );
+      }
+      const built = buildXRechnungCiiXml(body);
+      const inspection = await inspectEn16931Invoice(
+        new TextEncoder().encode(built.xml),
+        'application/xml',
+        {
+          expectedIban: body.sellerIban,
+          expectedPoNumber: body.poNumber?.trim() || undefined,
+        }
+      );
+      return c.json(
+        {
+          ok: true,
+          filename: built.filename,
+          invoiceTypeCode: built.invoiceTypeCode,
+          xml: built.xml,
+          totals: {
+            netMinor: built.totals.netMinor.toString(),
+            vatMinor: built.totals.vatMinor.toString(),
+            grossMinor: built.totals.grossMinor.toString(),
+            prepaidMinor: built.totals.prepaidMinor.toString(),
+            duePayableMinor: built.totals.duePayableMinor.toString(),
+            netFormatted: built.totals.netFormatted,
+            vatFormatted: built.totals.vatFormatted,
+            grossFormatted: built.totals.grossFormatted,
+            prepaidFormatted: built.totals.prepaidFormatted,
+            duePayableFormatted: built.totals.duePayableFormatted,
+          },
+          inspection,
+        },
+        200
+      );
+    } catch (err) {
+      if (err instanceof XRechnungValidationError) {
+        return c.json(
+          { ok: false, error: 'XRECHNUNG_VALIDATION_FAILED', issues: err.issues },
+          422
+        );
+      }
+      return c.json(
+        {
+          ok: false,
+          error: 'XRECHNUNG_GENERATION_FAILED',
+          code: err instanceof Error ? err.message : 'INVALID_PAYLOAD',
+        },
+        400
       );
     }
   });
