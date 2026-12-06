@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { SiteNav } from '../_components/SiteNav';
 import { SiteFooter } from '../_components/SiteFooter';
+import { buildBrandJsonLd, serializeJsonLd } from '../_lib/brand';
 
 export const metadata: Metadata = {
   title: 'OpenBeleg · Offene technische Prüfstelle für E-Rechnungen (EN 16931)',
@@ -9,8 +10,10 @@ export const metadata: Metadata = {
 };
 
 export default function OpenBelegHomePage() {
+  const jsonLd = serializeJsonLd(buildBrandJsonLd('openbeleg', 'de'));
   return (
     <div lang="de" className="min-h-screen bg-neutral-50 text-neutral-900">
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd }} />
       <SiteNav locale="de" brand="openbeleg" />
 
       <main className="mx-auto max-w-5xl space-y-12 px-5 py-10 sm:px-8">

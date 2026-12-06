@@ -1,11 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import {
+  buildBrandJsonLd,
   detectBrandFromHost,
   getHeaderHost,
   getRobotsForHost,
   getRootMetadataForHost,
   getRouteMetadataForHost,
   getSitemapForHost,
+  serializeJsonLd,
 } from '../app/_lib/brand';
 
 describe('Pass 24 — Dual-Brand Host-Aware Metadata, Robots & Sitemap', () => {
@@ -62,5 +64,21 @@ describe('Pass 24 — Dual-Brand Host-Aware Metadata, Robots & Sitemap', () => {
     expect(poMap).toContain('https://openpo.dev/generate');
     expect(poMap).toContain('https://openpo.dev/trust');
     expect(poMap.every((u) => u.includes('openpo.dev'))).toBe(true);
+  });
+
+  it('builds safe Schema.org WebApplication JSON-LD for both brands without HTML injection', () => {
+    const belegLd = buildBrandJsonLd('openbeleg', 'de');
+    expect(belegLd['@type']).toBe('WebApplication');
+    expect(belegLd.name).toBe('OpenBeleg');
+    expect(belegLd.url).toBe('https://openbeleg.de/');
+    expect(belegLd.isAccessibleForFree).toBe(true);
+
+    const poLd = buildBrandJsonLd('openpo', 'en');
+    expect(poLd.name).toBe('OpenPO');
+    expect(poLd.url).toBe('https://openpo.dev/');
+
+    const escaped = serializeJsonLd({ test: '</script><script>alert(1)</script>' });
+    expect(escaped).not.toContain('</script>');
+    expect(escaped).toContain('\\u003c/script>');
   });
 });

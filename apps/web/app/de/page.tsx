@@ -1,4 +1,5 @@
 import { FinanceHome } from '../_components/FinanceHome';
+import { buildBrandJsonLd, serializeJsonLd } from '../_lib/brand';
 
 export const metadata = {
   title: 'Rechnungsabweichungen vor dem Zahllauf erkennen | OpenPO',
@@ -7,5 +8,11 @@ export const metadata = {
 };
 
 export default function GermanHomePage() {
-  return <FinanceHome locale="de" />;
+  const jsonLd = serializeJsonLd(buildBrandJsonLd('openpo', 'de'));
+  return (
+    <>
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd }} />
+      <FinanceHome locale="de" />
+    </>
+  );
 }

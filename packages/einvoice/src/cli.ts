@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 /**
- * Zero-database local OpenPO E-Rechnung CLI.
+ * Zero-database local OpenPO / OpenBeleg E-Rechnung CLI.
  * Commands:
  *   check <invoice.xml|pdf> [--iban ...] [--po ...] [--net ...]
  *   verify <invoice.xml|pdf> [--context context.json]
  *   verify-batch <folder> [--context batch.json] [--html report.html] [--lang de|en]
- *   generate <input.json> [--out out.xml] [--pdf out.pdf] [--lang de|en]
+ *   verify-receipt <receipt.json|pruefbericht.pdf> [--key pub.pem | --jwks jwks.json|url | --online]
+ *   generate <input.json> [--out out.xml] [--pdf out.pdf] [--lang de|en] [--brand openpo|openbeleg]
  */
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -22,14 +23,42 @@ import {
   verifyInvoiceBatchLocally,
   type LocalBatchVerifyContext,
 } from './batch';
+import {
+  verifyVerificationReceipt,
+  type OpenBelegJwksDocument,
+  type OpenBelegVerificationReceipt,
+  type VerificationBrand,
+} from './receipt';
+import { extractEmbeddedReceiptFromPdf } from './receipt-pdf';
 
 function readFlag(args: string[], flag: string): string | undefined {
   const idx = args.indexOf(flag);
   return idx >= 0 && idx + 1 < args.length ? args[idx + 1] : undefined;
 }
 
+function hasFlag(args: string[], flag: string): boolean {
+  return args.includes(flag);
+}
+
 function guessMime(filePath: string): string {
   return filePath.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'application/xml';
+}
+
+const PINNED_OFFICIAL_JWKS: Record<VerificationBrand, string> = {
+  openbeleg: 'https://openbeleg.de/.well-known/openbeleg-jwks.json',
+  openpo: 'https://openpo.dev/.well-known/openbeleg-jwks.json',
+};
+
+async function loadJwksFromSource(source: string): Promise<OpenBelegJwksDocument> {
+  if (/^https:\/\//i.test(source)) {
+    const res = await fetch(source, { headers: { accept: 'application/jwk-set+json, application/json' } });
+    if (!res.ok) {
+      throw new Error(`JWKS_FETCH_FAILED_HTTP_${res.status}`);
+    }
+    return (await res.json()) as OpenBelegJwksDocument;
+  }
+  const raw = await readFile(source, 'utf8');
+  return JSON.parse(raw) as OpenBelegJwksDocument;
 }
 
 async function main(): Promise<void> {
@@ -39,13 +68,14 @@ async function main(): Promise<void> {
   if (!cmd || cmd === '--help' || cmd === '-h') {
     console.log(
       [
-        'openpo-einvoice — local EN 16931 / XRechnung 3.0 & ZUGFeRD checker, 3-way verifier, batch auditor & generator (no database required)',
+        'openpo-einvoice — local EN 16931 / XRechnung 3.0 & ZUGFeRD checker, 3-way verifier, receipt verifier & generator (no database required)',
         '',
         'Usage:',
         '  check <invoice.xml|pdf> [--iban IBAN] [--po PO-NO] [--net 1000.00]',
         '  verify <invoice.xml|pdf> [--context reference.json]',
         '  verify-batch <folder> [--context batch.json] [--html report.html] [--lang de|en]',
-        '  generate <invoice.json> [--out invoice.xml] [--pdf invoice.pdf] [--lang de|en]',
+        '  verify-receipt <receipt.json|pruefbericht.pdf> [--key pub.pem | --jwks file.json|https://... | --online]',
+        '  generate <invoice.json> [--out invoice.xml] [--pdf invoice.pdf] [--lang de|en] [--brand openpo|openbeleg]',
       ].join('\n')
     );
     return;
@@ -124,6 +154,79 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (cmd === 'verify-receipt') {
+    const rawBytes = new Uint8Array(await readFile(inputPath));
+    const isPdf =
+      inputPath.toLowerCase().endsWith('.pdf') ||
+      (rawBytes.length >= 5 && new TextDecoder('ascii').decode(rawBytes.subarray(0, 5)) === '%PDF-');
+
+    let candidate: Partial<OpenBelegVerificationReceipt> | null = null;
+    const source: 'pdf_attachment' | 'json' = isPdf ? 'pdf_attachment' : 'json';
+
+    if (isPdf) {
+      candidate = await extractEmbeddedReceiptFromPdf(rawBytes);
+      if (!candidate) {
+        console.log(
+          JSON.stringify({ valid: false, source, reason: 'NO_EMBEDDED_RECEIPT_IN_PDF' }, null, 2)
+        );
+        process.exitCode = 2;
+        return;
+      }
+    } else {
+      try {
+        candidate = JSON.parse(new TextDecoder('utf-8').decode(rawBytes)) as Partial<OpenBelegVerificationReceipt>;
+      } catch {
+        console.log(
+          JSON.stringify({ valid: false, source, reason: 'INVALID_JSON_SYNTAX' }, null, 2)
+        );
+        process.exitCode = 2;
+        return;
+      }
+    }
+
+    const keyPath = readFlag(args, '--key');
+    const jwksSource = readFlag(args, '--jwks');
+    const online = hasFlag(args, '--online');
+
+    if (!keyPath && !jwksSource && !online) {
+      console.log(
+        JSON.stringify(
+          {
+            valid: false,
+            source,
+            reason: 'MISSING_TRUST_ANCHOR',
+            hint: 'Provide --key <pub.pem>, --jwks <file.json|https://...>, or --online (uses pinned openbeleg.de / openpo.dev JWKS).',
+          },
+          null,
+          2
+        )
+      );
+      process.exitCode = 1;
+      return;
+    }
+
+    let verifierKey: string | OpenBelegJwksDocument;
+    let trustSource: string;
+    if (keyPath) {
+      verifierKey = await readFile(keyPath, 'utf8');
+      trustSource = `pem:${keyPath}`;
+    } else if (jwksSource) {
+      verifierKey = await loadJwksFromSource(jwksSource);
+      trustSource = `jwks:${jwksSource}`;
+    } else {
+      // Security invariant: --online strictly uses pinned official JWKS hosts, never an untrusted receipt.jwksUrl
+      const brand: VerificationBrand = candidate.brand === 'openpo' ? 'openpo' : 'openbeleg';
+      const pinnedUrl = PINNED_OFFICIAL_JWKS[brand];
+      verifierKey = await loadJwksFromSource(pinnedUrl);
+      trustSource = `pinned:${pinnedUrl}`;
+    }
+
+    const result = verifyVerificationReceipt(candidate, verifierKey);
+    console.log(JSON.stringify({ ...result, source, trustSource }, null, 2));
+    if (!result.valid) process.exitCode = 2;
+    return;
+  }
+
   if (cmd === 'generate') {
     const raw = JSON.parse(await readFile(inputPath, 'utf8')) as XRechnungPoFlipInput;
     const validation = validateXRechnungInput(raw);
@@ -135,9 +238,11 @@ async function main(): Promise<void> {
     const outPath = readFlag(args, '--out');
     const pdfPath = readFlag(args, '--pdf');
     const lang = readFlag(args, '--lang') === 'en' ? 'en' : 'de';
+    const brandArg = readFlag(args, '--brand');
+    const brand: VerificationBrand = brandArg === 'openbeleg' ? 'openbeleg' : 'openpo';
 
     if (pdfPath) {
-      const hybrid = await buildZugferdHybridPdf(raw, { locale: lang });
+      const hybrid = await buildZugferdHybridPdf(raw, { locale: lang, brand });
       await writeFile(pdfPath, hybrid.pdfBytes);
       if (outPath) await writeFile(outPath, hybrid.xml, 'utf8');
       console.log(
@@ -148,6 +253,7 @@ async function main(): Promise<void> {
             outPath: outPath ?? null,
             filename: hybrid.filename,
             invoiceTypeCode: hybrid.invoiceTypeCode,
+            brand,
             totals: {
               netFormatted: hybrid.totals.netFormatted,
               vatFormatted: hybrid.totals.vatFormatted,
@@ -191,7 +297,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  console.error(`Unknown command "${cmd}". Use check, verify, verify-batch, or generate.`);
+  console.error(`Unknown command "${cmd}". Use check, verify, verify-batch, verify-receipt, or generate.`);
   process.exitCode = 1;
 }
 

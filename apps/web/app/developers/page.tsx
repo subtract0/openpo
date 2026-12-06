@@ -23,7 +23,7 @@ pnpm install --frozen-lockfile
 pnpm --filter @openpo/einvoice build
 node packages/einvoice/dist/cli.js --help`}</code></pre>
         <p>
-          Available commands: <code>check &lt;invoice.xml|pdf&gt;</code>, <code>verify &lt;invoice.xml|pdf&gt; --context reference.json</code> (single-invoice 3-way match returning exact BT-115 payable amount), <code>verify-batch &lt;folder&gt; --context batch.json --html report.html</code> (folder audit + standalone HTML report), and <code>generate &lt;invoice.json&gt; --out invoice.xml --pdf invoice.pdf</code> (XRechnung 3.0 XML + ZUGFeRD Hybrid PDF with Types 380, 381, and 384). You can also import <code>verifyInvoiceLocally</code>, <code>verifyInvoiceBatchLocally</code>, <code>buildZugferdHybridPdf</code>, <code>validateXRechnungInput</code>, and <code>buildXRechnungCiiXml</code> directly from <code>packages/einvoice/dist/index.js</code>.
+          Available commands: <code>check &lt;invoice.xml|pdf&gt;</code>, <code>verify &lt;invoice.xml|pdf&gt; --context reference.json</code> (single-invoice 3-way match returning exact BT-115 payable amount), <code>verify-batch &lt;folder&gt; --context batch.json --html report.html</code> (folder audit + standalone HTML report), <code>verify-receipt &lt;receipt.json|pruefbericht.pdf&gt; --jwks jwks.json</code> (offline or pinned <code>--online</code> Ed25519 receipt verification), and <code>generate &lt;invoice.json&gt; --out invoice.xml --pdf invoice.pdf [--brand openpo|openbeleg]</code> (XRechnung 3.0 XML + ZUGFeRD Hybrid PDF with Types 380, 381, and 384). You can also import <code>verifyInvoiceLocally</code>, <code>verifyInvoiceBatchLocally</code>, <code>buildZugferdHybridPdf</code>, <code>buildVerificationReportPdf</code>, <code>verifyVerificationReceipt</code>, <code>extractEmbeddedReceiptFromPdf</code>, <code>validateXRechnungInput</code>, and <code>buildXRechnungCiiXml</code> directly from <code>packages/einvoice/dist/index.js</code>.
         </p>
       </section>
       <section>
@@ -41,9 +41,15 @@ curl -sS -X POST https://api.openpo.dev/api/v1/public/generate-xrechnung \\
 
 # Generate a readable ZUGFeRD Hybrid PDF (with embedded factur-x.xml)
 curl -sS -X POST https://api.openpo.dev/api/v1/public/generate-xrechnung \\
-  -H "content-type: application/json" -d '{"format":"zugferd_pdf", ...}' -o invoice-zugferd.pdf`}</code></pre>
+  -H "content-type: application/json" -d '{"format":"zugferd_pdf", ...}' -o invoice-zugferd.pdf
+
+# Inspect + receive an Ed25519 receipt, render a printable PDF report, and verify offline via CLI
+curl -sS -X POST https://openbeleg.de/api/inspect-einvoice -F "file=@invoice-zugferd.pdf" > inspected.json
+jq '{receipt, checks, locale: "de"}' inspected.json | curl -sS -X POST https://openbeleg.de/api/receipt-pdf \\
+  -H "content-type: application/json" -d @- -o pruefbericht.pdf
+node packages/einvoice/dist/cli.js verify-receipt pruefbericht.pdf --online`}</code></pre>
         <p>
-          Missing or invalid input fields return HTTP 422 with exact field paths and EN 16931 / XRechnung rule codes. You can also try the interactive generator at <a href="/generate">/generate</a>.
+          Public Ed25519 verification keys are published at <a href="/.well-known/openbeleg-jwks.json">/.well-known/openbeleg-jwks.json</a>. Missing or invalid input fields return HTTP 422 with exact field paths and EN 16931 / XRechnung rule codes. You can also try the interactive generator at <a href="/generate">/generate</a>.
         </p>
       </section>
       <section>

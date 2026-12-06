@@ -274,3 +274,79 @@ export function getSitemapForHost(rawHost: string | null | undefined): MetadataR
     '/impressum',
   ].map((path) => ({ url: `https://openpo.dev${path}` }));
 }
+
+export function buildBrandJsonLd(
+  brand: VerificationBrand,
+  locale: 'de' | 'en' = brand === 'openbeleg' ? 'de' : 'en'
+): Record<string, unknown> {
+  if (brand === 'openbeleg') {
+    return {
+      '@context': 'https://schema.org',
+      '@type': 'WebApplication',
+      name: 'OpenBeleg',
+      alternateName: 'OpenBeleg · Offene technische Prüfstelle für E-Rechnungen',
+      url: 'https://openbeleg.de/',
+      inLanguage: 'de',
+      applicationCategory: 'BusinessApplication',
+      operatingSystem: 'Web',
+      isAccessibleForFree: true,
+      offers: {
+        '@type': 'Offer',
+        price: '0',
+        priceCurrency: 'EUR',
+      },
+      description:
+        'Offene technische Prüfstelle für XRechnung 3.0.2 und ZUGFeRD 2.4/2.5 nach EN 16931 mit kryptografischem Ed25519-Prüfnachweis, druckbarem PDF-Prüfbericht samt QR-Code und Goldsiegel — ohne Login, ohne Dateispeicherung.',
+      featureList: [
+        'EN 16931 / XRechnung 3.0.2 & ZUGFeRD 2.4/2.5 Prüfung',
+        'Ed25519-signierter Prüfnachweis (openbeleg.receipt.v1)',
+        'Druckbarer PDF-Prüfbericht mit QR-Code & eingebettetem JSON',
+        'Mehrseitiger ZUGFeRD-Hybrid-PDF- & XRechnung-Generator mit BR-DE-18 Skonto',
+        'Stapelprüfung bis 15 Rechnungen mit HTML-Bericht',
+      ],
+      codeRepository: 'https://github.com/subtract0/openpo',
+      license: 'https://www.gnu.org/licenses/agpl-3.0.html',
+      sameAs: ['https://openpo.dev', 'https://github.com/subtract0/openpo'],
+    };
+  }
+
+  const de = locale === 'de';
+  return {
+    '@context': 'https://schema.org',
+    '@type': 'WebApplication',
+    name: 'OpenPO',
+    url: de ? 'https://openpo.dev/de' : 'https://openpo.dev/',
+    inLanguage: de ? 'de' : 'en',
+    applicationCategory: 'BusinessApplication',
+    operatingSystem: 'Web',
+    isAccessibleForFree: true,
+    offers: {
+      '@type': 'Offer',
+      price: '0',
+      priceCurrency: 'EUR',
+    },
+    description: de
+      ? 'Deterministische E-Rechnungsprüfung (XRechnung 3.0.2, ZUGFeRD), 3-Wege-PO-Abgleich, 4-Augen-IBAN-Schutz und DATEV EXTF v700 Export.'
+      : 'Deterministic EN 16931 / XRechnung 3.0.2 & ZUGFeRD invoice checker, 3-way PO matching, 4-eyes supplier IBAN protection, and DATEV EXTF v700 export.',
+    featureList: de
+      ? [
+          'EN 16931 / XRechnung 3.0.2 & ZUGFeRD Prüfung mit Ed25519-Prüfnachweis',
+          '3-Wege-Abgleich gegen Bestellung, Wareneingang & Lieferanten-IBAN',
+          'DATEV EXTF v700 Buchungsstapel (SKR03/SKR04)',
+          'Open-Source-CLI (@openpo/einvoice) & MCP-Anbindung',
+        ]
+      : [
+          'EN 16931 / XRechnung 3.0.2 & ZUGFeRD verification with Ed25519 receipts',
+          '3-way matching against purchase orders, goods receipts, and supplier IBANs',
+          'DATEV EXTF v700 accounting export (SKR03/SKR04)',
+          'Zero-database open-source CLI (@openpo/einvoice) & MCP server',
+        ],
+    codeRepository: 'https://github.com/subtract0/openpo',
+    license: 'https://www.gnu.org/licenses/agpl-3.0.html',
+    sameAs: ['https://openbeleg.de', 'https://github.com/subtract0/openpo'],
+  };
+}
+
+export function serializeJsonLd(data: Record<string, unknown>): string {
+  return JSON.stringify(data).replace(/</g, '\\u003c');
+}
