@@ -463,7 +463,7 @@ export const exportBatches = pgTable(
     workspaceId: uuid('workspace_id')
       .notNull()
       .references(() => workspaces.id, { onDelete: 'cascade' }),
-    exportKind: text('export_kind').notNull(), // accounting_csv | accounting_json | sepa_pain001
+    exportKind: text('export_kind').notNull(), // accounting_csv | accounting_json | datev_extf_v700 | sepa_pain001
     itemCount: integer('item_count').notNull(),
     totalAmountMinor: minor('total_amount_minor').notNull().default(0n),
     currency: char('currency', { length: 3 }).notNull().default('EUR'),
@@ -489,7 +489,7 @@ export const exportBatchItems = pgTable(
     invoiceId: uuid('invoice_id')
       .notNull()
       .references(() => inboundInvoices.id, { onDelete: 'cascade' }),
-    exportKind: text('export_kind').notNull(), // accounting_csv | accounting_json | sepa_pain001
+    exportKind: text('export_kind').notNull(), // accounting_csv | accounting_json | datev_extf_v700 | sepa_pain001
     amountMinor: minor('amount_minor').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
