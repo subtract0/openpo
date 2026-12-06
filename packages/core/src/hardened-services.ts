@@ -4,6 +4,7 @@ import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import * as schema from '@openpo/db';
 import {
   buildDatevExtfV700Buchungsstapel,
+  encodeWindows1252,
   type DatevExtfOptions,
 } from './datev-extf';
 
@@ -339,7 +340,9 @@ export async function exportApprovedVouchersAtomic(
       : isCsv
         ? 'accounting_csv'
         : 'accounting_json';
-    const payloadSha256 = crypto.createHash('sha256').update(payloadText, 'utf8').digest('hex');
+    const payloadSha256 = isExtf
+      ? crypto.createHash('sha256').update(encodeWindows1252(payloadText)).digest('hex')
+      : crypto.createHash('sha256').update(payloadText, 'utf8').digest('hex');
     const dateStamp = new Date().toISOString().slice(0, 10);
     const filename = isExtf
       ? `EXTF_OpenPO_Buchungsstapel_${dateStamp}_${payloadSha256.slice(0, 8)}.csv`
@@ -398,7 +401,7 @@ export async function exportApprovedVouchersAtomic(
     return {
       batchId: batch.id,
       count: records.length,
-      payload: isCsv ? payloadText : records,
+      payload: isCsv || isExtf ? payloadText : records,
       filename,
       sha256: payloadSha256,
     };

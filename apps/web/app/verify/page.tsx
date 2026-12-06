@@ -224,6 +224,29 @@ export default function VerifyInvoiceSealPage() {
               </div>
             </div>
 
+            {report.verdict === 'PASS' && !report.fraudRisk && (!hashChecked || hashMatches) && (
+              <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-amber-300 bg-amber-50/80 p-5 text-xs text-neutral-900">
+                <div className="space-y-0.5">
+                  <div className="font-semibold text-neutral-950">
+                    {de
+                      ? 'Beleg geprüft — eigene kostenlose ZUGFeRD-Rechnung in 30 Sekunden erstellen'
+                      : 'Invoice verified — create your own free ZUGFeRD invoice in 30 seconds'}
+                  </div>
+                  <p className="text-neutral-700">
+                    {de
+                      ? 'Inklusive XRechnung 3.0 XML, Skonto (BR-DE-18), goldenem Prüfsiegel und SHA-256-Nachweis — ohne Login, ohne Speicherung.'
+                      : 'Includes XRechnung 3.0 XML, BR-DE-18 Skonto, golden verification seal, and SHA-256 fingerprint — no login, zero storage.'}
+                  </p>
+                </div>
+                <a
+                  href={de ? '/generate?lang=de' : '/generate'}
+                  className="shrink-0 rounded-lg bg-emerald-800 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-900"
+                >
+                  {de ? 'Kostenlos erstellen →' : 'Create free invoice →'}
+                </a>
+              </div>
+            )}
+
             <div className="rounded-xl border bg-white p-5 shadow-sm">
               <h3 className="text-xs font-semibold uppercase tracking-wide text-neutral-700">
                 {de ? 'Einzelprüfungen' : 'Individual checks'}
@@ -240,15 +263,14 @@ export default function VerifyInvoiceSealPage() {
               </ul>
             </div>
 
-            <div className="rounded-xl border border-amber-300 bg-amber-50/70 p-5 text-xs text-neutral-800">
-              <strong>{de ? 'Selbst E-Rechnungen nach 2027-Standard ausstellen?' : 'Need to issue 2027-ready e-invoices yourself?'}</strong>{' '}
-              {de ? 'Erstellen Sie kostenlose XRechnungen und ZUGFeRD-PDFs im Browser oder integrieren Sie unsere Open-Source-CLI.' : 'Create free XRechnung XML and ZUGFeRD Hybrid PDFs in the browser or integrate our open-source CLI.'}{' '}
-              <a href={de ? '/generate?lang=de' : '/generate'} className="font-semibold text-emerald-800 underline">
-                {de ? 'Jetzt kostenlos erstellen →' : 'Generate free now →'}
-              </a>{' '}
-              ·{' '}
+            <div className="rounded-xl border border-neutral-200 bg-white p-4 text-xs text-neutral-700">
+              {de ? 'Prüfregeln, Grenzen und White-Label-Optionen offen einsehen:' : 'Inspect open verification criteria, scope limits, and white-label options:'}{' '}
               <a href={de ? '/trust?lang=de' : '/trust'} className="font-semibold text-emerald-800 underline">
                 {de ? 'Prüfkriterien & Siegel →' : 'Criteria & Seal →'}
+              </a>{' '}
+              ·{' '}
+              <a href={de ? '/generate?lang=de' : '/generate'} className="font-semibold text-emerald-800 underline">
+                {de ? 'Eigene E-Rechnung erstellen →' : 'Generate e-invoice →'}
               </a>
             </div>
           </section>

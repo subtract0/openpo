@@ -258,4 +258,150 @@ describe('Pass 21 — 4-eyes vendor IBAN rotation guard', () => {
     expect(state.vendor.ibanVersion).toBe(2);
     expect(state.auditEvents.some((e) => e.action === 'vendor.iban_rotated')).toBe(true);
   });
+
+  it('surfaces active 4-eyes pending IBAN proposals in GET /api/v1/finance/overview without leaking raw IBAN', async () => {
+    const actorRef = { id: 'admin-1' };
+    const proposedHash = sha256Iban(IBAN_NEW);
+    const vendor = {
+      id: 'vendor-3',
+      workspaceId: 'ws-1',
+      legalName: 'Alpenwerk GmbH',
+      vatId: 'DE298765432',
+      status: 'approved',
+      paymentTermsDays: 30,
+      portalEmail: 'ap@alpenwerk.example',
+      ibanVersion: 1,
+      hasVerifiedIban: true,
+      createdAt: new Date(),
+    };
+    const keys = [
+      { id: 'admin-1', keyPrefix: 'opo_admin_1', agentId: 'finance-owner', requesterType: 'human', role: 'owner', scopes: ['mcp:admin'], revokedAt: null, lastUsedAt: null, createdAt: new Date() },
+      { id: 'admin-2', keyPrefix: 'opo_admin_2', agentId: 'cfo-backup', requesterType: 'human', role: 'finance_admin', scopes: ['mcp:admin'], revokedAt: null, lastUsedAt: null, createdAt: new Date() },
+    ];
+    const proposals = [
+      {
+        id: 101n,
+        actorId: 'admin-1',
+        targetId: 'vendor-3',
+        reason: 'Phone callback verified',
+        metadataJson: {
+          legalName: 'Alpenwerk GmbH',
+          newIbanHashPrefix: proposedHash.slice(0, 12),
+          newIbanHash: proposedHash,
+          baseIbanVersion: 1,
+        },
+        createdAt: new Date(),
+      },
+      {
+        // Stale proposal from older ibanVersion=0 must be filtered out
+        id: 99n,
+        actorId: 'admin-2',
+        targetId: 'vendor-3',
+        reason: 'Old version',
+        metadataJson: {
+          legalName: 'Alpenwerk GmbH',
+          newIbanHashPrefix: '000000000000',
+          newIbanHash: '0'.repeat(64),
+          baseIbanVersion: 0,
+        },
+        createdAt: new Date(),
+      },
+    ];
+
+    let auditSelectCount = 0;
+    const mockOverviewDb: any = {
+      query: {
+        workspaces: {
+          findFirst: async () => ({
+            id: 'ws-1',
+            name: 'Overview Test GmbH',
+            planTier: 'growth',
+            baseCurrency: 'EUR',
+            timezone: 'Europe/Berlin',
+            isDemo: false,
+            expiresAt: null,
+            autoApproveMaxMinor: 25000n,
+          }),
+        },
+      },
+      select(cols?: any) {
+        let tbl: unknown = null;
+        const ch: any = {
+          from(t: unknown) {
+            tbl = t;
+            return ch;
+          },
+          leftJoin() {
+            return ch;
+          },
+          innerJoin() {
+            return ch;
+          },
+          where() {
+            return ch;
+          },
+          orderBy() {
+            return ch;
+          },
+          limit() {
+            return ch;
+          },
+          then(resolve: any, reject: any) {
+            if (tbl === schema.vendors) return Promise.resolve([vendor]).then(resolve, reject);
+            if (tbl === schema.apiKeys) return Promise.resolve(keys).then(resolve, reject);
+            if (tbl === schema.inboundInvoices && cols && 'count' in cols) {
+              return Promise.resolve([{ count: 3 }]).then(resolve, reject);
+            }
+            if (tbl === schema.auditEvents) {
+              auditSelectCount += 1;
+              if (cols && 'metadataJson' in cols) {
+                return Promise.resolve(proposals).then(resolve, reject);
+              }
+              return Promise.resolve([]).then(resolve, reject);
+            }
+            return Promise.resolve([]).then(resolve, reject);
+          },
+        };
+        return ch;
+      },
+      transaction(fn: any) {
+        return fn(mockOverviewDb);
+      },
+    };
+
+    const router = createFinanceAdminRouter({
+      db: mockOverviewDb,
+      masterKeyHex: MASTER_KEY,
+      authenticateHuman: async (): Promise<HumanAdminPrincipal> => ({
+        workspaceId: 'ws-1',
+        userId: actorRef.id,
+        role: 'owner',
+      }),
+    });
+
+    // Admin 1 sees their own proposal with canConfirm=false
+    const res1 = await router.request('/api/v1/finance/overview', {
+      headers: { authorization: 'Bearer a1' },
+    });
+    expect(res1.status).toBe(200);
+    const ov1 = await res1.json();
+    expect(ov1.activeAdminCount).toBe(2);
+    expect(ov1.readyForAccountingExportCount).toBe(3);
+    expect(ov1.pendingIbanChanges).toHaveLength(1);
+    expect(ov1.pendingIbanChanges[0].proposedByLabel).toBe('finance-owner');
+    expect(ov1.pendingIbanChanges[0].newIbanHashPrefix).toBe(proposedHash.slice(0, 12));
+    expect(ov1.pendingIbanChanges[0].canConfirm).toBe(false);
+    expect(JSON.stringify(ov1.pendingIbanChanges)).not.toContain(IBAN_NEW);
+    expect(JSON.stringify(ov1.pendingIbanChanges)).not.toContain(proposedHash);
+
+    // Admin 2 sees the same pending proposal with canConfirm=true
+    actorRef.id = 'admin-2';
+    const res2 = await router.request('/api/v1/finance/overview', {
+      headers: { authorization: 'Bearer a2' },
+    });
+    const ov2 = await res2.json();
+    expect(ov2.pendingIbanChanges).toHaveLength(1);
+    expect(ov2.pendingIbanChanges[0].canConfirm).toBe(true);
+    expect(auditSelectCount).toBeGreaterThanOrEqual(2);
+  });
 });

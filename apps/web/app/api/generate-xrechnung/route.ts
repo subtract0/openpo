@@ -71,6 +71,8 @@ export async function POST(req: NextRequest) {
         headers: {
           'content-type': 'application/pdf',
           'content-disposition': `attachment; filename="${hybrid.filename}"`,
+          'x-openpo-xml-sha256': hybrid.xmlSha256,
+          'x-openpo-page-count': String(hybrid.pageCount),
           'cache-control': 'no-store',
         },
       });
@@ -92,6 +94,7 @@ export async function POST(req: NextRequest) {
         filename: built.filename,
         invoiceTypeCode: built.invoiceTypeCode,
         xml: built.xml,
+        xmlSha256: inspection.rawXmlSha256,
         totals: {
           netMinor: built.totals.netMinor.toString(),
           vatMinor: built.totals.vatMinor.toString(),

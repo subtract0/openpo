@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
 import {
   buildXRechnungCiiXml,
+  computeSkontoAmounts,
   formatMicroQty,
   formatMinorDecimal,
   type OutgoingDocumentType,
@@ -21,6 +22,7 @@ export interface ZugferdHybridPdfResult {
   xml: string;
   xmlSha256: string;
   invoiceTypeCode: OutgoingDocumentType;
+  pageCount: number;
   totals: XRechnungPoFlipResult['totals'];
 }
 
@@ -180,7 +182,9 @@ export async function buildZugferdHybridPdf(
   pdf.setSubject(toWinAnsiSafe('EN 16931 / ZUGFeRD Hybrid E-Invoice (factur-x.xml embedded)'));
   pdf.setCreator('OpenPO (@openpo/einvoice)');
 
-  const page = pdf.addPage([595.28, 841.89]); // A4 portrait
+  const pages: PDFPage[] = [];
+  let page = pdf.addPage([595.28, 841.89]); // A4 portrait
+  pages.push(page);
   const font = await pdf.embedFont(StandardFonts.Helvetica);
   const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
 
@@ -192,6 +196,35 @@ export async function buildZugferdHybridPdf(
   let y = 790;
   const left = 48;
   const right = 547;
+
+  const drawLineTableHeader = (target: PDFPage, startY: number): number => {
+    target.drawText(de ? 'Pos' : 'Line', { x: left, y: startY, size: 8.5, font: bold, color: muted });
+    target.drawText(de ? 'Beschreibung' : 'Description', { x: left + 30, y: startY, size: 8.5, font: bold, color: muted });
+    target.drawText(de ? 'Menge' : 'Qty', { x: 325, y: startY, size: 8.5, font: bold, color: muted });
+    target.drawText(de ? 'Einzel' : 'Unit', { x: 385, y: startY, size: 8.5, font: bold, color: muted });
+    target.drawText(de ? 'USt' : 'VAT', { x: 445, y: startY, size: 8.5, font: bold, color: muted });
+    target.drawText(de ? 'Netto' : 'Net', { x: 492, y: startY, size: 8.5, font: bold, color: muted });
+    const ruleY = startY - 8;
+    target.drawLine({ start: { x: left, y: ruleY }, end: { x: right, y: ruleY }, thickness: 0.75, color: rule });
+    return ruleY - 14;
+  };
+
+  const addContinuationPage = (includeTableHeader: boolean): void => {
+    page = pdf.addPage([595.28, 841.89]);
+    pages.push(page);
+    const contTitle = `${docTitle(built.invoiceTypeCode, de)} #${input.invoiceNumber.trim()} (${de ? 'Fortsetzung' : 'continued'})`;
+    page.drawText(toWinAnsiSafe(contTitle), { x: left, y: 796, size: 11, font: bold, color: accent });
+    const dateTag = toWinAnsiSafe(`${de ? 'Datum' : 'Date'}: ${issueDate}`);
+    page.drawText(dateTag, {
+      x: right - font.widthOfTextAtSize(dateTag, 8.5),
+      y: 797,
+      size: 8.5,
+      font,
+      color: muted,
+    });
+    page.drawLine({ start: { x: left, y: 786 }, end: { x: right, y: 786 }, thickness: 0.75, color: rule });
+    y = includeTableHeader ? drawLineTableHeader(page, 768) : 764;
+  };
 
   // Header
   page.drawText(toWinAnsiSafe(docTitle(built.invoiceTypeCode, de)), {
@@ -273,23 +306,17 @@ export async function buildZugferdHybridPdf(
   y -= 18;
 
   // Line items header
-  page.drawText(de ? 'Pos' : 'Line', { x: left, y, size: 8.5, font: bold, color: muted });
-  page.drawText(de ? 'Beschreibung' : 'Description', { x: left + 30, y, size: 8.5, font: bold, color: muted });
-  page.drawText(de ? 'Menge' : 'Qty', { x: 325, y, size: 8.5, font: bold, color: muted });
-  page.drawText(de ? 'Einzel' : 'Unit', { x: 385, y, size: 8.5, font: bold, color: muted });
-  page.drawText(de ? 'USt' : 'VAT', { x: 445, y, size: 8.5, font: bold, color: muted });
-  page.drawText(de ? 'Netto' : 'Net', { x: 492, y, size: 8.5, font: bold, color: muted });
-  y -= 8;
-  page.drawLine({ start: { x: left, y }, end: { x: right, y }, thickness: 0.75, color: rule });
-  y -= 14;
+  y = drawLineTableHeader(page, y);
 
   const descMaxWidth = 236;
-  let renderedCount = 0;
+  const lineBottomFloor = 72;
   for (let i = 0; i < input.lines.length; i++) {
     const line = input.lines[i];
     const descLines = wrapTextLines(line.description, font, 9, descMaxWidth, 2);
     const rowHeight = descLines.length > 1 ? 26 : 15;
-    if (y - rowHeight < 285) break;
+    if (y - rowHeight < lineBottomFloor) {
+      addContinuationPage(true);
+    }
 
     const qtyMicro = typeof line.qtyMicro === 'bigint' ? line.qtyMicro : BigInt(line.qtyMicro);
     const priceMinor = typeof line.unitPriceMinor === 'bigint' ? line.unitPriceMinor : BigInt(line.unitPriceMinor);
@@ -306,20 +333,7 @@ export async function buildZugferdHybridPdf(
     page.drawText(`${vatPct}%`, { x: 445, y, size: 9, font, color: ink });
     page.drawText(formatMinorDecimal(lineNetMinor), { x: 492, y, size: 9, font: bold, color: ink });
     y -= rowHeight;
-    renderedCount += 1;
   }
-
-  if (input.lines.length > renderedCount) {
-    page.drawText(
-      toWinAnsiSafe(`+ ${input.lines.length - renderedCount} ${de ? 'weitere Positionen in factur-x.xml' : 'more lines in factur-x.xml'}`),
-      { x: left + 30, y, size: 8.5, font, color: muted }
-    );
-    y -= 15;
-  }
-
-  y -= 10;
-  page.drawLine({ start: { x: 320, y }, end: { x: right, y }, thickness: 1, color: rule });
-  y -= 18;
 
   const summaryRows: Array<[string, string, boolean]> = [
     [de ? 'Summe Netto (BT-109)' : 'Net Total (BT-109)', `${built.totals.netFormatted} ${currency}`, false],
@@ -339,6 +353,17 @@ export async function buildZugferdHybridPdf(
     true,
   ]);
 
+  const hasSkonto = input.skontoDays !== undefined && input.skontoPercent !== undefined;
+  const totalsBlockHeight = 28 + (summaryRows.length - 1) * 15 + 20;
+  const paymentAndSealFloor = hasSkonto ? 156 : 140;
+  if (y - totalsBlockHeight < paymentAndSealFloor) {
+    addContinuationPage(false);
+  }
+
+  y -= 10;
+  page.drawLine({ start: { x: 320, y }, end: { x: right, y }, thickness: 1, color: rule });
+  y -= 18;
+
   for (const [label, value, highlight] of summaryRows) {
     const f = highlight ? bold : font;
     const sz = highlight ? 11 : 9.5;
@@ -348,8 +373,8 @@ export async function buildZugferdHybridPdf(
     y -= highlight ? 20 : 15;
   }
 
-  // Payment instructions block
-  const payY = Math.max(Math.min(y - 14, 170), 118);
+  // Payment instructions & optional Skonto block (guaranteed above footer seal)
+  const payY = Math.max(Math.min(y - 16, hasSkonto ? 182 : 170), hasSkonto ? 132 : 118);
   page.drawLine({ start: { x: left, y: payY + 12 }, end: { x: right, y: payY + 12 }, thickness: 0.75, color: rule });
   page.drawText(
     toWinAnsiSafe(
@@ -357,8 +382,25 @@ export async function buildZugferdHybridPdf(
     ),
     { x: left, y: payY, size: 9, font: bold, color: ink }
   );
+  if (hasSkonto) {
+    const skontoPctFormatted = (Math.round(input.skontoPercent! * 100) / 100).toFixed(2);
+    const { discountMinor, payableWithSkontoMinor } = computeSkontoAmounts(
+      built.totals.duePayableMinor,
+      input.skontoPercent!
+    );
+    const skontoLine = de
+      ? `Skonto (BR-DE-18): ${skontoPctFormatted.replace('.', ',')} % bei Zahlung innerhalb von ${Math.trunc(input.skontoDays!)} Tagen (-${formatMinorDecimal(discountMinor)} ${currency} -> ${formatMinorDecimal(payableWithSkontoMinor)} ${currency})`
+      : `Early-payment discount (BR-DE-18): ${skontoPctFormatted}% within ${Math.trunc(input.skontoDays!)} days (-${formatMinorDecimal(discountMinor)} ${currency} -> ${formatMinorDecimal(payableWithSkontoMinor)} ${currency})`;
+    page.drawText(toWinAnsiSafe(skontoLine), {
+      x: left,
+      y: payY - 14,
+      size: 8.5,
+      font,
+      color: accent,
+    });
+  }
 
-  // Golden "Made with OpenPO" seal in bottom-right footer (free tier default; removable in white-label)
+  // Golden "Made with OpenPO" seal in bottom-right footer of the final page
   if (includeOpenPoMark) {
     drawGoldenOpenPoSeal(page, right - 32, 62, font, bold, de, xmlSha256);
   } else {
@@ -366,6 +408,14 @@ export async function buildZugferdHybridPdf(
       toWinAnsiSafe(`EN 16931 CII XML embedded (factur-x.xml) | SHA-256: ${xmlSha256.slice(0, 16)}...`),
       { x: left, y: 54, size: 7.5, font, color: muted }
     );
+  }
+
+  // Stamp clean page numbers across multi-page PDFs (clear of right-aligned seal caption)
+  if (pages.length > 1) {
+    pages.forEach((p, idx) => {
+      const label = de ? `Seite ${idx + 1} / ${pages.length}` : `Page ${idx + 1} / ${pages.length}`;
+      p.drawText(toWinAnsiSafe(label), { x: left, y: 32, size: 8, font, color: muted });
+    });
   }
 
   await pdf.attach(xmlBuf, 'factur-x.xml', {
@@ -384,6 +434,7 @@ export async function buildZugferdHybridPdf(
     xml: built.xml,
     xmlSha256,
     invoiceTypeCode: built.invoiceTypeCode,
+    pageCount: pages.length,
     totals: built.totals,
   };
 }

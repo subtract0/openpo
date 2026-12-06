@@ -1,8 +1,11 @@
+import crypto from 'node:crypto';
 import { describe, it, expect } from 'vitest';
+import * as schema from '@openpo/db';
 import {
   buildDatevExtfV700Buchungsstapel,
   encodeWindows1252,
 } from '../src/datev-extf';
+import { exportApprovedVouchersAtomic } from '../src/hardened-services';
 
 describe('Pass 21 — Opt-in DATEV EXTF v700 Buchungsstapel', () => {
   it('generates a spec-compliant EXTF v700 header, column row, BigInt amounts, BU-Schlüssel & CRLF', () => {
@@ -114,5 +117,97 @@ describe('Pass 21 — Opt-in DATEV EXTF v700 Buchungsstapel', () => {
     expect(bytes[1]).toBe(0xfc); // ü
     expect(bytes[7]).toBe(0x80); // € in CP1252
     expect(bytes[9]).toBe(0xdf); // ß
+  });
+
+  it('computes exportApprovedVouchersAtomic EXTF SHA-256 over Windows-1252 wire bytes (Pass 22 fix)', async () => {
+    const invoiceRow = {
+      id: 'inv-1',
+      workspaceId: 'ws-1',
+      matchedPoId: 'po-1',
+      vendorId: 'ven-1',
+      invoiceNumber: 'RE-2026-88',
+      invoiceTypeCode: '380',
+      issueDate: '2026-12-06',
+      currency: 'EUR',
+      totalNetMinor: 10000n,
+      totalVatMinor: 1900n,
+      totalGrossMinor: 11900n,
+      prepaidMinor: 0n,
+      duePayableMinor: 11900n,
+      rawXmlSha256: 'a'.repeat(64),
+      wormArchiveUri: 'demo-mem://sha256/aaa',
+    };
+    let savedSha256 = '';
+    const tx = {
+      select() {
+        let tbl: unknown = null;
+        const chain: any = {
+          from(t: unknown) {
+            tbl = t;
+            return chain;
+          },
+          where() {
+            return chain;
+          },
+          orderBy() {
+            return chain;
+          },
+          limit() {
+            return chain;
+          },
+          for() {
+            return Promise.resolve([invoiceRow]);
+          },
+          then(resolve: any, reject: any) {
+            if (tbl === schema.purchaseOrders) {
+              return Promise.resolve([{ id: 'po-1', poNumber: 'PO-2026-0001' }]).then(resolve, reject);
+            }
+            if (tbl === schema.vendors) {
+              return Promise.resolve([
+                { id: 'ven-1', legalName: 'Müller & Söhne GmbH', vatId: 'DE298765432' },
+              ]).then(resolve, reject);
+            }
+            return Promise.resolve([invoiceRow]).then(resolve, reject);
+          },
+        };
+        return chain;
+      },
+      insert(table: unknown) {
+        return {
+          values(vals: any) {
+            if (table === schema.exportBatches) {
+              savedSha256 = vals.payloadSha256;
+              return { returning: () => Promise.resolve([{ id: 'batch-extf-1' }]) };
+            }
+            return Promise.resolve([]);
+          },
+        };
+      },
+      update() {
+        return {
+          set() {
+            return { where: () => Promise.resolve([]) };
+          },
+        };
+      },
+    };
+    const mockDb = { transaction: (fn: any) => fn(tx) } as any;
+
+    const batch = await exportApprovedVouchersAtomic(mockDb, {
+      workspaceId: 'ws-1',
+      format: 'datev_extf_v700',
+      datevOptions: { chartOfAccounts: 'SKR04', generatedTimestamp: '20261206010000000' },
+    });
+
+    expect(typeof batch.payload).toBe('string');
+    expect(() => JSON.stringify(batch)).not.toThrow();
+    const cp1252Bytes = encodeWindows1252(String(batch.payload));
+    const expectedCp1252Sha = crypto.createHash('sha256').update(cp1252Bytes).digest('hex');
+    const utf8Sha = crypto.createHash('sha256').update(String(batch.payload), 'utf8').digest('hex');
+
+    expect(expectedCp1252Sha).not.toBe(utf8Sha);
+    expect(batch.sha256).toBe(expectedCp1252Sha);
+    expect(savedSha256).toBe(expectedCp1252Sha);
+    expect(batch.filename).toContain(expectedCp1252Sha.slice(0, 8));
   });
 });

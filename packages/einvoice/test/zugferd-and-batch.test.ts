@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { buildXRechnungCiiXml, validateXRechnungInput } from '../src/generator';
+import { PDFDocument } from 'pdf-lib';
+import {
+  buildXRechnungCiiXml,
+  computeSkontoAmounts,
+  formatSkontoBrDe18,
+  validateXRechnungInput,
+} from '../src/generator';
 import { buildZugferdHybridPdf } from '../src/zugferd';
 import { inspectEn16931Invoice } from '../src/inspector';
 import { verifyInvoiceLocally } from '../src/verifier';
@@ -155,5 +161,73 @@ describe('Pass 18: Type 384 Rechnungskorrektur, ZUGFeRD Hybrid PDF & Batch Verif
     expect(html).toContain('19.00 EUR');
     expect(html).toContain('CRITICAL_IBAN_MISMATCH');
     expect(html).not.toContain('DE89370400440532013000');
+  });
+
+  it('paginates multi-line ZUGFeRD Hybrid PDFs across multiple A4 pages without truncating lines', async () => {
+    const manyLines = Array.from({ length: 24 }, (_, idx) => ({
+      poLineNumber: idx + 1,
+      sku: `POS-${String(idx + 1).padStart(2, '0')}`,
+      description: `Wartungspaket Position ${idx + 1} — Prüfung, Dichtung & Abnahme`,
+      uomCode: idx % 2 === 0 ? 'HUR' : 'C62',
+      qtyMicro: '2000000',
+      unitPriceMinor: '5000', // 50.00 x 2 = 100.00 net per line -> 2400.00 net / 2856.00 gross
+      vatRateBps: 1900,
+    }));
+
+    const hybrid = await buildZugferdHybridPdf(
+      {
+        ...sampleBase,
+        invoiceNumber: 'MULTI-2027-024',
+        paymentTermsDays: 30,
+        skontoDays: 10,
+        skontoPercent: 2,
+        lines: manyLines,
+      },
+      { locale: 'de' }
+    );
+
+    expect(hybrid.pageCount).toBeGreaterThanOrEqual(2);
+    const loadedPdf = await PDFDocument.load(hybrid.pdfBytes);
+    expect(loadedPdf.getPageCount()).toBe(hybrid.pageCount);
+    expect(Buffer.from(hybrid.pdfBytes).toString('latin1')).not.toContain('weitere Positionen');
+
+    const report = await inspectEn16931Invoice(hybrid.pdfBytes, 'application/pdf', {
+      expectedIban: 'DE89370400440532013000',
+      expectedPoNumber: 'PO-2027-019',
+      expectedNetEur: '2400.00',
+    });
+    expect(report.verdict).toBe('PASS');
+    expect(report.lineCount).toBe(24);
+    expect(report.totals.grossFormatted).toBe('2856.00');
+    expect(report.embeddedXmlSha256).toBe(hybrid.xmlSha256);
+  });
+
+  it('validates and emits XRechnung 3.0 BR-DE-18 Skonto directives with exact BigInt discount math', () => {
+    const missingPct = validateXRechnungInput({ ...sampleBase, skontoDays: 10 });
+    expect(missingPct.ok).toBe(false);
+    expect(missingPct.issues.some((i) => i.rule === 'BR-DE-18' && i.field === 'skontoPercent')).toBe(true);
+
+    const tooLong = validateXRechnungInput({
+      ...sampleBase,
+      paymentTermsDays: 14,
+      skontoDays: 20,
+      skontoPercent: 2,
+    });
+    expect(tooLong.ok).toBe(false);
+    expect(tooLong.issues.some((i) => i.code === 'INVALID_SKONTO_DAYS')).toBe(true);
+
+    expect(formatSkontoBrDe18(10, 2)).toBe('#SKONTO#TAGE=10#PROZENT=2.00#');
+    expect(computeSkontoAmounts(11900n, 2)).toEqual({
+      discountMinor: 238n,
+      payableWithSkontoMinor: 11662n,
+    });
+
+    const built = buildXRechnungCiiXml({
+      ...sampleBase,
+      paymentTermsDays: 30,
+      skontoDays: 10,
+      skontoPercent: 2.5,
+    });
+    expect(built.xml).toContain('<ram:Description>#SKONTO#TAGE=10#PROZENT=2.50#\nNet 30 days</ram:Description>');
   });
 });

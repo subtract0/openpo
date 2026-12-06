@@ -60,7 +60,8 @@ export function createFinanceAdminRouter(deps: {
 
   // ── GET /api/v1/finance/overview (Single hydrated snapshot for dashboard) ──
   router.get('/api/v1/finance/overview', async (c) => {
-    const { workspaceId, role: currentRole } = c.get('admin');
+    const { workspaceId, userId, role: currentRole } = c.get('admin');
+    const ibanProposalCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
 
     const [
       workspace,
@@ -74,6 +75,8 @@ export function createFinanceAdminRouter(deps: {
       agentKeys,
       recentExports,
       recentAuditEvents,
+      recentIbanProposals,
+      exportReadyRows,
     ] = await Promise.all([
       db.query.workspaces.findFirst({ where: eq(schema.workspaces.id, workspaceId) }),
       db
@@ -142,6 +145,7 @@ export function createFinanceAdminRouter(deps: {
           status: schema.vendors.status,
           paymentTermsDays: schema.vendors.paymentTermsDays,
           portalEmail: schema.vendors.portalEmail,
+          ibanVersion: schema.vendors.ibanVersion,
           hasVerifiedIban: sql<boolean>`(${schema.vendors.ibanEncrypted} IS NOT NULL AND ${schema.vendors.ibanHash} IS NOT NULL)`,
           createdAt: schema.vendors.createdAt,
         })
@@ -200,7 +204,71 @@ export function createFinanceAdminRouter(deps: {
         .where(eq(schema.auditEvents.workspaceId, workspaceId))
         .orderBy(desc(schema.auditEvents.createdAt))
         .limit(30),
+      db
+        .select({
+          id: schema.auditEvents.id,
+          actorId: schema.auditEvents.actorId,
+          targetId: schema.auditEvents.targetId,
+          reason: schema.auditEvents.reason,
+          metadataJson: schema.auditEvents.metadataJson,
+          createdAt: schema.auditEvents.createdAt,
+        })
+        .from(schema.auditEvents)
+        .where(
+          and(
+            eq(schema.auditEvents.workspaceId, workspaceId),
+            eq(schema.auditEvents.action, 'vendor.iban_change_proposed'),
+            gte(schema.auditEvents.createdAt, ibanProposalCutoff)
+          )
+        )
+        .orderBy(desc(schema.auditEvents.createdAt))
+        .limit(30),
+      db
+        .select({ count: sql<number>`COUNT(*)::int` })
+        .from(schema.inboundInvoices)
+        .where(
+          and(
+            eq(schema.inboundInvoices.workspaceId, workspaceId),
+            inArray(schema.inboundInvoices.matchStatus, ['matched_auto', 'matched_override']),
+            isNull(schema.inboundInvoices.accountingExportedAt)
+          )
+        ),
     ]);
+
+    const activeAdminCount = agentKeys.filter(
+      (k) =>
+        k.requesterType === 'human' &&
+        (k.role === 'owner' || k.role === 'finance_admin') &&
+        !k.revokedAt
+    ).length;
+    const keyLabelById = new Map(agentKeys.map((k) => [k.id, k.agentId]));
+    const vendorById = new Map(vendorRows.map((v) => [v.id, v]));
+    const seenProposalKeys = new Set<string>();
+    const pendingIbanChanges = recentIbanProposals.flatMap((ev) => {
+      const vendor = vendorById.get(ev.targetId);
+      const meta = (ev.metadataJson ?? {}) as Record<string, unknown>;
+      if (!vendor || meta.baseIbanVersion !== vendor.ibanVersion) return [];
+      const prefix = String(meta.newIbanHashPrefix ?? '');
+      const dedupeKey = `${ev.targetId}:${ev.actorId}:${prefix}`;
+      if (seenProposalKeys.has(dedupeKey)) return [];
+      seenProposalKeys.add(dedupeKey);
+      return [
+        {
+          id: String(ev.id),
+          vendorId: ev.targetId,
+          vendorLegalName: vendor.legalName,
+          proposedBy: ev.actorId,
+          proposedByLabel: keyLabelById.get(ev.actorId) ?? ev.actorId.slice(0, 8),
+          newIbanHashPrefix: prefix,
+          baseIbanVersion: vendor.ibanVersion,
+          reason: ev.reason,
+          createdAt: ev.createdAt,
+          expiresAt: new Date(new Date(ev.createdAt).getTime() + 24 * 60 * 60 * 1000),
+          canConfirm: ev.actorId !== userId,
+        },
+      ];
+    });
+    const readyForAccountingExportCount = Number(exportReadyRows[0]?.count ?? 0);
 
     const budgets = await db.transaction(async (tx) =>
       Promise.all(
@@ -239,6 +307,10 @@ export function createFinanceAdminRouter(deps: {
         agentKeys,
         exportBatches: recentExports,
         auditEvents: recentAuditEvents,
+        pendingIbanChanges,
+        activeAdminCount,
+        readyForAccountingExportCount,
+        currentUserId: userId,
         currentRole,
       })
     );
@@ -1204,12 +1276,14 @@ export function createFinanceAdminRouter(deps: {
       createdById: userId,
       datevOptions: body,
     });
-    return c.json({
-      ...batch,
-      encoding: 'windows-1252',
-      advisory:
-        'Structural DATEV EXTF v700 draft — validate via test import in DATEV Unternehmen online / Kanzlei-Rechnungswesen before live booking.',
-    });
+    return c.json(
+      jsonSafe({
+        ...batch,
+        encoding: 'windows-1252',
+        advisory:
+          'Structural DATEV EXTF v700 draft — validate via test import in DATEV Unternehmen online / Kanzlei-Rechnungswesen before live booking.',
+      })
+    );
   });
 
   router.get('/api/v1/finance/exports', async (c) => {

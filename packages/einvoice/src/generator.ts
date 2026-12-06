@@ -34,6 +34,8 @@ export interface XRechnungPoFlipInput {
   dueDateIso?: string; // YYYY-MM-DD (defaults to issueDate + paymentTermsDays)
   deliveryDateIso?: string; // YYYY-MM-DD (defaults to issueDate)
   paymentTermsDays?: number; // Default 30 (ensures BR-CO-25)
+  skontoDays?: number; // Optional early-payment discount window in days (XRechnung BR-DE-18)
+  skontoPercent?: number; // Optional early-payment discount % (e.g. 2 or 2.5, XRechnung BR-DE-18)
   poNumber?: string; // BT-13 (optional when buyerReference is provided)
   buyerName: string;
   buyerReference?: string; // BT-10 (Leitweg-ID, cost center, or PO fallback)
@@ -117,6 +119,31 @@ export function formatMicroQty(micro: bigint): string {
   const whole = abs / 1_000_000n;
   const rem = (abs % 1_000_000n).toString().padStart(6, '0').replace(/0+$/, '');
   return rem ? `${neg}${whole}.${rem}` : `${neg}${whole}`;
+}
+
+/**
+ * Computes exact BigInt early-payment discount (Skonto) figures from a payable minor amount.
+ */
+export function computeSkontoAmounts(
+  duePayableMinor: bigint,
+  skontoPercent: number
+): { discountMinor: bigint; payableWithSkontoMinor: bigint } {
+  const bps = BigInt(Math.round(skontoPercent * 100));
+  if (duePayableMinor <= 0n || bps <= 0n) {
+    return { discountMinor: 0n, payableWithSkontoMinor: duePayableMinor };
+  }
+  const discountMinor = (duePayableMinor * bps + 5_000n) / 10_000n;
+  return {
+    discountMinor,
+    payableWithSkontoMinor: duePayableMinor - discountMinor,
+  };
+}
+
+/** Formats an XRechnung 3.0 BR-DE-18 compliant Skonto directive line. */
+export function formatSkontoBrDe18(skontoDays: number, skontoPercent: number): string {
+  const days = Math.trunc(skontoDays);
+  const pct = (Math.round(skontoPercent * 100) / 100).toFixed(2);
+  return `#SKONTO#TAGE=${days}#PROZENT=${pct}#`;
 }
 
 function formatVatPercent(bps: number): string {
@@ -518,6 +545,45 @@ export function validateXRechnungInput(input: XRechnungPoFlipInput): XRechnungVa
     });
   }
 
+  const hasSkontoDays = input.skontoDays !== undefined;
+  const hasSkontoPercent = input.skontoPercent !== undefined;
+  if (hasSkontoDays || hasSkontoPercent) {
+    const resolvedPaymentDays = Math.max(0, Math.min(365, Math.round(input.paymentTermsDays ?? 30)));
+    if (
+      !hasSkontoDays ||
+      typeof input.skontoDays !== 'number' ||
+      !Number.isInteger(input.skontoDays) ||
+      input.skontoDays < 1 ||
+      input.skontoDays > 365 ||
+      (resolvedPaymentDays > 0 && input.skontoDays > resolvedPaymentDays)
+    ) {
+      issues.push({
+        field: 'skontoDays',
+        code: 'INVALID_SKONTO_DAYS',
+        btCode: 'BT-20',
+        rule: 'BR-DE-18',
+        message: `Skonto window (days) must be a whole number between 1 and ${resolvedPaymentDays || 365}.`,
+        messageDe: `Skontofrist (Tage) muss eine ganze Zahl zwischen 1 und ${resolvedPaymentDays || 365} sein.`,
+      });
+    }
+    if (
+      !hasSkontoPercent ||
+      typeof input.skontoPercent !== 'number' ||
+      !Number.isFinite(input.skontoPercent) ||
+      Math.round(input.skontoPercent * 100) <= 0 ||
+      input.skontoPercent > 50
+    ) {
+      issues.push({
+        field: 'skontoPercent',
+        code: 'INVALID_SKONTO_PERCENT',
+        btCode: 'BT-20',
+        rule: 'BR-DE-18',
+        message: 'Skonto percentage must be greater than 0 and at most 50.00%.',
+        messageDe: 'Skontosatz (%) muss größer als 0 und höchstens 50,00 % sein.',
+      });
+    }
+  }
+
   return { ok: issues.length === 0, issues };
 }
 
@@ -652,6 +718,11 @@ export function buildXRechnungCiiXml(input: XRechnungPoFlipInput): XRechnungPoFl
     ? `\n        <ram:SpecifiedTaxRegistration><ram:ID schemeID="VA">${escapeXml(sellerVatId)}</ram:ID></ram:SpecifiedTaxRegistration>`
     : '';
 
+  const paymentTermsDescription =
+    input.skontoDays !== undefined && input.skontoPercent !== undefined
+      ? `${formatSkontoBrDe18(input.skontoDays, input.skontoPercent)}\nNet ${paymentTermsDays} days`
+      : `Net ${paymentTermsDays} days`;
+
   const sellerAddressXml = buildPostalAddressXml(input.sellerAddress, 'SELLER');
   const buyerAddressXml = buildPostalAddressXml(input.buyerAddress, 'BUYER');
 
@@ -705,7 +776,7 @@ ${lineXmlBlocks.join('\n')}
       </ram:SpecifiedTradeSettlementPaymentMeans>
 ${taxSummaryXml}
       <ram:SpecifiedTradePaymentTerms>
-        <ram:Description>Net ${paymentTermsDays} days</ram:Description>
+        <ram:Description>${escapeXml(paymentTermsDescription)}</ram:Description>
         <ram:DueDateDateTime><udt:DateTimeString format="102">${dueDate102}</udt:DateTimeString></ram:DueDateDateTime>
       </ram:SpecifiedTradePaymentTerms>
       <ram:SpecifiedTradeSettlementHeaderMonetarySummation>

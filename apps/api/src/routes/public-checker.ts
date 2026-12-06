@@ -137,6 +137,8 @@ export function createPublicCheckerRouter() {
         });
         c.header('content-type', 'application/pdf');
         c.header('content-disposition', `attachment; filename="${hybrid.filename}"`);
+        c.header('x-openpo-xml-sha256', hybrid.xmlSha256);
+        c.header('x-openpo-page-count', String(hybrid.pageCount));
         c.header('cache-control', 'no-store');
         return c.body(Buffer.from(hybrid.pdfBytes), 200);
       }
@@ -155,6 +157,7 @@ export function createPublicCheckerRouter() {
           filename: built.filename,
           invoiceTypeCode: built.invoiceTypeCode,
           xml: built.xml,
+          xmlSha256: inspection.rawXmlSha256,
           totals: {
             netMinor: built.totals.netMinor.toString(),
             vatMinor: built.totals.vatMinor.toString(),

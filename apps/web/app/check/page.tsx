@@ -642,6 +642,12 @@ export default function EinvoiceCheckerPage() {
                 </div>
                 <div className="flex shrink-0 flex-wrap gap-3">
                   <a
+                    href={de ? '/generate?lang=de' : '/generate'}
+                    className="rounded-md bg-amber-300 px-4 py-2 text-xs font-semibold text-neutral-950 hover:bg-amber-200"
+                  >
+                    {de ? 'Eigene ZUGFeRD-Rechnung erstellen →' : 'Create free ZUGFeRD invoice →'}
+                  </a>
+                  <a
                     href="/dashboard?autostart=demo"
                     className="rounded-md bg-emerald-500 px-4 py-2 text-xs font-semibold text-neutral-950 hover:bg-emerald-400"
                   >
@@ -721,13 +727,21 @@ export default function EinvoiceCheckerPage() {
                       .join(' · ') || '0.00 EUR'}
                   </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={downloadBatchHtml}
-                  className="rounded-md bg-neutral-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-neutral-700"
-                >
-                  {de ? 'HTML-Prüfbericht herunterladen' : 'Download HTML report'}
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={downloadBatchHtml}
+                    className="rounded-md bg-neutral-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-neutral-700"
+                  >
+                    {de ? 'HTML-Prüfbericht herunterladen' : 'Download HTML report'}
+                  </button>
+                  <a
+                    href={de ? '/generate?lang=de' : '/generate'}
+                    className="rounded-md border border-emerald-700 px-3 py-2 text-xs font-semibold text-emerald-900 hover:bg-emerald-50"
+                  >
+                    {de ? 'Eigene E-Rechnung erstellen →' : 'Create e-invoice →'}
+                  </a>
+                </div>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">

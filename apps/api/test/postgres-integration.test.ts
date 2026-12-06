@@ -1951,4 +1951,134 @@ describe.skipIf(!DATABASE_URL)('OpenPO v2 Live PostgreSQL Integration Suite', ()
     });
     expect(gone).toBeUndefined();
   });
+
+  it('verifies Pass 22 live DATEV EXTF v700 CP1252 SHA-256 download & 4-eyes overview pending IBAN flow', async () => {
+    const app = createOpenPoApp({
+      db,
+      masterKeyHex: masterKey,
+      leasePrivateKeyPem: keypair.privateKeyPem,
+      wormStorage: createWormStorageAdapter({ mode: 'local_fs', localDir: wormDir }),
+      appBaseUrl: 'https://openpo.dev',
+    });
+
+    const demoRes = await app.request('/api/v1/public/workspaces', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        companyName: 'Pass 22 EXTF & 4-Eyes GmbH',
+        baseCurrency: 'EUR',
+        timezone: 'Europe/Berlin',
+        seedDemoWalkthrough: true,
+      }),
+    });
+    expect(demoRes.status).toBe(201);
+    const demo = (await demoRes.json()) as {
+      credentials: { adminApiKey: string };
+      demoWalkthrough: { poNumber: string; supplierPortalPath: string };
+    };
+    const h1 = { authorization: `Bearer ${demo.credentials.adminApiKey}`, 'content-type': 'application/json' };
+
+    const ovBefore = await (await app.request('/api/v1/finance/overview', { headers: { authorization: h1.authorization } })).json();
+    expect(ovBefore.readyForAccountingExportCount).toBe(0);
+    expect(ovBefore.activeAdminCount).toBe(1);
+
+    // Submit matching XRechnung 3.0 XML via Supplier Portal so 1 invoice becomes matched_auto
+    const token = demo.demoWalkthrough.supplierPortalPath.replace(/^\/o\//, '');
+    const matchXml = buildXRechnungCiiXml({
+      invoiceNumber: `P22-EXTF-${Date.now()}`,
+      issueDateIso: new Date().toISOString().slice(0, 10),
+      poNumber: demo.demoWalkthrough.poNumber,
+      buyerReference: demo.demoWalkthrough.poNumber,
+      currency: 'EUR',
+      sellerName: 'NordCloud Rechenzentrum GmbH',
+      sellerVatId: 'DE298765432',
+      sellerIban: 'DE89370400440532013000',
+      sellerContactName: 'Buchhaltung',
+      sellerContactPhone: '+49 30 000000',
+      sellerEmail: 'billing@nordcloud-demo.example',
+      sellerAddress: { street: 'Musterweg 1', postalCode: '10115', city: 'Berlin', countryCode: 'DE' },
+      buyerName: 'Pass 22 EXTF & 4-Eyes GmbH',
+      buyerEmail: 'ap@example.test',
+      buyerAddress: { street: 'Friedrichstr. 100', postalCode: '10117', city: 'Berlin', countryCode: 'DE' },
+      lines: [
+        {
+          poLineNumber: 1,
+          sku: 'SRV-EU-NVME',
+          description: 'Managed EU Bare-Metal Node Cluster',
+          uomCode: 'C62',
+          qtyMicro: 10_000_000n,
+          unitPriceMinor: 20_000n,
+          vatRateBps: 1900,
+        },
+      ],
+    });
+    const form = new FormData();
+    form.append('invoice', new File([matchXml.xml], 'match.xml', { type: 'application/xml' }));
+    const portalRes = await app.request(`/portal/o/${token}/invoices`, { method: 'POST', body: form });
+    expect(portalRes.status).toBe(200);
+
+    const ovAfterMatch = await (await app.request('/api/v1/finance/overview', { headers: { authorization: h1.authorization } })).json();
+    expect(ovAfterMatch.readyForAccountingExportCount).toBe(1);
+
+    // Export DATEV EXTF v700 (must return 200 JSON without BigInt crash and exact CP1252 SHA-256)
+    const extfRes = await app.request('/api/v1/finance/exports/datev-extf', {
+      method: 'POST',
+      headers: h1,
+      body: JSON.stringify({ chartOfAccounts: 'SKR04', consultantNumber: 42100, clientNumber: 10005 }),
+    });
+    expect(extfRes.status).toBe(200);
+    const extfJson = (await extfRes.json()) as { batchId: string; count: number; sha256: string; payload: string };
+    expect(extfJson.count).toBe(1);
+    expect(typeof extfJson.payload).toBe('string');
+
+    const dlRes = await app.request(`/api/v1/finance/exports/${extfJson.batchId}/download`, {
+      headers: { authorization: h1.authorization },
+    });
+    expect(dlRes.status).toBe(200);
+    expect(dlRes.headers.get('content-type')?.toLowerCase()).toContain('windows-1252');
+    const dlBuf = Buffer.from(await dlRes.arrayBuffer());
+    const dlSha = crypto.createHash('sha256').update(dlBuf).digest('hex');
+    expect(dlRes.headers.get('x-openpo-batch-sha256')).toBe(extfJson.sha256);
+    expect(dlSha).toBe(extfJson.sha256);
+    expect(dlBuf.subarray(0, 34).toString('latin1')).toBe('"EXTF";700;21;"Buchungsstapel";13;');
+
+    // 4-eyes pending IBAN visibility in overview & clearing after 2nd-admin confirmation
+    const bkRes = await app.request('/api/v1/finance/admin-keys', {
+      method: 'POST',
+      headers: h1,
+      body: JSON.stringify({ label: 'second-eyes-pg', role: 'finance_admin' }),
+    });
+    expect(bkRes.status).toBe(201);
+    const bk = (await bkRes.json()) as { adminApiKey: string };
+    const h2 = { authorization: `Bearer ${bk.adminApiKey}`, 'content-type': 'application/json' };
+    const vendorId = ovAfterMatch.vendors[0].id as string;
+    const newIban = 'DE02120300000000202051';
+
+    const propRes = await app.request(`/api/v1/finance/vendors/${vendorId}/approve`, {
+      method: 'POST',
+      headers: h1,
+      body: JSON.stringify({ iban: newIban, verificationNote: 'PG callback #1' }),
+    });
+    expect(propRes.status).toBe(202);
+
+    const ov1 = await (await app.request('/api/v1/finance/overview', { headers: { authorization: h1.authorization } })).json();
+    expect(ov1.activeAdminCount).toBe(2);
+    expect(ov1.pendingIbanChanges).toHaveLength(1);
+    expect(ov1.pendingIbanChanges[0].canConfirm).toBe(false);
+
+    const ov2 = await (await app.request('/api/v1/finance/overview', { headers: { authorization: h2.authorization } })).json();
+    expect(ov2.pendingIbanChanges).toHaveLength(1);
+    expect(ov2.pendingIbanChanges[0].canConfirm).toBe(true);
+
+    const confRes = await app.request(`/api/v1/finance/vendors/${vendorId}/approve`, {
+      method: 'POST',
+      headers: h2,
+      body: JSON.stringify({ iban: newIban, verificationNote: 'PG callback #2' }),
+    });
+    expect(confRes.status).toBe(200);
+
+    const ovDone = await (await app.request('/api/v1/finance/overview', { headers: { authorization: h2.authorization } })).json();
+    expect(ovDone.pendingIbanChanges).toHaveLength(0);
+    expect(ovDone.vendors[0].ibanVersion).toBe(2);
+  });
 });

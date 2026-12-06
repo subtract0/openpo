@@ -65,8 +65,25 @@ interface OverviewData {
     status: string;
     paymentTermsDays: number;
     portalEmail: string;
+    ibanVersion?: number;
     hasVerifiedIban: boolean;
   }>;
+  pendingIbanChanges?: Array<{
+    id: string;
+    vendorId: string;
+    vendorLegalName: string;
+    proposedBy: string;
+    proposedByLabel: string;
+    newIbanHashPrefix: string;
+    baseIbanVersion: number;
+    reason: string | null;
+    createdAt: string;
+    expiresAt: string;
+    canConfirm: boolean;
+  }>;
+  activeAdminCount?: number;
+  readyForAccountingExportCount?: number;
+  currentUserId?: string;
   agentPolicies?: Array<{
     id: string;
     agentId: string;
@@ -135,9 +152,14 @@ export default function FinanceDashboardPage() {
   const [newCcName, setNewCcName] = useState('');
   const [newCcAmount, setNewCcAmount] = useState('10000.00');
 
-  // Vendor IBAN verification inputs per vendor
+  // Vendor IBAN verification & 4-eyes rotation inputs per vendor
   const [vendorIbanMap, setVendorIbanMap] = useState<Record<string, string>>({});
   const [vendorVatMap, setVendorVatMap] = useState<Record<string, string>>({});
+  const [rotateVendorId, setRotateVendorId] = useState<string | null>(null);
+  const [rotateIbanInput, setRotateIbanInput] = useState('');
+  const [rotateNoteInput, setRotateNoteInput] = useState('');
+  const [confirmIbanMap, setConfirmIbanMap] = useState<Record<string, string>>({});
+  const [confirmNoteMap, setConfirmNoteMap] = useState<Record<string, string>>({});
 
   // Agent & Backup Admin key minting & one-time supplier portal link state
   const [newAgentId, setNewAgentId] = useState('');
@@ -783,6 +805,9 @@ export default function FinanceDashboardPage() {
   }
 
   const vendors = data.vendors ?? [];
+  const pendingIbanChanges = data.pendingIbanChanges ?? [];
+  const activeAdminCount = data.activeAdminCount ?? 1;
+  const readyForAccountingExportCount = data.readyForAccountingExportCount ?? 0;
   const agentKeys = data.agentKeys ?? [];
   const agentPolicies = data.agentPolicies ?? [];
   const auditEvents = data.auditEvents ?? [];
@@ -832,7 +857,7 @@ export default function FinanceDashboardPage() {
             onClick={() => setShowExtfPanel((v) => !v)}
             className="rounded border border-emerald-300 bg-emerald-50/70 px-3 py-1.5 text-xs font-medium text-emerald-950 hover:bg-emerald-100/70"
           >
-            DATEV EXTF v700 (Opt-in)
+            DATEV EXTF v700{readyForAccountingExportCount > 0 ? ` (${readyForAccountingExportCount})` : ' (Opt-in)'}
           </button>
           <button
             onClick={() => loadOverview(adminToken)}
@@ -878,6 +903,11 @@ export default function FinanceDashboardPage() {
               Festschreibung = 0 (offen) · bitte zuerst per DATEV-Testimport mit Kanzlei abnehmen
             </span>
           </div>
+          <p className="text-xs text-emerald-950/85">
+            {readyForAccountingExportCount > 0
+              ? `✓ ${readyForAccountingExportCount} geprüfte Rechnung(en) bereit für den Buchungsstapel-Export.`
+              : 'Aktuell 0 neue geprüfte Rechnungen bereit — lade zuerst eine passende Rechnung über den Supplier-Portal-Link einer Bestellung hoch.'}
+          </p>
           <div className="grid gap-2 md:grid-cols-5">
             <label className="space-y-1 text-[11px] text-neutral-700">
               <span>Kontenrahmen</span>
@@ -1621,10 +1651,23 @@ export default function FinanceDashboardPage() {
 
       {/* 5. Vendor Onboarding & IBAN Vault Desk */}
       <section className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold uppercase tracking-wider text-neutral-500">
-            Vendors &amp; IBAN Verification ({vendors.length})
-          </h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-sm font-semibold uppercase tracking-wider text-neutral-500">
+              Vendors &amp; IBAN Verification ({vendors.length})
+            </h2>
+            <span
+              className={`rounded px-2 py-0.5 font-mono text-[11px] ${
+                activeAdminCount >= 2
+                  ? 'bg-emerald-100 text-emerald-900'
+                  : 'bg-amber-100 text-amber-900'
+              }`}
+            >
+              {activeAdminCount >= 2
+                ? `4-Eyes IBAN Guard active (${activeAdminCount} admins)`
+                : 'Single-admin mode · Mint Backup Admin Key below for 4-eyes IBAN guard'}
+            </span>
+          </div>
           <button
             type="button"
             onClick={() => setShowVendorForm((v) => !v)}
@@ -1671,8 +1714,11 @@ export default function FinanceDashboardPage() {
           </div>
         )}
         <div className="divide-y rounded-lg border">
-          {vendors.map((v) => (
-            <div key={v.id} className="space-y-2 p-4">
+          {vendors.map((v) => {
+            const vendorPending = pendingIbanChanges.filter((p) => p.vendorId === v.id);
+            const isRotating = rotateVendorId === v.id;
+            return (
+            <div key={v.id} className="space-y-3 p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <span className="text-sm font-semibold">{v.legalName}</span>{' '}
@@ -1681,24 +1727,163 @@ export default function FinanceDashboardPage() {
                   </span>
                   <p className="font-mono text-xs text-neutral-500">
                     VAT: {v.vatId ?? 'unset'} · IBAN:{' '}
-                    {v.hasVerifiedIban ? 'AES-256-GCM verified' : 'missing'} · {v.portalEmail}
+                    {v.hasVerifiedIban
+                      ? `AES-256-GCM verified (v${v.ibanVersion ?? 1})`
+                      : 'missing'}{' '}
+                    · {v.portalEmail}
                   </p>
                 </div>
                 {v.status === 'approved' && (
-                  <button
-                    onClick={() =>
-                      postAction(
-                        `/api/v1/finance/vendors/${v.id}/block`,
-                        {},
-                        `Vendor ${v.legalName} blocked.`
-                      )
-                    }
-                    className="rounded border border-red-300 px-2.5 py-1 text-xs text-red-700"
-                  >
-                    Block
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isRotating) {
+                          setRotateVendorId(null);
+                        } else {
+                          setRotateVendorId(v.id);
+                          setRotateIbanInput('');
+                          setRotateNoteInput('');
+                        }
+                      }}
+                      className="rounded border border-amber-300 bg-amber-50/70 px-2.5 py-1 text-xs font-medium text-amber-950 hover:bg-amber-100"
+                    >
+                      {isRotating ? 'Close IBAN Change' : 'Rotate IBAN'}
+                    </button>
+                    <button
+                      onClick={() =>
+                        postAction(
+                          `/api/v1/finance/vendors/${v.id}/block`,
+                          {},
+                          `Vendor ${v.legalName} blocked.`
+                        )
+                      }
+                      className="rounded border border-red-300 px-2.5 py-1 text-xs text-red-700"
+                    >
+                      Block
+                    </button>
+                  </div>
                 )}
               </div>
+
+              {isRotating && v.status === 'approved' && (
+                <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50/50 p-3 text-xs">
+                  <p className="text-[11px] text-amber-950">
+                    {activeAdminCount >= 2
+                      ? `4-Eyes active (${activeAdminCount} admin keys): submitting proposes the new IBAN (HTTP 202). A second distinct admin must independently confirm it within 24 hours.`
+                      : 'Single-admin workspace: rotating a verified IBAN requires a phone callback verification note (≥ 8 chars), or mint a Backup Admin Key below for 4-eyes approval.'}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <input
+                      placeholder="New verified IBAN (ISO 13616)"
+                      value={rotateIbanInput}
+                      onChange={(e) => setRotateIbanInput(e.target.value)}
+                      className="min-w-[230px] flex-1 rounded border bg-white px-2.5 py-1 font-mono text-xs"
+                    />
+                    <input
+                      placeholder="Callback verification note (e.g. Verified with CFO +49...)"
+                      value={rotateNoteInput}
+                      onChange={(e) => setRotateNoteInput(e.target.value)}
+                      className="min-w-[240px] flex-1 rounded border bg-white px-2.5 py-1 text-xs"
+                    />
+                    <button
+                      type="button"
+                      disabled={rotateIbanInput.trim().length < 15}
+                      onClick={async () => {
+                        const out = await postAction(
+                          `/api/v1/finance/vendors/${v.id}/approve`,
+                          {
+                            iban: rotateIbanInput.trim(),
+                            ...(rotateNoteInput.trim() ? { verificationNote: rotateNoteInput.trim() } : {}),
+                          },
+                          `Vendor ${v.legalName} IBAN rotated.`
+                        );
+                        if (out) {
+                          setRotateIbanInput('');
+                          setRotateNoteInput('');
+                          setRotateVendorId(null);
+                        }
+                      }}
+                      className="rounded bg-amber-900 px-3 py-1 font-medium text-white hover:bg-amber-950 disabled:opacity-40"
+                    >
+                      {activeAdminCount >= 2 ? 'Propose 4-Eyes Change' : 'Rotate IBAN'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {vendorPending.map((prop) => (
+                <div
+                  key={prop.id}
+                  className="space-y-2 rounded-lg border-2 border-amber-400 bg-amber-50 p-3 text-xs text-amber-950"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-semibold">
+                      4-Eyes IBAN Change Pending · New IBAN SHA-256:{' '}
+                      <code className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px]">
+                        {prop.newIbanHashPrefix}…
+                      </code>
+                    </div>
+                    <span className="font-mono text-[11px] text-amber-900">
+                      Proposed by {prop.proposedByLabel} · Expires{' '}
+                      {new Date(prop.expiresAt).toLocaleString()}
+                    </span>
+                  </div>
+                  {prop.reason && (
+                    <p className="text-[11px] text-amber-900">
+                      Proposer callback note: <strong>{prop.reason}</strong>
+                    </p>
+                  )}
+                  {prop.canConfirm ? (
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <input
+                        placeholder="Independently verified IBAN (must match SHA-256)"
+                        value={confirmIbanMap[prop.id] ?? ''}
+                        onChange={(e) =>
+                          setConfirmIbanMap((m) => ({ ...m, [prop.id]: e.target.value }))
+                        }
+                        className="min-w-[240px] flex-1 rounded border border-amber-300 bg-white px-2.5 py-1 font-mono text-xs"
+                      />
+                      <input
+                        placeholder="2nd-eyes callback note (optional)"
+                        value={confirmNoteMap[prop.id] ?? ''}
+                        onChange={(e) =>
+                          setConfirmNoteMap((m) => ({ ...m, [prop.id]: e.target.value }))
+                        }
+                        className="min-w-[180px] flex-1 rounded border border-amber-300 bg-white px-2.5 py-1 text-xs"
+                      />
+                      <button
+                        type="button"
+                        disabled={(confirmIbanMap[prop.id] ?? '').trim().length < 15}
+                        onClick={async () => {
+                          const out = await postAction(
+                            `/api/v1/finance/vendors/${v.id}/approve`,
+                            {
+                              iban: (confirmIbanMap[prop.id] ?? '').trim(),
+                              ...(confirmNoteMap[prop.id]?.trim()
+                                ? { verificationNote: confirmNoteMap[prop.id].trim() }
+                                : {}),
+                            },
+                            `4-Eyes confirmed: ${v.legalName} IBAN rotated.`
+                          );
+                          if (out) {
+                            setConfirmIbanMap((m) => ({ ...m, [prop.id]: '' }));
+                            setConfirmNoteMap((m) => ({ ...m, [prop.id]: '' }));
+                          }
+                        }}
+                        className="rounded bg-emerald-800 px-3 py-1 font-semibold text-white hover:bg-emerald-900 disabled:opacity-40"
+                      >
+                        Confirm 4-Eyes IBAN Change
+                      </button>
+                    </div>
+                  ) : (
+                    <p className="font-mono text-[11px] text-amber-900">
+                      Waiting for a second distinct admin key to confirm this exact IBAN (self-approval is blocked).
+                    </p>
+                  )}
+                </div>
+              ))}
+
               {v.status !== 'approved' && (
                 <div className="flex flex-wrap gap-2">
                   <input
@@ -1739,7 +1924,8 @@ export default function FinanceDashboardPage() {
                 </div>
               )}
             </div>
-          ))}
+            );
+          })}
         </div>
       </section>
 

@@ -18,6 +18,7 @@ interface GeneratedResponse {
   filename: string;
   invoiceTypeCode: '380' | '381' | '384';
   xml: string;
+  xmlSha256?: string;
   totals: {
     netFormatted: string;
     vatFormatted: string;
@@ -47,6 +48,8 @@ interface FormState {
   creditNoteFor: string;
   issueDateIso: string;
   paymentTermsDays: string;
+  skontoDays: string;
+  skontoPercent: string;
   poNumber: string;
   buyerReference: string;
   currency: string;
@@ -79,6 +82,8 @@ const PRESETS: Record<'standard' | 'prepaid' | 'credit' | 'correction', FormStat
     creditNoteFor: '',
     issueDateIso: '2027-01-15',
     paymentTermsDays: '30',
+    skontoDays: '10',
+    skontoPercent: '2.00',
     poNumber: 'PO-2027-001',
     buyerReference: 'PO-2027-001',
     currency: 'EUR',
@@ -115,6 +120,8 @@ const PRESETS: Record<'standard' | 'prepaid' | 'credit' | 'correction', FormStat
     creditNoteFor: '',
     issueDateIso: '2027-01-18',
     paymentTermsDays: '14',
+    skontoDays: '',
+    skontoPercent: '',
     poNumber: 'PO-2027-002',
     buyerReference: 'PO-2027-002',
     currency: 'EUR',
@@ -151,6 +158,8 @@ const PRESETS: Record<'standard' | 'prepaid' | 'credit' | 'correction', FormStat
     creditNoteFor: 'MUSTER-001',
     issueDateIso: '2027-01-20',
     paymentTermsDays: '14',
+    skontoDays: '',
+    skontoPercent: '',
     poNumber: 'PO-2027-001',
     buyerReference: 'PO-2027-001',
     currency: 'EUR',
@@ -187,6 +196,8 @@ const PRESETS: Record<'standard' | 'prepaid' | 'credit' | 'correction', FormStat
     creditNoteFor: 'MUSTER-001',
     issueDateIso: '2027-01-22',
     paymentTermsDays: '14',
+    skontoDays: '',
+    skontoPercent: '',
     poNumber: 'PO-2027-001',
     buyerReference: 'PO-2027-001',
     currency: 'EUR',
@@ -328,11 +339,19 @@ export default function GenerateXRechnungPage() {
   }
 
   function buildPayload(state: FormState) {
+    const rawSkontoDays = state.skontoDays.trim();
+    const rawSkontoPct = state.skontoPercent.trim().replace(',', '.');
     return {
       invoiceNumber: state.invoiceNumber,
       documentType: state.docType,
       issueDateIso: state.issueDateIso,
       paymentTermsDays: Number(state.paymentTermsDays) || 30,
+      ...(rawSkontoDays || rawSkontoPct
+        ? {
+            skontoDays: rawSkontoDays ? Number(rawSkontoDays) : undefined,
+            skontoPercent: rawSkontoPct ? Number(rawSkontoPct) : undefined,
+          }
+        : {}),
       poNumber: state.poNumber.trim() || undefined,
       buyerReference: state.buyerReference.trim() || undefined,
       currency: state.currency.trim().toUpperCase() || 'EUR',
@@ -649,6 +668,19 @@ export default function GenerateXRechnungPage() {
                 ? 'Direkt über den OpenPO-Eingangsparser rückgeprüft (Syntax, Adresspflichtfelder und BigInt-Summen). Für verbindliche Freigaben zusätzlich mit dem offiziellen KoSIT-Validator und im Empfängersystem testen.'
                 : 'Round-trip verified by OpenPO parser (syntax, mandatory postal fields, and exact BigInt math). Run the official KoSIT validator and receiver import test before production use.'}
             </p>
+            {result.xmlSha256 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-white/80 px-3 py-2 text-xs">
+                <span className="font-mono text-[11px] text-neutral-700">
+                  XML SHA-256: <strong>{result.xmlSha256.slice(0, 16)}…</strong>
+                </span>
+                <a
+                  href={`/verify?lang=${locale}&sha256=${result.xmlSha256.slice(0, 16)}`}
+                  className="font-semibold text-emerald-800 underline"
+                >
+                  {de ? 'Empfänger-Prüflink (/verify) öffnen →' : 'Open recipient verify link (/verify) →'}
+                </a>
+              </div>
+            )}
             <details className="rounded-lg border border-emerald-200 bg-white p-3">
               <summary className="cursor-pointer font-mono text-xs font-semibold text-neutral-700">
                 {de ? 'Erzeugtes CII-XML anzeigen' : 'Inspect generated CII XML'}
@@ -697,7 +729,7 @@ export default function GenerateXRechnungPage() {
             </label>
           </div>
 
-          <div className="grid gap-4 sm:grid-cols-3">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
             <label className="block space-y-1">
               <span className="text-xs font-medium text-neutral-700">{de ? 'Käuferreferenz / Leitweg-ID (BT-10)' : 'Buyer reference / Leitweg-ID (BT-10)'}</span>
               <input value={form.buyerReference} onChange={(e) => updateField('buyerReference', e.target.value)} className="w-full rounded-md border border-neutral-300 px-3 py-2 font-mono text-xs" />
@@ -709,6 +741,14 @@ export default function GenerateXRechnungPage() {
             <label className="block space-y-1">
               <span className="text-xs font-medium text-neutral-700">{de ? 'Zahlungsziel (Tage)' : 'Payment terms (days)'}</span>
               <input value={form.paymentTermsDays} onChange={(e) => updateField('paymentTermsDays', e.target.value)} className="w-full rounded-md border border-neutral-300 px-3 py-2 font-mono text-xs" />
+            </label>
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-neutral-700">{de ? 'Skonto-Frist (Tage, optional)' : 'Skonto window (days, opt.)'}</span>
+              <input value={form.skontoDays} onChange={(e) => updateField('skontoDays', e.target.value)} placeholder="10" className="w-full rounded-md border border-neutral-300 px-3 py-2 font-mono text-xs" />
+            </label>
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-neutral-700">{de ? 'Skonto % (BR-DE-18, optional)' : 'Skonto % (BR-DE-18, opt.)'}</span>
+              <input value={form.skontoPercent} onChange={(e) => updateField('skontoPercent', e.target.value)} placeholder="2.00" className="w-full rounded-md border border-neutral-300 px-3 py-2 font-mono text-xs" />
             </label>
           </div>
 
