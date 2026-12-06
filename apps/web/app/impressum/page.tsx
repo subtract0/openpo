@@ -1,7 +1,16 @@
+import { headers } from 'next/headers';
+import { detectBrandFromHost, getBrandContactInfo } from '../_lib/brand';
+
 export const dynamic = 'force-dynamic';
 
-export default function ImpressumPage() {
-  const operator = process.env.OPENPO_IMPRESSUM_OPERATOR?.trim() || 'Dr. Alexander Monas (OpenPO)';
+export default async function ImpressumPage() {
+  const hdrs = await headers();
+  const brand = detectBrandFromHost(hdrs.get('x-forwarded-host') ?? hdrs.get('host'));
+  const contact = getBrandContactInfo(brand);
+  const isOpenBeleg = brand === 'openbeleg';
+  const operator =
+    process.env.OPENPO_IMPRESSUM_OPERATOR?.trim() ||
+    (isOpenBeleg ? 'Dr. Alexander Monas (OpenBeleg / OpenPO)' : 'Dr. Alexander Monas (OpenPO)');
   const address = process.env.OPENPO_IMPRESSUM_ADDRESS?.trim() || '';
   const vatId = process.env.OPENPO_IMPRESSUM_VAT_ID?.trim() || '';
 
@@ -10,7 +19,7 @@ export default function ImpressumPage() {
       <header className="flex items-center justify-between border-b pb-4">
         <div>
           <a href="/" className="font-mono text-xs font-bold text-emerald-700 hover:underline">
-            openpo.dev
+            {contact.domain}
           </a>
           <h1 className="mt-1 text-2xl font-bold tracking-tight">Impressum / Legal Notice</h1>
         </div>
@@ -34,28 +43,43 @@ export default function ImpressumPage() {
 
       <section className="space-y-2 text-sm text-neutral-700">
         <h2 className="text-base font-semibold text-neutral-950">Kontakt / Contact</h2>
-        <ul className="space-y-1 font-mono text-xs">
-          <li>
-            General &amp; Commercial:{' '}
-            <a href="mailto:contact@openpo.dev" className="underline">
-              contact@openpo.dev
-            </a>{' '}
-            /{' '}
-            <a href="mailto:kontakt@openpo.dev" className="underline">
-              kontakt@openpo.dev
-            </a>
-          </li>
-          <li>
-            Technical Support:{' '}
-            <a href="mailto:support@openpo.dev" className="underline">
-              support@openpo.dev
-            </a>{' '}
-            /{' '}
-            <a href="mailto:help@openpo.dev" className="underline">
-              help@openpo.dev
-            </a>
-          </li>
-        </ul>
+        {isOpenBeleg ? (
+          <ul className="space-y-1 font-mono text-xs">
+            <li>
+              Rechtliches &amp; Betreiberkontakt:{' '}
+              <a href={`mailto:${contact.primaryEmail}`} className="underline">
+                {contact.primaryEmail}
+              </a>
+            </li>
+            <li className="font-sans text-neutral-600">
+              Hinweis: Die kostenlose E-Rechnungsprüfung unter openbeleg.de läuft vollständig als
+              Self-Service ohne individuellen E-Mail-Support.
+            </li>
+          </ul>
+        ) : (
+          <ul className="space-y-1 font-mono text-xs">
+            <li>
+              General &amp; Commercial:{' '}
+              <a href="mailto:contact@openpo.dev" className="underline">
+                contact@openpo.dev
+              </a>{' '}
+              /{' '}
+              <a href="mailto:kontakt@openpo.dev" className="underline">
+                kontakt@openpo.dev
+              </a>
+            </li>
+            <li>
+              Technical Support:{' '}
+              <a href="mailto:support@openpo.dev" className="underline">
+                support@openpo.dev
+              </a>{' '}
+              /{' '}
+              <a href="mailto:help@openpo.dev" className="underline">
+                help@openpo.dev
+              </a>
+            </li>
+          </ul>
+        )}
       </section>
 
       {vatId && (
@@ -72,8 +96,8 @@ export default function ImpressumPage() {
           The MCP CLI (<code>@openpo/mcp</code>) and offline Ed25519 SDK (<code>@openpo/sdk</code>)
           are licensed under <strong>MIT</strong>. Commercial non-AGPL licenses and enterprise{' '}
           <code>ee/</code> modules are available directly via{' '}
-          <a href="mailto:contact@openpo.dev" className="underline">
-            contact@openpo.dev
+          <a href={`mailto:${contact.primaryEmail}`} className="underline">
+            {contact.primaryEmail}
           </a>
           .
         </p>

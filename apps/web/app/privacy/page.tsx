@@ -1,13 +1,20 @@
+import { headers } from 'next/headers';
 import { Guide } from '../_components/Guide';
+import { detectBrandFromHost, getBrandContactInfo } from '../_lib/brand';
 
-export const metadata = { title: 'Privacy and data handling | OpenPO', description: 'How the public checker, workspaces, hosted storage and subscriptions handle information.' };
+export const dynamic = 'force-dynamic';
+export const metadata = { title: 'Privacy and data handling | OpenPO & OpenBeleg', description: 'How the public checker, workspaces, hosted storage and subscriptions handle information.' };
 
-export default function PrivacyPage() {
+export default async function PrivacyPage() {
+  const hdrs = await headers();
+  const brand = detectBrandFromHost(hdrs.get('x-forwarded-host') ?? hdrs.get('host'));
+  const contact = getBrandContactInfo(brand);
+
   return (
     <Guide title="Privacy and data handling" intro="The public checker and a supplier portal handle files differently. For an evaluation, use the built-in samples.">
       <section>
         <h2>Who operates the service</h2>
-        <p>Dr. Alexander Monas operates OpenPO. The <a href="/impressum">legal notice</a> gives the postal address and contact information. For questions about personal data, email <a href="mailto:contact@openpo.dev">contact@openpo.dev</a>.</p>
+        <p>Dr. Alexander Monas operates {contact.brandName}. The <a href="/impressum">legal notice</a> gives the postal address and contact information. For questions about personal data, email <a href={`mailto:${contact.primaryEmail}`}>{contact.primaryEmail}</a>.</p>
       </section>
       <section>
         <h2>Public checker</h2>

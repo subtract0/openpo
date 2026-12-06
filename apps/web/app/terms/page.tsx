@@ -1,8 +1,15 @@
+import { headers } from 'next/headers';
 import { Guide } from '../_components/Guide';
+import { detectBrandFromHost, getBrandContactInfo } from '../_lib/brand';
 
-export const metadata = { title: 'Draft business service terms | OpenPO', description: 'Scope and evaluation conditions for the hosted procurement service.' };
+export const dynamic = 'force-dynamic';
+export const metadata = { title: 'Draft business service terms | OpenPO & OpenBeleg', description: 'Scope and evaluation conditions for the hosted procurement and e-invoice service.' };
 
-export default function TermsPage() {
+export default async function TermsPage() {
+  const hdrs = await headers();
+  const brand = detectBrandFromHost(hdrs.get('x-forwarded-host') ?? hdrs.get('host'));
+  const contact = getBrandContactInfo(brand);
+
   return (
     <Guide title="Business service terms · Draft" intro="These proposed terms explain the scope of the hosted evaluation for businesses. Paid subscriptions are closed to new purchases pending release.">
       <section>
@@ -15,7 +22,7 @@ export default function TermsPage() {
       </section>
       <section>
         <h2>Existing subscriptions</h2>
-        <p>Refer to the order and terms applicable to your subscription. The <a href="/billing">billing page</a> shows workspace plan information. For a billing or cancellation request, contact <a href="mailto:contact@openpo.dev">contact@openpo.dev</a>. This draft does not amend existing agreements.</p>
+        <p>Refer to the order and terms applicable to your subscription. The <a href="/billing">billing page</a> shows workspace plan information. For a billing or cancellation request, contact <a href={`mailto:${contact.primaryEmail}`}>{contact.primaryEmail}</a>. This draft does not amend existing agreements.</p>
       </section>
       <section>
         <h2>Data and source licenses</h2>

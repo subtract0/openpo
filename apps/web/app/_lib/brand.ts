@@ -19,3 +19,22 @@ export function getReceiptSigningKeyPem(): string | null {
 export function getIssuerBaseUrlForBrand(brand: VerificationBrand): string {
   return brand === 'openbeleg' ? 'https://openbeleg.de' : 'https://openpo.dev';
 }
+
+export function getBrandContactInfo(brand: VerificationBrand): {
+  brandName: string;
+  domain: string;
+  primaryEmail: string;
+} {
+  if (brand === 'openbeleg') {
+    return {
+      brandName: 'OpenBeleg',
+      domain: 'openbeleg.de',
+      primaryEmail: 'info@openbeleg.de',
+    };
+  }
+  return {
+    brandName: 'OpenPO',
+    domain: 'openpo.dev',
+    primaryEmail: 'contact@openpo.dev',
+  };
+}

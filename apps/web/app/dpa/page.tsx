@@ -1,8 +1,15 @@
+import { headers } from 'next/headers';
 import { Guide } from '../_components/Guide';
+import { detectBrandFromHost, getBrandContactInfo } from '../_lib/brand';
 
-export const metadata = { title: 'Draft data processing terms | OpenPO', description: 'Data-processing scope for evaluating OpenPO and the status of the hosted agreement.' };
+export const dynamic = 'force-dynamic';
+export const metadata = { title: 'Draft data processing terms | OpenPO & OpenBeleg', description: 'Data-processing scope for evaluating OpenPO/OpenBeleg and the status of the hosted agreement.' };
 
-export default function DpaPage() {
+export default async function DpaPage() {
+  const hdrs = await headers();
+  const brand = detectBrandFromHost(hdrs.get('x-forwarded-host') ?? hdrs.get('host'));
+  const contact = getBrandContactInfo(brand);
+
   return (
     <Guide title="Data processing agreement · Draft" intro="This draft describes the proposed scope for business customers. A concluded agreement and its annexes are required before entrusting personal data to OpenPO as your processor. Evaluate the software with fictional records in the meantime.">
       <section>
@@ -25,7 +32,7 @@ export default function DpaPage() {
       </section>
       <section>
         <h2>Request an agreement</h2>
-        <p>Businesses on any plan may contact <a href="mailto:contact@openpo.dev">contact@openpo.dev</a> for the agreement applicable to their deployment. Viewing or printing this draft does not execute an agreement.</p>
+        <p>Businesses on any plan may contact <a href={`mailto:${contact.primaryEmail}`}>{contact.primaryEmail}</a> for the agreement applicable to their deployment. Viewing or printing this draft does not execute an agreement.</p>
       </section>
     </Guide>
   );
