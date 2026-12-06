@@ -122,7 +122,11 @@ jobs:
           docker build -f apps/web/Dockerfile -t openpo-web:ci .
           docker run --rm --entrypoint sh openpo-web:ci -c "
             test -f apps/web/server.js &&
-            test -f apps/web/public/llms.txt &&
-            test -f apps/web/public/.well-known/openpo.json &&
+            test -f apps/web/.next/server/app/llms.txt/route.js &&
+            test -f apps/web/.next/server/app/SKILL.md/route.js &&
+            test -f apps/web/.next/server/app/openapi.json/route.js &&
+            test -f apps/web/.next/server/app/.well-known/agent-card.json/route.js &&
+            test -f apps/web/.next/server/app/.well-known/openpo.json/route.js &&
+            test -f apps/web/.next/server/app/.well-known/openbeleg.json/route.js &&
             echo 'Web image layout verified'
           "

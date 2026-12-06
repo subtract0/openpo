@@ -49,13 +49,24 @@ async function run() {
   assert.equal(ready.db, 'connected');
   console.log(`[PASS 1/6] /health & /ready ok (v${health.version}, db=${ready.db})`);
 
-  // 2. MCP Streamable HTTP exposes all 10 tools
+  // 2. MCP Streamable HTTP exposes all 14 authenticated tools + 4 keyless public tools
   const toolsRes = (await mcpCall(1, 'tools/list')) as {
     result?: { tools?: Array<{ name: string }> };
   };
   const toolNames = (toolsRes.result?.tools ?? []).map((t) => t.name);
-  assert.equal(toolNames.length, 10, `Expected 10 MCP tools, got ${toolNames.length}`);
-  console.log(`[PASS 2/6] MCP Streamable HTTP verified (${toolNames.length} tools)`);
+  assert.equal(toolNames.length, 14, `Expected 14 MCP tools, got ${toolNames.length}`);
+  const pubMcpRes = await fetch(`${API}/v1/mcp/public`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+    },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
+  });
+  assert.equal(pubMcpRes.status, 200, `Public MCP tools/list failed with HTTP ${pubMcpRes.status}`);
+  const pubTools = ((await pubMcpRes.json()) as { result?: { tools?: Array<{ name: string }> } }).result?.tools ?? [];
+  assert.equal(pubTools.length, 4, `Expected 4 public MCP tools, got ${pubTools.length}`);
+  console.log(`[PASS 2/6] MCP Streamable HTTP verified (${toolNames.length} workspace + ${pubTools.length} public tools)`);
 
   // 3. Machine-readable supplier portal JSON
   const portalRes = await fetch(`${API}/portal/o/${PORTAL_TOKEN}?format=json`);
