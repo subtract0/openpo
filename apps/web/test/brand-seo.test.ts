@@ -1,0 +1,66 @@
+import { describe, it, expect } from 'vitest';
+import {
+  detectBrandFromHost,
+  getHeaderHost,
+  getRobotsForHost,
+  getRootMetadataForHost,
+  getRouteMetadataForHost,
+  getSitemapForHost,
+} from '../app/_lib/brand';
+
+describe('Pass 24 — Dual-Brand Host-Aware Metadata, Robots & Sitemap', () => {
+  it('prefers x-forwarded-host over host and detects brands accurately', () => {
+    const h = new Headers({ host: 'openpo-web:3000', 'x-forwarded-host': 'verify.openbeleg.de, 10.0.0.1' });
+    expect(getHeaderHost(h)).toBe('verify.openbeleg.de');
+    expect(detectBrandFromHost(getHeaderHost(h))).toBe('openbeleg');
+    expect(detectBrandFromHost('openbeleg.de:443')).toBe('openbeleg');
+    expect(detectBrandFromHost('www.openbeleg.de')).toBe('openbeleg');
+    expect(detectBrandFromHost('openpo.dev')).toBe('openpo');
+    expect(detectBrandFromHost('localhost:3000')).toBe('openpo');
+  });
+
+  it('serves German OpenBeleg metadata on openbeleg.de and verify.openbeleg.de', () => {
+    const root = getRootMetadataForHost('openbeleg.de');
+    expect(root.brand).toBe('openbeleg');
+    expect(root.lang).toBe('de');
+    expect(String(root.metadata.metadataBase)).toBe('https://openbeleg.de/');
+    expect(String(root.metadata.title)).toContain('OpenBeleg');
+    expect(String(root.metadata.title)).not.toContain('OpenPO');
+
+    const verify = getRootMetadataForHost('verify.openbeleg.de');
+    expect(verify.lang).toBe('de');
+    expect(String(verify.metadata.metadataBase)).toBe('https://verify.openbeleg.de/');
+    expect(String(verify.metadata.title)).toContain('OpenBeleg Verify');
+
+    const kriterien = getRouteMetadataForHost('openbeleg.de', 'trust');
+    expect(String(kriterien.title)).toContain('OpenBeleg');
+    expect(String(kriterien.title)).not.toContain('OpenPO');
+  });
+
+  it('keeps English OpenPO metadata intact on openpo.dev', () => {
+    const root = getRootMetadataForHost('openpo.dev');
+    expect(root.brand).toBe('openpo');
+    expect(root.lang).toBe('en');
+    expect(String(root.metadata.metadataBase)).toBe('https://openpo.dev/');
+    expect(String(root.metadata.title)).toContain('OpenPO');
+  });
+
+  it('isolates robots.txt and sitemap.xml per domain with zero cross-brand leakage', () => {
+    const belegRobots = getRobotsForHost('openbeleg.de');
+    expect(belegRobots.sitemap).toBe('https://openbeleg.de/sitemap.xml');
+
+    const belegMap = getSitemapForHost('openbeleg.de').map((e) => e.url);
+    expect(belegMap).toContain('https://openbeleg.de/');
+    expect(belegMap).toContain('https://openbeleg.de/kriterien');
+    expect(belegMap).toContain('https://verify.openbeleg.de/');
+    expect(belegMap.every((u) => u.includes('openbeleg.de'))).toBe(true);
+
+    const poRobots = getRobotsForHost('openpo.dev');
+    expect(poRobots.sitemap).toBe('https://openpo.dev/sitemap.xml');
+
+    const poMap = getSitemapForHost('openpo.dev').map((e) => e.url);
+    expect(poMap).toContain('https://openpo.dev/generate');
+    expect(poMap).toContain('https://openpo.dev/trust');
+    expect(poMap.every((u) => u.includes('openpo.dev'))).toBe(true);
+  });
+});

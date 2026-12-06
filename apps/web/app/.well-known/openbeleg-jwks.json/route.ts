@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { buildOpenBelegJwks } from '@openpo/einvoice';
 import {
   detectBrandFromHost,
+  getHeaderHost,
   getIssuerBaseUrlForBrand,
   getReceiptSigningKeyPem,
 } from '../../_lib/brand';
@@ -28,7 +29,7 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const brand = detectBrandFromHost(req.headers.get('host'));
+    const brand = detectBrandFromHost(getHeaderHost(req.headers));
     const issuerBase = getIssuerBaseUrlForBrand(brand);
     const jwks = buildOpenBelegJwks(keyPem, issuerBase);
     return NextResponse.json(jwks, {
@@ -36,6 +37,7 @@ export async function GET(req: NextRequest) {
       headers: {
         'content-type': 'application/jwk-set+json; charset=utf-8',
         'cache-control': 'public, max-age=3600, stale-while-revalidate=86400',
+        'vary': 'Host',
         'access-control-allow-origin': '*',
       },
     });

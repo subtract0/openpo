@@ -8,7 +8,7 @@ import {
   type VerificationBrand,
   type XRechnungPoFlipInput,
 } from '@openpo/einvoice';
-import { detectBrandFromHost } from '../../_lib/brand';
+import { detectBrandFromHost, getHeaderHost } from '../../_lib/brand';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -71,7 +71,7 @@ export async function POST(req: NextRequest) {
       const brand: VerificationBrand =
         body.brand === 'openbeleg' || body.brand === 'openpo'
           ? body.brand
-          : detectBrandFromHost(req.headers.get('host'));
+          : detectBrandFromHost(getHeaderHost(req.headers));
       const hybrid = await buildZugferdHybridPdf(body, {
         locale: body.locale === 'en' ? 'en' : 'de',
         brand,

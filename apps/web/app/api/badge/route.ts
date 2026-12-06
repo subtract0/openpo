@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import type { VerificationBrand } from '@openpo/einvoice';
-import { detectBrandFromHost } from '../../_lib/brand';
+import { detectBrandFromHost, getHeaderHost } from '../../_lib/brand';
 
 export const runtime = 'nodejs';
 
@@ -117,7 +117,7 @@ export async function GET(req: NextRequest) {
   const brand: VerificationBrand =
     brandParam === 'openbeleg' || brandParam === 'openpo'
       ? brandParam
-      : detectBrandFromHost(req.headers.get('host'));
+      : detectBrandFromHost(getHeaderHost(req.headers));
 
   const svg =
     style === 'pill'

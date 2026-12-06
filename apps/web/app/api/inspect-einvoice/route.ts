@@ -8,6 +8,7 @@ import {
 } from '@openpo/einvoice';
 import {
   detectBrandFromHost,
+  getHeaderHost,
   getIssuerBaseUrlForBrand,
   getReceiptSigningKeyPem,
 } from '../../_lib/brand';
@@ -168,7 +169,7 @@ export async function POST(req: NextRequest) {
     });
 
     const signingKey = getReceiptSigningKeyPem();
-    const brand = detectBrandFromHost(req.headers.get('host'));
+    const brand = detectBrandFromHost(getHeaderHost(req.headers));
     let receipt = null;
     if (signingKey) {
       try {

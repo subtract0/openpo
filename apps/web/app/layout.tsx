@@ -1,18 +1,20 @@
 import './globals.css';
 import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
+import { headers } from 'next/headers';
+import { getHeaderHost, getRootMetadataForHost } from './_lib/brand';
 
-const title = 'OpenPO | Invoice checks before payment';
-const description = 'Compare invoices with purchase orders, receipts and approved supplier bank details. Try a sample, inspect a discrepancy and see what finance needs to review.';
+export async function generateMetadata(): Promise<Metadata> {
+  const host = getHeaderHost(await headers());
+  return getRootMetadataForHost(host).metadata;
+}
 
-export const metadata: Metadata = {
-  metadataBase: new URL('https://openpo.dev'),
-  title,
-  description,
-  openGraph: { type: 'website', siteName: 'OpenPO', title, description },
-  twitter: { card: 'summary_large_image', title, description },
-};
-
-export default function RootLayout({ children }: { children: ReactNode }) {
-  return <html lang="en"><body className="min-h-screen bg-white text-neutral-900 antialiased">{children}</body></html>;
+export default async function RootLayout({ children }: { children: ReactNode }) {
+  const host = getHeaderHost(await headers());
+  const { lang } = getRootMetadataForHost(host);
+  return (
+    <html lang={lang}>
+      <body className="min-h-screen bg-white text-neutral-900 antialiased">{children}</body>
+    </html>
+  );
 }

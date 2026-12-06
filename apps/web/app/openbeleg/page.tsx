@@ -80,10 +80,10 @@ export default function OpenBelegHomePage() {
           </div>
           <div className="rounded-xl border bg-white p-5 shadow-sm">
             <div className="font-mono text-xs font-bold text-emerald-800">2 · KRYPTOGRAFISCH SIGNIERT</div>
-            <h2 className="mt-1 text-base font-bold text-neutral-950">Ed25519-Prüfnachweis &amp; SHA-256</h2>
+            <h2 className="mt-1 text-base font-bold text-neutral-950">Ed25519-Prüfnachweis &amp; PDF-Prüfbericht</h2>
             <p className="mt-2 text-xs leading-relaxed text-neutral-600">
-              Jede Prüfung erzeugt ein fälschungssicheres <code>openbeleg.receipt.v1</code>-JSON mit
-              Ed25519-Signatur. Verifizierbar gegen unseren öffentlichen Schlüssel unter{' '}
+              Jede Prüfung erzeugt ein fälschungssicheres <code>openbeleg.receipt.v1</code>-JSON sowie einen
+              druckbaren PDF-Prüfbericht mit QR-Code und eingebettetem JSON — verifizierbar gegen{' '}
               <a href="/.well-known/openbeleg-jwks.json" className="font-mono underline text-emerald-800">
                 /.well-known/openbeleg-jwks.json
               </a>
@@ -126,7 +126,7 @@ export default function OpenBelegHomePage() {
               <div className="mt-1 text-2xl font-bold text-neutral-950">0 €</div>
               <ul className="mt-3 space-y-1.5 text-xs text-neutral-700">
                 <li>✓ Unbegrenzte Browser-Prüfung &amp; Erstellung</li>
-                <li>✓ Signierter Ed25519-Prüfnachweis</li>
+                <li>✓ Signierter Ed25519-Prüfnachweis &amp; PDF-Bericht</li>
                 <li>✓ Rundes „Made with OpenBeleg“-Goldsiegel</li>
                 <li>✓ Offener Quellcode (AGPLv3)</li>
               </ul>

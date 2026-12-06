@@ -1,6 +1,10 @@
 import type { MetadataRoute } from 'next';
+import { headers } from 'next/headers';
+import { getHeaderHost, getSitemapForHost } from './_lib/brand';
 
-export default function sitemap(): MetadataRoute.Sitemap {
-  return ['/', '/de', '/check', '/generate', '/trust', '/verify', '/docs', '/developers', '/billing', '/privacy', '/terms', '/dpa', '/impressum']
-    .map((path) => ({ url: `https://openpo.dev${path}` }));
+export const dynamic = 'force-dynamic';
+
+export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
+  const host = getHeaderHost(await headers());
+  return getSitemapForHost(host);
 }
