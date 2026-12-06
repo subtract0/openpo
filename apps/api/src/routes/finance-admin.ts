@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { Hono } from 'hono';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import * as schema from '@openpo/db';
@@ -23,6 +23,7 @@ import {
   isValidIanaTimezone,
   sha256Hex,
   recordAuditEvent,
+  encodeWindows1252,
 } from '@openpo/core';
 import { generateAdminApiKey, generateAgentApiKey } from '../middleware/auth';
 import { GRANULAR_MCP_SCOPES } from '../mcp/security';
@@ -524,6 +525,94 @@ export function createFinanceAdminRouter(deps: {
         return c.json({ error: 'VERIFIED_IBAN_REQUIRED_FOR_APPROVAL' }, 400);
       }
 
+      // Pass 21: Dual-control (4-eyes) protection for changing an already-verified vendor IBAN
+      let fourEyesProposedBy: string | null = null;
+      if (ibanChanged) {
+        const activeHumans = await tx
+          .select({ id: schema.apiKeys.id })
+          .from(schema.apiKeys)
+          .where(
+            and(
+              eq(schema.apiKeys.workspaceId, workspaceId),
+              eq(schema.apiKeys.requesterType, 'human'),
+              inArray(schema.apiKeys.role, ['owner', 'finance_admin']),
+              isNull(schema.apiKeys.revokedAt)
+            )
+          );
+
+        if (activeHumans.length >= 2) {
+          const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
+          const recentProposals = await tx
+            .select()
+            .from(schema.auditEvents)
+            .where(
+              and(
+                eq(schema.auditEvents.workspaceId, workspaceId),
+                eq(schema.auditEvents.action, 'vendor.iban_change_proposed'),
+                eq(schema.auditEvents.targetId, vendorId),
+                ne(schema.auditEvents.actorId, userId),
+                gte(schema.auditEvents.createdAt, cutoff)
+              )
+            )
+            .orderBy(desc(schema.auditEvents.createdAt))
+            .limit(10);
+
+          const matchingProposal = recentProposals.find((ev) => {
+            const meta = (ev.metadataJson ?? {}) as Record<string, unknown>;
+            return (
+              meta.newIbanHash === nextIbanHash &&
+              meta.baseIbanVersion === existing.ibanVersion
+            );
+          });
+
+          if (!matchingProposal) {
+            await recordAuditEvent(tx, {
+              workspaceId,
+              actorType: 'human',
+              actorId: userId,
+              action: 'vendor.iban_change_proposed',
+              targetType: 'vendor',
+              targetId: vendorId,
+              reason: body.verificationNote?.trim() || null,
+              metadata: {
+                legalName: existing.legalName,
+                previousIbanHashPrefix: existing.ibanHash?.slice(0, 12) ?? null,
+                newIbanHashPrefix: nextIbanHash.slice(0, 12),
+                newIbanHash: nextIbanHash,
+                baseIbanVersion: existing.ibanVersion,
+              },
+            });
+
+            return c.json(
+              {
+                pendingSecondApproval: true,
+                status: 'pending_second_approval',
+                vendorId,
+                proposedBy: userId,
+                newIbanHashPrefix: nextIbanHash.slice(0, 12),
+                activeAdminCount: activeHumans.length,
+                message:
+                  '4-eyes IBAN protection: a second distinct active admin key must confirm this exact IBAN within 24 hours.',
+              },
+              202
+            );
+          }
+          fourEyesProposedBy = matchingProposal.actorId;
+        } else {
+          const note = body.verificationNote?.trim() ?? '';
+          if (note.length < 8) {
+            return c.json(
+              {
+                error: 'IBAN_ROTATION_REQUIRES_CALLBACK_NOTE',
+                message:
+                  'Rotating a verified vendor IBAN in a single-admin workspace requires a verificationNote (at least 8 characters, e.g. phone callback confirmation), or mint a backup admin key for 4-eyes approval.',
+              },
+              400
+            );
+          }
+        }
+      }
+
       const nextIbanVersion = ibanChanged ? existing.ibanVersion + 1 : existing.ibanVersion;
       const [updated] = await tx
         .update(schema.vendors)
@@ -561,10 +650,16 @@ export function createFinanceAdminRouter(deps: {
           previousIbanHashPrefix: existing.ibanHash?.slice(0, 12) ?? null,
           newIbanHashPrefix: nextIbanHash.slice(0, 12),
           ibanVersion: nextIbanVersion,
+          ...(fourEyesProposedBy
+            ? { fourEyesConfirmed: true, proposedBy: fourEyesProposedBy, confirmedBy: userId }
+            : {}),
         },
       });
 
-      return c.json({ vendor: { ...updated, hasVerifiedIban: true } });
+      return c.json({
+        vendor: { ...updated, hasVerifiedIban: true },
+        ...(fourEyesProposedBy ? { fourEyesConfirmed: true, proposedBy: fourEyesProposedBy } : {}),
+      });
     });
   });
 
@@ -1089,6 +1184,34 @@ export function createFinanceAdminRouter(deps: {
     return c.json(batch);
   });
 
+  // Pass 21: Opt-in DATEV EXTF v700 Buchungsstapel (SKR03 / SKR04, CP1252 download)
+  router.post('/api/v1/finance/exports/datev-extf', async (c) => {
+    const { workspaceId, userId } = c.get('admin');
+    const body = z
+      .object({
+        consultantNumber: z.number().int().min(1001).max(9999999).optional(),
+        clientNumber: z.number().int().min(1).max(99999).optional(),
+        chartOfAccounts: z.enum(['SKR03', 'SKR04']).optional(),
+        expenseAccount: z.string().regex(/^\d{4,9}$/).optional(),
+        creditorAccount: z.string().regex(/^\d{4,9}$/).optional(),
+        batchLabel: z.string().trim().min(1).max(30).optional(),
+      })
+      .parse(await c.req.json().catch(() => ({})));
+
+    const batch = await exportApprovedVouchersAtomic(db, {
+      workspaceId,
+      format: 'datev_extf_v700',
+      createdById: userId,
+      datevOptions: body,
+    });
+    return c.json({
+      ...batch,
+      encoding: 'windows-1252',
+      advisory:
+        'Structural DATEV EXTF v700 draft — validate via test import in DATEV Unternehmen online / Kanzlei-Rechnungswesen before live booking.',
+    });
+  });
+
   router.get('/api/v1/finance/exports', async (c) => {
     const { workspaceId } = c.get('admin');
     const batches = await db
@@ -1123,16 +1246,22 @@ export function createFinanceAdminRouter(deps: {
       )
       .limit(1);
     if (!batch) return c.json({ error: 'EXPORT_BATCH_NOT_FOUND' }, 404);
+    const isExtf = batch.exportKind === 'datev_extf_v700';
     const mime =
       batch.exportKind === 'sepa_pain001'
         ? 'application/xml; charset=utf-8'
         : batch.exportKind === 'accounting_json'
           ? 'application/json; charset=utf-8'
-          : 'text/csv; charset=utf-8';
+          : isExtf
+            ? 'text/csv; charset=windows-1252'
+            : 'text/csv; charset=utf-8';
     const safeName = batch.filename.replace(/[^A-Za-z0-9._-]+/g, '_');
     c.header('content-type', mime);
     c.header('content-disposition', `attachment; filename="${safeName}"`);
     c.header('x-openpo-batch-sha256', batch.payloadSha256);
+    if (isExtf) {
+      return c.body(Buffer.from(encodeWindows1252(batch.payloadText)));
+    }
     return c.body(batch.payloadText);
   });
 

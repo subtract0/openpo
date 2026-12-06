@@ -2,6 +2,10 @@ import crypto from 'node:crypto';
 import { and, asc, eq, gte, inArray, isNotNull, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import * as schema from '@openpo/db';
+import {
+  buildDatevExtfV700Buchungsstapel,
+  type DatevExtfOptions,
+} from './datev-extf';
 
 type AuditExecutor = Pick<PostgresJsDatabase<typeof schema>, 'insert'>;
 
@@ -195,9 +199,10 @@ export async function exportApprovedVouchersAtomic(
   db: PostgresJsDatabase<typeof schema>,
   params: {
     workspaceId: string;
-    format: 'datev_csv' | 'json';
+    format: 'datev_csv' | 'datev_extf_v700' | 'json';
     limit?: number;
     createdById?: string;
+    datevOptions?: DatevExtfOptions;
   }
 ) {
   return db.transaction(async (tx) => {
@@ -268,8 +273,26 @@ export async function exportApprovedVouchersAtomic(
     });
 
     const isCsv = params.format === 'datev_csv';
+    const isExtf = params.format === 'datev_extf_v700';
     let payloadText: string;
-    if (isCsv) {
+    if (isExtf) {
+      payloadText = buildDatevExtfV700Buchungsstapel(
+        records.map((r, idx) => ({
+          invoiceNumber: r.invoiceNumber,
+          invoiceTypeCode: r.invoiceTypeCode,
+          issueDate: r.issueDate,
+          currency: r.currency,
+          totalNetMinor: r.totalNetMinor,
+          totalVatMinor: r.totalVatMinor,
+          totalGrossMinor: r.totalGrossMinor,
+          poNumber: r.poNumber,
+          vendorName: r.vendorName,
+          vendorVatId: r.vendorVatId,
+          rawXmlSha256: lockedInvoices[idx].rawXmlSha256,
+        })),
+        params.datevOptions
+      );
+    } else if (isCsv) {
       // Honest general-purpose Accounting Voucher CSV (NOT claiming DATEV EXTF v700 Buchungsstapel)
       const header =
         'Brutto;Zahlbetrag;Soll/Haben;WKZ;Belegdatum;Belegfeld1;Belegfeld2;Buchungstext;Beleg_SHA256';
@@ -311,12 +334,18 @@ export async function exportApprovedVouchersAtomic(
       );
     }
 
-    const exportKind = isCsv ? 'accounting_csv' : 'accounting_json';
+    const exportKind = isExtf
+      ? 'datev_extf_v700'
+      : isCsv
+        ? 'accounting_csv'
+        : 'accounting_json';
     const payloadSha256 = crypto.createHash('sha256').update(payloadText, 'utf8').digest('hex');
     const dateStamp = new Date().toISOString().slice(0, 10);
-    const filename = isCsv
-      ? `openpo-accounting-${dateStamp}-${payloadSha256.slice(0, 8)}.csv`
-      : `openpo-accounting-${dateStamp}-${payloadSha256.slice(0, 8)}.json`;
+    const filename = isExtf
+      ? `EXTF_OpenPO_Buchungsstapel_${dateStamp}_${payloadSha256.slice(0, 8)}.csv`
+      : isCsv
+        ? `openpo-accounting-${dateStamp}-${payloadSha256.slice(0, 8)}.csv`
+        : `openpo-accounting-${dateStamp}-${payloadSha256.slice(0, 8)}.json`;
 
     const [batch] = await tx
       .insert(schema.exportBatches)

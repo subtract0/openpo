@@ -33,6 +33,14 @@ interface GeneratedResponse {
   };
 }
 
+interface LineItemDraft {
+  description: string;
+  qty: string;
+  unitPriceEur: string;
+  vatPct: string;
+  uomCode: 'C62' | 'HUR' | 'DAY';
+}
+
 interface FormState {
   invoiceNumber: string;
   docType: '380' | '381' | '384';
@@ -59,11 +67,10 @@ interface FormState {
   buyerPostalCode: string;
   buyerCity: string;
   buyerCountry: string;
-  lineDescription: string;
-  lineQty: string;
-  lineUnitPriceEur: string;
-  lineVatPct: string;
+  lines: LineItemDraft[];
 }
+
+const SELLER_STORAGE_KEY = 'openpo_saved_seller_profile_v1';
 
 const PRESETS: Record<'standard' | 'prepaid' | 'credit' | 'correction', FormState> = {
   standard: {
@@ -92,10 +99,15 @@ const PRESETS: Record<'standard' | 'prepaid' | 'credit' | 'correction', FormStat
     buyerPostalCode: '10117',
     buyerCity: 'Berlin',
     buyerCountry: 'DE',
-    lineDescription: 'Wartung & Einrichtung (Standardposition)',
-    lineQty: '1',
-    lineUnitPriceEur: '100.00',
-    lineVatPct: '19',
+    lines: [
+      {
+        description: 'Wartung & Einrichtung (Standardposition)',
+        qty: '1',
+        unitPriceEur: '100.00',
+        vatPct: '19',
+        uomCode: 'C62',
+      },
+    ],
   },
   prepaid: {
     invoiceNumber: 'MUSTER-002',
@@ -123,10 +135,15 @@ const PRESETS: Record<'standard' | 'prepaid' | 'credit' | 'correction', FormStat
     buyerPostalCode: '10117',
     buyerCity: 'Berlin',
     buyerCountry: 'DE',
-    lineDescription: 'Schlussrechnung nach Anzahlung (119 € − 100 € = 19 € offen)',
-    lineQty: '1',
-    lineUnitPriceEur: '100.00',
-    lineVatPct: '19',
+    lines: [
+      {
+        description: 'Schlussrechnung nach Anzahlung (119 € − 100 € = 19 € offen)',
+        qty: '1',
+        unitPriceEur: '100.00',
+        vatPct: '19',
+        uomCode: 'C62',
+      },
+    ],
   },
   credit: {
     invoiceNumber: 'GS-001',
@@ -154,10 +171,15 @@ const PRESETS: Record<'standard' | 'prepaid' | 'credit' | 'correction', FormStat
     buyerPostalCode: '10117',
     buyerCity: 'Berlin',
     buyerCountry: 'DE',
-    lineDescription: 'Gutschrift / Korrektur zu Rechnung MUSTER-001',
-    lineQty: '1',
-    lineUnitPriceEur: '20.00',
-    lineVatPct: '19',
+    lines: [
+      {
+        description: 'Gutschrift / Korrektur zu Rechnung MUSTER-001',
+        qty: '1',
+        unitPriceEur: '20.00',
+        vatPct: '19',
+        uomCode: 'C62',
+      },
+    ],
   },
   correction: {
     invoiceNumber: 'KORR-001',
@@ -185,10 +207,15 @@ const PRESETS: Record<'standard' | 'prepaid' | 'credit' | 'correction', FormStat
     buyerPostalCode: '10117',
     buyerCity: 'Berlin',
     buyerCountry: 'DE',
-    lineDescription: 'Rechnungskorrektur (Typ 384) zu MUSTER-001',
-    lineQty: '1',
-    lineUnitPriceEur: '80.00',
-    lineVatPct: '19',
+    lines: [
+      {
+        description: 'Rechnungskorrektur (Typ 384) zu MUSTER-001',
+        qty: '1',
+        unitPriceEur: '80.00',
+        vatPct: '19',
+        uomCode: 'C62',
+      },
+    ],
   },
 };
 
@@ -208,12 +235,37 @@ export default function GenerateXRechnungPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [result, setResult] = useState<GeneratedResponse | null>(null);
   const [copied, setCopied] = useState(false);
+  const [sellerSavedNotice, setSellerSavedNotice] = useState<string | null>(null);
+  const [hasSavedSeller, setHasSavedSeller] = useState(false);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
       const lang = new URLSearchParams(window.location.search).get('lang');
       if (lang === 'en') setLocale('en');
       else if (lang === 'de') setLocale('de');
+
+      try {
+        const raw = window.localStorage.getItem(SELLER_STORAGE_KEY);
+        if (raw) {
+          const saved = JSON.parse(raw) as Partial<FormState>;
+          setHasSavedSeller(true);
+          setForm((prev) => ({
+            ...prev,
+            ...(saved.sellerName ? { sellerName: saved.sellerName } : {}),
+            ...(saved.sellerVatId ? { sellerVatId: saved.sellerVatId } : {}),
+            ...(saved.sellerIban ? { sellerIban: saved.sellerIban } : {}),
+            ...(saved.sellerContactName ? { sellerContactName: saved.sellerContactName } : {}),
+            ...(saved.sellerContactPhone ? { sellerContactPhone: saved.sellerContactPhone } : {}),
+            ...(saved.sellerEmail ? { sellerEmail: saved.sellerEmail } : {}),
+            ...(saved.sellerStreet ? { sellerStreet: saved.sellerStreet } : {}),
+            ...(saved.sellerPostalCode ? { sellerPostalCode: saved.sellerPostalCode } : {}),
+            ...(saved.sellerCity ? { sellerCity: saved.sellerCity } : {}),
+            ...(saved.sellerCountry ? { sellerCountry: saved.sellerCountry } : {}),
+          }));
+        }
+      } catch {
+        // Ignore unavailable or malformed localStorage
+      }
     }
   }, []);
 
@@ -221,6 +273,58 @@ export default function GenerateXRechnungPage() {
 
   function updateField<K extends keyof FormState>(key: K, value: FormState[K]) {
     setForm((prev) => ({ ...prev, [key]: value }));
+  }
+
+  function updateLine(index: number, patch: Partial<LineItemDraft>) {
+    setForm((prev) => ({
+      ...prev,
+      lines: prev.lines.map((line, idx) => (idx === index ? { ...line, ...patch } : line)),
+    }));
+  }
+
+  function addLine() {
+    setForm((prev) => ({
+      ...prev,
+      lines: [
+        ...prev.lines,
+        { description: '', qty: '1', unitPriceEur: '0.00', vatPct: '19', uomCode: 'C62' },
+      ],
+    }));
+  }
+
+  function removeLine(index: number) {
+    setForm((prev) => ({
+      ...prev,
+      lines: prev.lines.length > 1 ? prev.lines.filter((_, idx) => idx !== index) : prev.lines,
+    }));
+  }
+
+  function saveSellerLocally() {
+    if (typeof window === 'undefined') return;
+    const profile = {
+      sellerName: form.sellerName,
+      sellerVatId: form.sellerVatId,
+      sellerIban: form.sellerIban,
+      sellerContactName: form.sellerContactName,
+      sellerContactPhone: form.sellerContactPhone,
+      sellerEmail: form.sellerEmail,
+      sellerStreet: form.sellerStreet,
+      sellerPostalCode: form.sellerPostalCode,
+      sellerCity: form.sellerCity,
+      sellerCountry: form.sellerCountry,
+    };
+    window.localStorage.setItem(SELLER_STORAGE_KEY, JSON.stringify(profile));
+    setHasSavedSeller(true);
+    setSellerSavedNotice(de ? 'Nur lokal in diesem Browser gespeichert ✓' : 'Saved locally in this browser ✓');
+    setTimeout(() => setSellerSavedNotice(null), 2500);
+  }
+
+  function clearSavedSeller() {
+    if (typeof window === 'undefined') return;
+    window.localStorage.removeItem(SELLER_STORAGE_KEY);
+    setHasSavedSeller(false);
+    setSellerSavedNotice(de ? 'Gespeicherter Absender entfernt' : 'Saved seller cleared');
+    setTimeout(() => setSellerSavedNotice(null), 2000);
   }
 
   function buildPayload(state: FormState) {
@@ -254,15 +358,14 @@ export default function GenerateXRechnungPage() {
         city: state.buyerCity,
         countryCode: state.buyerCountry,
       },
-      lines: [
-        {
-          poLineNumber: state.poNumber.trim() ? 1 : undefined,
-          description: state.lineDescription,
-          qtyMicro: decimalToScaledString(state.lineQty || '0', 6),
-          unitPriceMinor: decimalToScaledString(state.lineUnitPriceEur || '0', 2),
-          vatRateBps: Math.round((Number(state.lineVatPct.replace(',', '.')) || 0) * 100),
-        },
-      ],
+      lines: state.lines.map((line, idx) => ({
+        poLineNumber: state.poNumber.trim() ? idx + 1 : undefined,
+        description: line.description,
+        qtyMicro: decimalToScaledString(line.qty || '0', 6),
+        unitPriceMinor: decimalToScaledString(line.unitPriceEur || '0', 2),
+        vatRateBps: Math.round((Number(line.vatPct.replace(',', '.')) || 0) * 100),
+        uomCode: line.uomCode,
+      })),
     };
   }
 
@@ -611,9 +714,32 @@ export default function GenerateXRechnungPage() {
 
           <div className="grid gap-6 border-t pt-5 md:grid-cols-2">
             <div className="space-y-3">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-neutral-600">
-                {de ? 'Verkäufer (BG-4 / BR-DE-2)' : 'Seller (BG-4 / BR-DE-2)'}
-              </h3>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-neutral-600">
+                  {de ? 'Verkäufer (BG-4 / BR-DE-2)' : 'Seller (BG-4 / BR-DE-2)'}
+                </h3>
+                <div className="flex items-center gap-2 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={saveSellerLocally}
+                    className="rounded border border-emerald-300 bg-emerald-50 px-2 py-0.5 font-medium text-emerald-900 hover:bg-emerald-100"
+                  >
+                    {de ? 'Absender lokal merken' : 'Remember seller locally'}
+                  </button>
+                  {hasSavedSeller && (
+                    <button
+                      type="button"
+                      onClick={clearSavedSeller}
+                      className="text-neutral-500 underline hover:text-neutral-800"
+                    >
+                      {de ? 'Löschen' : 'Clear'}
+                    </button>
+                  )}
+                </div>
+              </div>
+              {sellerSavedNotice && (
+                <p className="text-[11px] font-medium text-emerald-800">{sellerSavedNotice}</p>
+              )}
               <input value={form.sellerName} onChange={(e) => updateField('sellerName', e.target.value)} placeholder={de ? 'Firmenname' : 'Company name'} className="w-full rounded-md border border-neutral-300 px-3 py-2 text-xs" />
               <div className="grid grid-cols-2 gap-2">
                 <input value={form.sellerVatId} onChange={(e) => updateField('sellerVatId', e.target.value)} placeholder="USt-IdNr. (DE…)" className="rounded-md border border-neutral-300 px-3 py-2 font-mono text-xs" />
@@ -644,42 +770,111 @@ export default function GenerateXRechnungPage() {
                 <input value={form.buyerCity} onChange={(e) => updateField('buyerCity', e.target.value)} placeholder={de ? 'Ort' : 'City'} className="rounded-md border border-neutral-300 px-3 py-2 text-xs" />
                 <input value={form.buyerCountry} onChange={(e) => updateField('buyerCountry', e.target.value)} placeholder="DE" className="rounded-md border border-neutral-300 px-3 py-2 font-mono text-xs" />
               </div>
+            </div>
+          </div>
 
-              <h3 className="pt-2 text-xs font-semibold uppercase tracking-wide text-neutral-600">
-                {de ? 'Rechnungsposition (BG-25)' : 'Line item (BG-25)'}
+          <div className="space-y-3 border-t pt-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-neutral-600">
+                {de ? `Rechnungspositionen (BG-25 · ${form.lines.length})` : `Invoice line items (BG-25 · ${form.lines.length})`}
               </h3>
-              <input value={form.lineDescription} onChange={(e) => updateField('lineDescription', e.target.value)} placeholder={de ? 'Beschreibung' : 'Description'} className="w-full rounded-md border border-neutral-300 px-3 py-2 text-xs" />
-              <div className="grid grid-cols-3 gap-2">
-                <label className="space-y-1">
-                  <span className="text-[11px] text-neutral-500">{de ? 'Menge' : 'Qty'}</span>
-                  <input value={form.lineQty} onChange={(e) => updateField('lineQty', e.target.value)} className="w-full rounded-md border border-neutral-300 px-3 py-2 font-mono text-xs" />
-                </label>
-                <label className="space-y-1">
-                  <span className="text-[11px] text-neutral-500">{de ? 'Einzelpreis €' : 'Unit price €'}</span>
-                  <input value={form.lineUnitPriceEur} onChange={(e) => updateField('lineUnitPriceEur', e.target.value)} className="w-full rounded-md border border-neutral-300 px-3 py-2 font-mono text-xs" />
-                </label>
-                <label className="space-y-1">
-                  <span className="text-[11px] text-neutral-500">{de ? 'USt %' : 'VAT %'}</span>
-                  <select value={form.lineVatPct} onChange={(e) => updateField('lineVatPct', e.target.value)} className="w-full rounded-md border border-neutral-300 bg-white px-3 py-2 font-mono text-xs">
-                    <option value="19">19 %</option>
-                    <option value="7">7 %</option>
-                    <option value="0">0 %</option>
-                  </select>
-                </label>
-              </div>
+              <button
+                type="button"
+                onClick={addLine}
+                className="rounded-md border border-emerald-300 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-900 hover:bg-emerald-100"
+              >
+                {de ? '+ Position hinzufügen' : '+ Add line item'}
+              </button>
+            </div>
+            <div className="space-y-3">
+              {form.lines.map((line, idx) => (
+                <div key={idx} className="grid gap-2 rounded-lg border border-neutral-200 bg-neutral-50/70 p-3 md:grid-cols-12">
+                  <label className="space-y-1 md:col-span-5">
+                    <span className="text-[11px] text-neutral-500">{de ? `Pos. ${idx + 1} · Beschreibung` : `Line ${idx + 1} · Description`}</span>
+                    <input
+                      value={line.description}
+                      onChange={(e) => updateLine(idx, { description: e.target.value })}
+                      placeholder={de ? 'Leistung / Artikel' : 'Service / item'}
+                      className="w-full rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </label>
+                  <label className="space-y-1 md:col-span-2">
+                    <span className="text-[11px] text-neutral-500">{de ? 'Menge' : 'Qty'}</span>
+                    <input
+                      value={line.qty}
+                      onChange={(e) => updateLine(idx, { qty: e.target.value })}
+                      className="w-full rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                    />
+                  </label>
+                  <label className="space-y-1 md:col-span-1">
+                    <span className="text-[11px] text-neutral-500">{de ? 'Einh.' : 'Unit'}</span>
+                    <select
+                      value={line.uomCode}
+                      onChange={(e) => updateLine(idx, { uomCode: e.target.value as 'C62' | 'HUR' | 'DAY' })}
+                      className="w-full rounded-md border border-neutral-300 bg-white px-1.5 py-1.5 font-mono text-xs"
+                    >
+                      <option value="C62">Stk</option>
+                      <option value="HUR">Std</option>
+                      <option value="DAY">Tag</option>
+                    </select>
+                  </label>
+                  <label className="space-y-1 md:col-span-2">
+                    <span className="text-[11px] text-neutral-500">{de ? 'Einzelpreis €' : 'Unit €'}</span>
+                    <input
+                      value={line.unitPriceEur}
+                      onChange={(e) => updateLine(idx, { unitPriceEur: e.target.value })}
+                      className="w-full rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                    />
+                  </label>
+                  <label className="space-y-1 md:col-span-1">
+                    <span className="text-[11px] text-neutral-500">{de ? 'USt' : 'VAT'}</span>
+                    <select
+                      value={line.vatPct}
+                      onChange={(e) => updateLine(idx, { vatPct: e.target.value })}
+                      className="w-full rounded-md border border-neutral-300 bg-white px-1.5 py-1.5 font-mono text-xs"
+                    >
+                      <option value="19">19%</option>
+                      <option value="7">7%</option>
+                      <option value="0">0%</option>
+                    </select>
+                  </label>
+                  <div className="flex items-end justify-end md:col-span-1">
+                    {form.lines.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => removeLine(idx)}
+                        title={de ? 'Position entfernen' : 'Remove line'}
+                        className="rounded border border-red-200 bg-white px-2 py-1.5 text-xs text-red-700 hover:bg-red-50"
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
             </div>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-4 border-t pt-4">
-            <button
-              type="submit"
-              disabled={loading}
-              className="rounded-lg bg-emerald-800 px-5 py-2.5 text-xs font-semibold text-white hover:bg-emerald-900 disabled:opacity-60"
-            >
-              {loading
-                ? de ? 'Erzeuge & prüfe…' : 'Generating & checking…'
-                : de ? 'XRechnung 3.0 erzeugen' : 'Generate XRechnung 3.0'}
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="submit"
+                disabled={loading}
+                className="rounded-lg bg-emerald-800 px-5 py-2.5 text-xs font-semibold text-white hover:bg-emerald-900 disabled:opacity-60"
+              >
+                {loading
+                  ? de ? 'Erzeuge & prüfe…' : 'Generating & checking…'
+                  : de ? 'XRechnung 3.0 erzeugen' : 'Generate XRechnung 3.0'}
+              </button>
+              <button
+                type="button"
+                disabled={loading}
+                onClick={downloadZugferdPdf}
+                className="rounded-lg bg-neutral-900 px-5 py-2.5 text-xs font-semibold text-amber-200 hover:bg-neutral-800 disabled:opacity-60"
+              >
+                {de ? 'Direkt als ZUGFeRD-PDF (mit Goldsiegel) ↓' : 'Download ZUGFeRD PDF (Golden Seal) ↓'}
+              </button>
+            </div>
             <div className="flex flex-wrap gap-4 text-xs text-neutral-600">
               <a href={de ? '/check?lang=de' : '/check'} className="font-semibold text-emerald-800 underline">
                 {de ? 'Vorhandene Rechnung prüfen →' : 'Check an existing invoice →'}

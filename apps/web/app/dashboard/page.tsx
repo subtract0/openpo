@@ -181,6 +181,14 @@ export default function FinanceDashboardPage() {
     mcpConfigText: string;
   } | null>(null);
 
+  // Pass 21: Opt-in DATEV EXTF v700 panel state
+  const [showExtfPanel, setShowExtfPanel] = useState(false);
+  const [extfChart, setExtfChart] = useState<'SKR03' | 'SKR04'>('SKR03');
+  const [extfConsultant, setExtfConsultant] = useState('1001');
+  const [extfClient, setExtfClient] = useState('1');
+  const [extfExpenseAcc, setExtfExpenseAcc] = useState('3400');
+  const [extfCreditorAcc, setExtfCreditorAcc] = useState('70000');
+
   // Pass 14: Budget top-up, Velocity policy, Slack/Telegram alerts, Renewal contract & Timezone UI
   const [topupMap, setTopupMap] = useState<Record<string, string>>({});
   const [showSettingsDesk, setShowSettingsDesk] = useState(false);
@@ -264,15 +272,20 @@ export default function FinanceDashboardPage() {
       const out = await res.json();
       if (!res.ok) {
         const errText = String(out.error ?? res.statusText);
+        const detail = typeof out.message === 'string' ? ` — ${out.message}` : '';
         if (res.status === 402 || errText.includes('PLAN_QUOTA_EXCEEDED')) {
           setQuotaPaywallMsg(errText);
         }
-        setStatusMsg(`Blocked: ${errText}`);
+        setStatusMsg(`Blocked: ${errText}${detail}`);
         return null;
       }
       setQuotaPaywallMsg(null);
       await loadOverview(adminToken);
-      setStatusMsg(successNote);
+      if (res.status === 202 && out.pendingSecondApproval) {
+        setStatusMsg(String(out.message ?? '4-eyes confirmation required by a second admin key.'));
+      } else {
+        setStatusMsg(successNote);
+      }
       return out;
     } catch {
       setStatusMsg('Request failed — verify API connectivity.');
@@ -303,6 +316,32 @@ export default function FinanceDashboardPage() {
       out.filename,
       'text/csv;charset=utf-8'
     );
+  }
+
+  async function downloadDatevExtf() {
+    const out = await postAction(
+      '/api/v1/finance/exports/datev-extf',
+      {
+        chartOfAccounts: extfChart,
+        consultantNumber: Math.max(1001, Number(extfConsultant) || 1001),
+        clientNumber: Math.max(1, Number(extfClient) || 1),
+        expenseAccount: extfExpenseAcc.trim() || (extfChart === 'SKR04' ? '5400' : '3400'),
+        creditorAccount: extfCreditorAcc.trim() || '70000',
+      },
+      'DATEV EXTF v700 draft is ready.'
+    );
+    if (!out) return;
+    if (!out.count) {
+      setStatusMsg('No new matched invoices eligible for DATEV EXTF export.');
+      return;
+    }
+    // Download the exact Windows-1252 encoded batch from the archive endpoint
+    if (out.batchId) {
+      await downloadPriorBatch({ id: out.batchId, filename: out.filename, itemCount: out.count, createdAt: new Date().toISOString() });
+    } else {
+      triggerDownload(out.payload, out.filename, 'text/csv;charset=windows-1252');
+    }
+    setShowExtfPanel(false);
   }
 
   async function downloadSepa() {
@@ -790,6 +829,12 @@ export default function FinanceDashboardPage() {
             Export accounting CSV
           </button>
           <button
+            onClick={() => setShowExtfPanel((v) => !v)}
+            className="rounded border border-emerald-300 bg-emerald-50/70 px-3 py-1.5 text-xs font-medium text-emerald-950 hover:bg-emerald-100/70"
+          >
+            DATEV EXTF v700 (Opt-in)
+          </button>
+          <button
             onClick={() => loadOverview(adminToken)}
             className="rounded bg-neutral-900 px-3 py-1.5 text-xs font-medium text-white"
           >
@@ -820,6 +865,82 @@ export default function FinanceDashboardPage() {
               </li>
             ))}
           </ul>
+        </section>
+      )}
+
+      {showExtfPanel && (
+        <section className="space-y-3 rounded-lg border border-emerald-200 bg-emerald-50/40 p-4">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-emerald-950">
+              Opt-in DATEV EXTF v700 Buchungsstapel (Windows-1252 · SKR03 / SKR04)
+            </h2>
+            <span className="text-[11px] text-neutral-600">
+              Festschreibung = 0 (offen) · bitte zuerst per DATEV-Testimport mit Kanzlei abnehmen
+            </span>
+          </div>
+          <div className="grid gap-2 md:grid-cols-5">
+            <label className="space-y-1 text-[11px] text-neutral-700">
+              <span>Kontenrahmen</span>
+              <select
+                value={extfChart}
+                onChange={(e) => {
+                  const next = e.target.value === 'SKR04' ? 'SKR04' : 'SKR03';
+                  setExtfChart(next);
+                  setExtfExpenseAcc(next === 'SKR04' ? '5400' : '3400');
+                }}
+                className="w-full rounded border bg-white px-2.5 py-1.5 text-xs"
+              >
+                <option value="SKR03">SKR03 (Standard 3400)</option>
+                <option value="SKR04">SKR04 (Standard 5400)</option>
+              </select>
+            </label>
+            <label className="space-y-1 text-[11px] text-neutral-700">
+              <span>Beraternummer</span>
+              <input
+                value={extfConsultant}
+                onChange={(e) => setExtfConsultant(e.target.value)}
+                className="w-full rounded border bg-white px-2.5 py-1.5 font-mono text-xs"
+              />
+            </label>
+            <label className="space-y-1 text-[11px] text-neutral-700">
+              <span>Mandantennummer</span>
+              <input
+                value={extfClient}
+                onChange={(e) => setExtfClient(e.target.value)}
+                className="w-full rounded border bg-white px-2.5 py-1.5 font-mono text-xs"
+              />
+            </label>
+            <label className="space-y-1 text-[11px] text-neutral-700">
+              <span>Aufwandskonto</span>
+              <input
+                value={extfExpenseAcc}
+                onChange={(e) => setExtfExpenseAcc(e.target.value)}
+                className="w-full rounded border bg-white px-2.5 py-1.5 font-mono text-xs"
+              />
+            </label>
+            <label className="space-y-1 text-[11px] text-neutral-700">
+              <span>Kreditorenkonto</span>
+              <input
+                value={extfCreditorAcc}
+                onChange={(e) => setExtfCreditorAcc(e.target.value)}
+                className="w-full rounded border bg-white px-2.5 py-1.5 font-mono text-xs"
+              />
+            </label>
+          </div>
+          <div className="flex gap-2">
+            <button
+              onClick={downloadDatevExtf}
+              className="rounded bg-emerald-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-800"
+            >
+              EXTF-Buchungsstapel herunterladen
+            </button>
+            <button
+              onClick={() => setShowExtfPanel(false)}
+              className="rounded border bg-white px-3 py-1.5 text-xs"
+            >
+              Cancel
+            </button>
+          </div>
         </section>
       )}
 

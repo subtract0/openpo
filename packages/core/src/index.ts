@@ -99,3 +99,12 @@ export {
   isValidIanaTimezone,
   type CoreDbTx,
 } from './tx-guard';
+
+// 11. Opt-in DATEV EXTF v700 Buchungsstapel builder (SKR03 / SKR04, Windows-1252)
+export {
+  buildDatevExtfV700Buchungsstapel,
+  encodeWindows1252,
+  type DatevChartOfAccounts,
+  type DatevExtfOptions,
+  type DatevExtfVoucherRow,
+} from './datev-extf';
