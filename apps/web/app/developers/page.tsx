@@ -53,9 +53,29 @@ node packages/einvoice/dist/cli.js verify-receipt pruefbericht.pdf --online`}</c
         </p>
       </section>
       <section>
-        <h2>Connect an MCP client over HTTP</h2>
+        <h2>Agent-Native Discovery &amp; Public Keyless MCP (No API Key)</h2>
         <p>
-          In an MCP client with Streamable HTTP support, set the server URL to <code>https://api.openpo.dev/v1/mcp</code>. Set the Authorization header to <code>Bearer</code> followed by a scoped agent key from your workspace. Store the key in the client&rsquo;s secret settings. The workspace administrator controls the agent&rsquo;s scopes and spending policy.
+          Any AI agent or MCP client (Claude Code, Codex, Cursor, Hermes) can connect directly to the stateless EN 16931 &amp; OpenBeleg Streamable HTTP MCP server with <strong>zero signup and zero API key</strong>:
+        </p>
+        <pre><code>{`# Public Keyless Streamable HTTP MCP (4 tools + 2 resources)
+OpenBeleg (DE): https://api.openbeleg.de/v1/mcp/public
+OpenPO    (EN): https://api.openpo.dev/v1/mcp/public
+
+# Tools: einvoice_list_samples, einvoice_inspect, einvoice_verify_receipt, einvoice_generate
+# Resources: openbeleg://jwks, openbeleg://criteria
+
+# Machine-readable agent discovery endpoints (host-aware on openbeleg.de & openpo.dev)
+GET /llms.txt
+GET /SKILL.md
+GET /openapi.json
+GET /.well-known/agent-card.json
+GET /.well-known/openbeleg.json
+GET /.well-known/openbeleg-jwks.json`}</code></pre>
+      </section>
+      <section>
+        <h2>Connect an Authenticated Workspace MCP Client over HTTP</h2>
+        <p>
+          For full procurement control (14 tools: budgets, vendors, anti-smurfing requisitions, PO issuance, Ed25519 spend leases, 3-way invoice match, opt-in <strong>DATEV EXTF v700</strong> / SEPA pain.001 exports, plus all stateless EN 16931 tools), set the server URL to <code>https://api.openpo.dev/v1/mcp</code> and pass <code>Authorization: Bearer &lt;scoped_agent_key&gt;</code>. The workspace administrator controls the agent&rsquo;s scopes and spending policy.
         </p>
       </section>
       <section>
@@ -64,9 +84,11 @@ node packages/einvoice/dist/cli.js verify-receipt pruefbericht.pdf --online`}</c
           For a client that starts MCP servers as local processes, use Git, Node.js 22 or later, and pnpm 9.15.0:
         </p>
         <pre><code>{`pnpm --filter @openpo/mcp build
-node packages/mcp-cli/dist/index.js --version`}</code></pre>
+node packages/mcp-cli/dist/index.js --version
+# Keyless OpenBeleg mode (no OPENPO_API_KEY required):
+node packages/mcp-cli/dist/index.js --public`}</code></pre>
         <p>
-          The command prints <code>@openpo/mcp 2.0.0</code>. Set your client&rsquo;s command to <code>node</code> and pass the absolute path to <code>packages/mcp-cli/dist/index.js</code> as its only argument. Set <code>OPENPO_API_KEY</code> through your client&rsquo;s secret settings.
+          The version command prints <code>@openpo/mcp 2.0.0</code>. Pass <code>--public</code> to connect keyless to <code>https://api.openbeleg.de/v1/mcp/public</code>, or set <code>OPENPO_API_KEY</code> in your client&rsquo;s secret settings for workspace procurement mode.
         </p>
       </section>
       <section>

@@ -174,7 +174,7 @@ describe('OpenPO v2 API Pass 6 Hardening Suite', () => {
     });
     expect(unauthMcp.status).toBe(401);
 
-    // 3. Authenticated MCP exposes all 10 tools & 2 resources
+    // 3. Authenticated MCP exposes all 14 tools (10 procurement + 4 stateless EN 16931) & 4 resources
     const mcpHeaders = {
       'content-type': 'application/json',
       accept: 'application/json, text/event-stream',
@@ -198,6 +198,10 @@ describe('OpenPO v2 API Pass 6 Hardening Suite', () => {
       'voucher_export_approved',
       'rfq_broadcast_and_compare',
       'lease_mint_for_po',
+      'einvoice_list_samples',
+      'einvoice_inspect',
+      'einvoice_verify_receipt',
+      'einvoice_generate',
     ]);
 
     const resList = await app.request('/v1/mcp', {
@@ -210,6 +214,8 @@ describe('OpenPO v2 API Pass 6 Hardening Suite', () => {
     expect(resPayload.result.resources.map((r) => r.uri)).toEqual([
       'po://budgets/summary',
       'po://approvals/pending',
+      'openbeleg://jwks',
+      'openbeleg://criteria',
     ]);
 
     // 4. Global error handler returns 400 VALIDATION_ERROR & INVALID_JSON_BODY instead of 500

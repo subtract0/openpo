@@ -9,25 +9,40 @@ if (args.includes('--version') || args.includes('-v')) {
 if (args.includes('--help') || args.includes('-h')) {
   process.stdout.write(
     [
-      '@openpo/mcp 2.0.0 — MIT stdio-to-Streamable-HTTP bridge for OpenPO v2',
+      '@openpo/mcp 2.0.0 — MIT stdio-to-Streamable-HTTP bridge for OpenPO v2 & OpenBeleg',
+      '',
+      'Modes:',
+      '  Default (workspace)  Requires OPENPO_API_KEY; connects to https://mcp.openpo.dev/v1/mcp',
+      '  --public             Keyless mode; connects to https://api.openbeleg.de/v1/mcp/public',
       '',
       'Environment variables:',
-      '  OPENPO_API_KEY   Required. Scoped agent bearer token (opo_live_... or opo_test_...)',
-      '  OPENPO_MCP_URL   Optional. Defaults to https://mcp.openpo.dev/v1/mcp',
+      '  OPENPO_API_KEY       Required unless --public is set. Scoped agent bearer token (opo_live_... or opo_test_...)',
+      '  OPENPO_MCP_URL       Optional override URL',
+      '  OPENPO_MCP_PUBLIC    Set to "1" or "true" to enable keyless --public mode',
       '',
       'Flags:',
-      '  -v, --version    Print CLI version',
-      '  -h, --help       Show this help text',
+      '  --public             Connect keyless to the public OpenBeleg / OpenPO EN 16931 MCP server',
+      '  -v, --version        Print CLI version',
+      '  -h, --help           Show this help text',
     ].join('\n') + '\n'
   );
   process.exit(0);
 }
 
-const endpoint = process.env.OPENPO_MCP_URL ?? 'https://mcp.openpo.dev/v1/mcp';
+const isPublicMode =
+  args.includes('--public') ||
+  process.env.OPENPO_MCP_PUBLIC === '1' ||
+  process.env.OPENPO_MCP_PUBLIC === 'true';
+
+const endpoint =
+  process.env.OPENPO_MCP_URL ??
+  (isPublicMode ? 'https://api.openbeleg.de/v1/mcp/public' : 'https://mcp.openpo.dev/v1/mcp');
 const apiKey = process.env.OPENPO_API_KEY;
 
-if (!apiKey) {
-  process.stderr.write('[openpo-mcp] Missing OPENPO_API_KEY environment variable.\n');
+if (!isPublicMode && !apiKey) {
+  process.stderr.write(
+    '[openpo-mcp] Missing OPENPO_API_KEY environment variable (or pass --public for keyless OpenBeleg EN 16931 tools).\n'
+  );
   process.exit(1);
 }
 
@@ -40,8 +55,8 @@ async function forwardJsonRpc(rawLine: string): Promise<void> {
   const headers: Record<string, string> = {
     'content-type': 'application/json',
     accept: 'application/json, text/event-stream',
-    authorization: `Bearer ${apiKey}`,
   };
+  if (apiKey && !isPublicMode) headers.authorization = `Bearer ${apiKey}`;
   if (sessionId) headers['mcp-session-id'] = sessionId;
 
   const res = await fetch(endpoint, {

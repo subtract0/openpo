@@ -20,12 +20,17 @@ import {
   type WormStorageAdapter,
 } from '@openpo/core';
 import { dispatchApprovalCard } from '../webhooks/approvals';
+import { createPortalRateLimit } from '../middleware/portal-guard';
 import {
   createMcpOriginHostGuard,
   hasRequiredScope,
   scopeDeniedResult,
   type ScopedMcpPrincipal,
 } from './security';
+import {
+  detectApiHostBrand,
+  registerStatelessEinvoiceMcpTools,
+} from './public-einvoice-tools';
 
 export type McpPrincipal = ScopedMcpPrincipal;
 
@@ -33,6 +38,7 @@ export interface McpRouterDeps {
   db: PostgresJsDatabase<typeof schema>;
   wormStorage: WormStorageAdapter;
   leasePrivateKeyPem: string;
+  receiptSigningKeyPem?: string;
   masterKeyHex: string;
   publicPortalBaseUrl: string;
   allowedOrigins?: string[];
@@ -578,18 +584,36 @@ function buildScopedMcpServer(deps: McpRouterDeps, principal: McpPrincipal): Mcp
     }
   );
 
-  // ── Tool 8: voucher_export_approved (Pass 1/4/16: decoupled Accounting CSV/JSON vs SEPA pain.001) ─
+  // ── Tool 8: voucher_export_approved (Pass 1/4/16/26: Accounting CSV, DATEV EXTF v700, SEPA pain.001, JSON) ─
   server.tool(
     'voucher_export_approved',
-    'Exports matched, audit-ready payables to Accounting CSV, verified EUR SEPA pain.001.001.09 XML, or JSON atomically into immutable re-downloadable batches. Accounting and SEPA channels are decoupled so neither steals invoices from the other.',
+    'Exports matched, audit-ready payables to Accounting CSV, opt-in DATEV EXTF v700 (SKR03/SKR04, Windows-1252), verified EUR SEPA pain.001.001.09 XML, or JSON atomically into immutable re-downloadable batches. Accounting and SEPA channels are decoupled so neither steals invoices from the other.',
     {
-      format: z.enum(['datev_csv', 'sepa_pain001', 'json']).default('datev_csv'),
+      format: z.enum(['datev_csv', 'datev_extf_v700', 'sepa_pain001', 'json']).default('datev_csv'),
       limit: z.number().int().min(1).max(200).default(50),
       debtor_name: z.string().min(2).optional(),
       debtor_iban: z.string().min(15).optional(),
       debtor_bic: z.string().optional(),
+      consultant_number: z.number().int().min(1001).max(9999999).optional(),
+      client_number: z.number().int().min(1).max(99999).optional(),
+      chart_of_accounts: z.enum(['SKR03', 'SKR04']).optional(),
+      expense_account: z.string().regex(/^\d{4,9}$/).optional(),
+      creditor_account: z.string().regex(/^\d{4,9}$/).optional(),
+      batch_label: z.string().trim().min(1).max(30).optional(),
     },
-    async ({ format, limit, debtor_name, debtor_iban, debtor_bic }) => {
+    async ({
+      format,
+      limit,
+      debtor_name,
+      debtor_iban,
+      debtor_bic,
+      consultant_number,
+      client_number,
+      chart_of_accounts,
+      expense_account,
+      creditor_account,
+      batch_label,
+    }) => {
       if (!hasRequiredScope(principal, 'voucher:export')) {
         return scopeDeniedResult('voucher:export');
       }
@@ -612,7 +636,31 @@ function buildScopedMcpServer(deps: McpRouterDeps, principal: McpPrincipal): Mcp
         workspaceId: principal.workspaceId,
         format,
         limit,
+        ...(format === 'datev_extf_v700'
+          ? {
+              datevOptions: {
+                consultantNumber: consultant_number,
+                clientNumber: client_number,
+                chartOfAccounts: chart_of_accounts,
+                expenseAccount: expense_account,
+                creditorAccount: creditor_account,
+                batchLabel: batch_label,
+              },
+            }
+          : {}),
       });
+      if (format === 'datev_extf_v700') {
+        return okTool({
+          batchId: exported.batchId,
+          count: exported.count,
+          filename: exported.filename,
+          sha256: exported.sha256,
+          encoding: 'windows-1252',
+          datev_extf: exported.payload,
+          advisory:
+            'Structural DATEV EXTF v700 draft — validate via test import in DATEV Unternehmen online / Kanzlei-Rechnungswesen before live booking.',
+        });
+      }
       return okTool(
         format === 'datev_csv'
           ? {
@@ -730,20 +778,60 @@ function buildScopedMcpServer(deps: McpRouterDeps, principal: McpPrincipal): Mcp
     }
   );
 
+  // Pass 26: Full Agent-Native Action Parity — stateless EN 16931 / OpenBeleg tools inside authenticated MCP
+  registerStatelessEinvoiceMcpTools(server, {
+    signingKeyPem:
+      deps.receiptSigningKeyPem ||
+      process.env.OPENBELEG_SIGNING_PRIVATE_KEY_PEM?.trim() ||
+      deps.leasePrivateKeyPem,
+    brand: 'openpo',
+    issuerBaseUrl: 'https://openpo.dev',
+  });
+
+  return server;
+}
+
+function buildPublicEinvoiceMcpServer(
+  signingKeyPem: string,
+  rawHost: string | null | undefined
+): McpServer {
+  const { brand, issuerBaseUrl } = detectApiHostBrand(rawHost);
+  const server = new McpServer({
+    name: brand === 'openbeleg' ? 'openbeleg-public-mcp' : 'openpo-public-mcp',
+    version: '2.0.0',
+  });
+  registerStatelessEinvoiceMcpTools(server, {
+    signingKeyPem,
+    brand,
+    issuerBaseUrl,
+  });
   return server;
 }
 
 export function createMcpRouter(deps: McpRouterDeps) {
   const router = new Hono();
+  const originHostGuard = createMcpOriginHostGuard({
+    allowedOrigins: deps.allowedOrigins ?? ['http://localhost:3000'],
+    allowedHosts: deps.allowedHosts,
+  });
 
   // Pass 10 Fix #4: DNS-rebinding Origin / Host guard per MCP Streamable HTTP security spec
-  router.use(
-    '/v1/mcp',
-    createMcpOriginHostGuard({
-      allowedOrigins: deps.allowedOrigins ?? ['http://localhost:3000'],
-      allowedHosts: deps.allowedHosts,
-    })
-  );
+  router.use('/v1/mcp', originHostGuard);
+  router.use('/v1/mcp/public', originHostGuard);
+  router.use('/v1/mcp/public', createPortalRateLimit(40, 5 * 60_000));
+
+  // Pass 26: Keyless public Streamable HTTP MCP for EN 16931 inspection, receipt verification & ZUGFeRD generation
+  router.all('/v1/mcp/public', async (c) => {
+    const signingKeyPem =
+      deps.receiptSigningKeyPem ||
+      process.env.OPENBELEG_SIGNING_PRIVATE_KEY_PEM?.trim() ||
+      deps.leasePrivateKeyPem;
+    const rawHost = c.req.header('x-forwarded-host')?.split(',')[0]?.trim() || c.req.header('host');
+    const mcpServer = buildPublicEinvoiceMcpServer(signingKeyPem, rawHost);
+    const transport = new StreamableHTTPTransport({ enableJsonResponse: true });
+    await mcpServer.connect(transport);
+    return transport.handleRequest(c);
+  });
 
   router.all('/v1/mcp', async (c) => {
     const authHeader = c.req.header('authorization') ?? '';

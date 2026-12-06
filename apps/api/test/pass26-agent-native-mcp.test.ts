@@ -1,0 +1,334 @@
+import crypto from 'node:crypto';
+import { describe, expect, it } from 'vitest';
+import { buildVerificationReportPdf, type OpenBelegVerificationReceipt } from '@openpo/einvoice';
+import { createMcpRouter } from '../src/mcp/server';
+
+const { privateKey } = crypto.generateKeyPairSync('ed25519');
+const TEST_PEM = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+
+async function mcpRpc(
+  router: ReturnType<typeof createMcpRouter>,
+  path: string,
+  payload: Record<string, unknown>,
+  headers: Record<string, string> = {}
+) {
+  const res = await router.request(`http://api.openbeleg.de${path}`, {
+    method: 'POST',
+    headers: {
+      host: 'api.openbeleg.de',
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+      ...headers,
+    },
+    body: JSON.stringify(payload),
+  });
+  return {
+    status: res.status,
+    body: (await res.json()) as Record<string, unknown>,
+  };
+}
+
+function makeTestRouter() {
+  return createMcpRouter({
+    // Stateless public MCP and tools/list never touch Postgres
+    db: {} as never,
+    wormStorage: {} as never,
+    leasePrivateKeyPem: TEST_PEM,
+    receiptSigningKeyPem: TEST_PEM,
+    masterKeyHex: '0'.repeat(64),
+    publicPortalBaseUrl: 'https://po.openpo.dev',
+    allowedOrigins: ['https://openbeleg.de', 'https://openpo.dev'],
+    allowedHosts: ['api.openbeleg.de', 'api.openpo.dev', 'mcp.openpo.dev'],
+    authenticateBearer: async (token) =>
+      token === 'opo_test_valid'
+        ? {
+            workspaceId: '00000000-0000-0000-0000-000000000001',
+            agentId: 'agent-test-1',
+            requesterType: 'agent',
+            scopes: ['mcp:read', 'mcp:write'],
+          }
+        : null,
+  });
+}
+
+describe('Pass 26: Agent-Native Public OpenBeleg MCP & Authenticated MCP Parity', () => {
+  it('exposes 4 keyless EN 16931 tools and 2 resources on /v1/mcp/public with host-aware OpenBeleg branding', async () => {
+    const router = makeTestRouter();
+
+    const init = await mcpRpc(router, '/v1/mcp/public', {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: {
+        protocolVersion: '2025-03-26',
+        capabilities: {},
+        clientInfo: { name: 'vitest-agent', version: '1.0.0' },
+      },
+    });
+    expect(init.status).toBe(200);
+    const initResult = init.body.result as { serverInfo: { name: string } };
+    expect(initResult.serverInfo.name).toBe('openbeleg-public-mcp');
+
+    const toolsRes = await mcpRpc(router, '/v1/mcp/public', {
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/list',
+      params: {},
+    });
+    expect(toolsRes.status).toBe(200);
+    const tools = (toolsRes.body.result as { tools: Array<{ name: string }> }).tools.map((t) => t.name);
+    expect(tools).toEqual([
+      'einvoice_list_samples',
+      'einvoice_inspect',
+      'einvoice_verify_receipt',
+      'einvoice_generate',
+    ]);
+
+    const resList = await mcpRpc(router, '/v1/mcp/public', {
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'resources/list',
+      params: {},
+    });
+    const uris = (resList.body.result as { resources: Array<{ uri: string }> }).resources.map((r) => r.uri);
+    expect(uris).toContain('openbeleg://jwks');
+    expect(uris).toContain('openbeleg://criteria');
+
+    const jwksRead = await mcpRpc(router, '/v1/mcp/public', {
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'resources/read',
+      params: { uri: 'openbeleg://jwks' },
+    });
+    const jwksContents = (jwksRead.body.result as { contents: Array<{ text: string }> }).contents[0].text;
+    const jwksParsed = JSON.parse(jwksContents) as { issuer: string; keys: Array<{ crv: string; kid: string }> };
+    expect(jwksParsed.issuer).toBe('https://openbeleg.de');
+    expect(jwksParsed.keys[0].crv).toBe('Ed25519');
+  });
+
+  it('inspects prepaid-xrechnung, signs an Ed25519 receipt, verifies JSON & Prüfbericht PDF, and rejects 1-cent tampering', async () => {
+    const router = makeTestRouter();
+
+    const inspectRes = await mcpRpc(router, '/v1/mcp/public', {
+      jsonrpc: '2.0',
+      id: 10,
+      method: 'tools/call',
+      params: {
+        name: 'einvoice_inspect',
+        arguments: { sample_id: 'prepaid-xrechnung' },
+      },
+    });
+    expect(inspectRes.status).toBe(200);
+    const inspectText = (
+      inspectRes.body.result as { content: Array<{ text: string }>; isError?: boolean }
+    ).content[0].text;
+    const inspected = JSON.parse(inspectText) as {
+      verdict: string;
+      totals: { duePayableFormatted: string };
+      receipt: OpenBelegVerificationReceipt;
+    };
+    expect(inspected.verdict).toBe('PASS');
+    expect(inspected.totals.duePayableFormatted).toBe('19.00');
+    expect(inspected.receipt.brand).toBe('openbeleg');
+    expect(inspected.receipt.issuer).toBe('https://openbeleg.de');
+
+    // Verify signed JSON receipt
+    const verifyJsonRes = await mcpRpc(router, '/v1/mcp/public', {
+      jsonrpc: '2.0',
+      id: 11,
+      method: 'tools/call',
+      params: {
+        name: 'einvoice_verify_receipt',
+        arguments: { receipt: inspected.receipt },
+      },
+    });
+    const verifyJson = JSON.parse(
+      (verifyJsonRes.body.result as { content: Array<{ text: string }> }).content[0].text
+    ) as { valid: boolean; source: string; receiptId: string };
+    expect(verifyJson.valid).toBe(true);
+    expect(verifyJson.source).toBe('json');
+    expect(verifyJson.receiptId).toBe(inspected.receipt.receiptId);
+
+    // Verify embedded receipt extracted from rendered Prüfbericht PDF
+    const builtPdf = await buildVerificationReportPdf(inspected.receipt, { locale: 'de' });
+    const verifyPdfRes = await mcpRpc(router, '/v1/mcp/public', {
+      jsonrpc: '2.0',
+      id: 12,
+      method: 'tools/call',
+      params: {
+        name: 'einvoice_verify_receipt',
+        arguments: { pdf_base64: Buffer.from(builtPdf.pdfBytes).toString('base64') },
+      },
+    });
+    const verifyPdf = JSON.parse(
+      (verifyPdfRes.body.result as { content: Array<{ text: string }> }).content[0].text
+    ) as { valid: boolean; source: string };
+    expect(verifyPdf.valid).toBe(true);
+    expect(verifyPdf.source).toBe('pdf_attachment');
+
+    // Tamper 1 cent -> deterministic rejection
+    const tampered = structuredClone(inspected.receipt);
+    tampered.document.duePayableFormatted = '19.01';
+    const verifyTamperedRes = await mcpRpc(router, '/v1/mcp/public', {
+      jsonrpc: '2.0',
+      id: 13,
+      method: 'tools/call',
+      params: {
+        name: 'einvoice_verify_receipt',
+        arguments: { receipt: tampered },
+      },
+    });
+    const verifyTampered = JSON.parse(
+      (verifyTamperedRes.body.result as { content: Array<{ text: string }> }).content[0].text
+    ) as { valid: boolean; reason: string };
+    expect(verifyTampered.valid).toBe(false);
+    expect(verifyTampered.reason).toBe('PAYLOAD_HASH_MISMATCH_TAMPERED');
+  });
+
+  it('generates ZUGFeRD Hybrid PDF via MCP and returns structured field issues on invalid input', async () => {
+    const router = makeTestRouter();
+
+    const genRes = await mcpRpc(router, '/v1/mcp/public', {
+      jsonrpc: '2.0',
+      id: 20,
+      method: 'tools/call',
+      params: {
+        name: 'einvoice_generate',
+        arguments: {
+          invoice_number: 'MCP-2026-001',
+          currency: 'EUR',
+          buyer_name: 'Musterwerk Handel AG',
+          buyer_email: 'einkauf@musterwerk.example',
+          buyer_reference: '991-12345-67',
+          buyer_address: {
+            street: 'Kundenweg 1',
+            postal_code: '10115',
+            city: 'Berlin',
+            country_code: 'DE',
+          },
+          seller_name: 'Nordlicht Beratung GmbH',
+          seller_vat_id: 'DE123456789',
+          seller_iban: 'DE89370400440532013000',
+          seller_email: 'info@openbeleg.de',
+          seller_contact_name: 'Buchhaltung',
+          seller_contact_phone: '+49 30 123456',
+          seller_address: {
+            street: 'Musterstr. 12',
+            postal_code: '20095',
+            city: 'Hamburg',
+            country_code: 'DE',
+          },
+          lines: [
+            {
+              description: 'EN 16931 Beratungspaket',
+              uom_code: 'HUR',
+              qty_micro: '2000000',
+              unit_price_minor: '15000',
+              vat_rate_bps: 1900,
+            },
+          ],
+          format: 'zugferd_pdf',
+          locale: 'de',
+        },
+      },
+    });
+    const genPayload = JSON.parse(
+      (genRes.body.result as { content: Array<{ text: string }> }).content[0].text
+    ) as {
+      ok: boolean;
+      format: string;
+      brand: string;
+      pdf_base64: string;
+      inspection: { verdict: string };
+      receipt: { brand: string; receiptId: string };
+    };
+    expect(genPayload.ok).toBe(true);
+    expect(genPayload.format).toBe('zugferd_pdf');
+    expect(genPayload.brand).toBe('openbeleg');
+    expect(Buffer.from(genPayload.pdf_base64, 'base64').subarray(0, 5).toString('ascii')).toBe('%PDF-');
+    expect(genPayload.inspection.verdict).toBe('PASS');
+    expect(genPayload.receipt.brand).toBe('openbeleg');
+
+    // Invalid IBAN yields structured self-correctable validation error
+    const badRes = await mcpRpc(router, '/v1/mcp/public', {
+      jsonrpc: '2.0',
+      id: 21,
+      method: 'tools/call',
+      params: {
+        name: 'einvoice_generate',
+        arguments: {
+          invoice_number: 'MCP-BAD-1',
+          currency: 'EUR',
+          buyer_name: 'Buyer GmbH',
+          seller_name: 'Seller GmbH',
+          seller_vat_id: 'DE123456789',
+          seller_iban: 'DE00000000000000000000',
+          lines: [
+            {
+              description: 'Item',
+              qty_micro: '1000000',
+              unit_price_minor: '1000',
+              vat_rate_bps: 1900,
+            },
+          ],
+        },
+      },
+    });
+    const badResult = badRes.body.result as { isError?: boolean; content: Array<{ text: string }> };
+    expect(badResult.isError).toBe(true);
+    const badJson = JSON.parse(badResult.content[0].text) as { error: string; issues: Array<{ field: string }> };
+    expect(badJson.error).toBe('XRECHNUNG_VALIDATION_FAILED');
+    expect(badJson.issues.length).toBeGreaterThan(0);
+  });
+
+  it('enforces DNS-rebinding Origin/Host guards on /v1/mcp/public and exposes 14 tools + DATEV EXTF v700 on /v1/mcp', async () => {
+    const router = makeTestRouter();
+
+    const evilOrigin = await mcpRpc(
+      router,
+      '/v1/mcp/public',
+      { jsonrpc: '2.0', id: 30, method: 'tools/list', params: {} },
+      { origin: 'https://evil.attacker' }
+    );
+    expect(evilOrigin.status).toBe(403);
+    expect(evilOrigin.body.error).toBe('FORBIDDEN_MCP_ORIGIN');
+
+    const evilHost = await mcpRpc(
+      router,
+      '/v1/mcp/public',
+      { jsonrpc: '2.0', id: 31, method: 'tools/list', params: {} },
+      { host: 'evil.attacker' }
+    );
+    expect(evilHost.status).toBe(403);
+    expect(evilHost.body.error).toBe('FORBIDDEN_MCP_HOST');
+
+    // Authenticated /v1/mcp rejects unauthenticated calls
+    const unauth = await mcpRpc(
+      router,
+      '/v1/mcp',
+      { jsonrpc: '2.0', id: 32, method: 'tools/list', params: {} },
+      { host: 'api.openpo.dev' }
+    );
+    expect(unauth.status).toBe(401);
+
+    // Authenticated /v1/mcp exposes all 14 tools and DATEV EXTF v700 on voucher_export_approved
+    const authList = await mcpRpc(
+      router,
+      '/v1/mcp',
+      { jsonrpc: '2.0', id: 33, method: 'tools/list', params: {} },
+      { host: 'api.openpo.dev', authorization: 'Bearer opo_test_valid' }
+    );
+    expect(authList.status).toBe(200);
+    const authTools = (
+      authList.body.result as {
+        tools: Array<{ name: string; inputSchema: { properties?: Record<string, { enum?: string[] }> } }>;
+      }
+    ).tools;
+    expect(authTools).toHaveLength(14);
+    expect(authTools.map((t) => t.name)).toContain('einvoice_inspect');
+    expect(authTools.map((t) => t.name)).toContain('einvoice_generate');
+
+    const exportTool = authTools.find((t) => t.name === 'voucher_export_approved');
+    expect(exportTool?.inputSchema.properties?.format?.enum).toContain('datev_extf_v700');
+  });
+});

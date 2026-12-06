@@ -38,9 +38,14 @@ export function middleware(req: NextRequest) {
   const hostname = normalizeHostname(host);
   const { pathname, searchParams } = req.nextUrl;
 
-  // Always expose public cryptographic JWKS verification keys
+  // Always expose public cryptographic JWKS & agent discovery files
   if (pathname.startsWith('/.well-known/')) {
     return NextResponse.next();
+  }
+  if (pathname === '/skill.md') {
+    const target = req.nextUrl.clone();
+    target.pathname = '/SKILL.md';
+    return NextResponse.rewrite(target);
   }
 
   // Dual-mode agent settlement: GET https://po.openpo.dev/o/<token>?format=json -> proxy straight to API
