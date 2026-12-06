@@ -37,6 +37,13 @@ describe('Pass 24 — Dual-Brand Host-Aware Metadata, Robots & Sitemap', () => {
     const kriterien = getRouteMetadataForHost('openbeleg.de', 'trust');
     expect(String(kriterien.title)).toContain('OpenBeleg');
     expect(String(kriterien.title)).not.toContain('OpenPO');
+
+    for (const route of ['billing', 'docs', 'developers', 'terms', 'dpa', 'privacy'] as const) {
+      const belegMeta = getRouteMetadataForHost('openbeleg.de', route);
+      expect(String(belegMeta.title)).toContain('OpenBeleg');
+      const poMeta = getRouteMetadataForHost('openpo.dev', route);
+      expect(String(poMeta.title)).toContain('OpenPO');
+    }
   });
 
   it('keeps English OpenPO metadata intact on openpo.dev', () => {

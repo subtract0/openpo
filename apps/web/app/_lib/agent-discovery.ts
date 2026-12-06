@@ -192,6 +192,13 @@ export function buildProtocolManifest(
       agent_card: `${webBase}/.well-known/agent-card.json`,
       jwks: `${webBase}/.well-known/openbeleg-jwks.json`,
     },
+    legal: {
+      terms: `${webBase}/terms`,
+      dpa: `${webBase}/dpa`,
+      privacy: `${webBase}/privacy`,
+      impressum: `${webBase}/impressum`,
+    },
+    docs_ui: `${webBase}/docs`,
     docs: `${webBase}/llms.txt`,
   };
 }

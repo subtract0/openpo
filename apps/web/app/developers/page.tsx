@@ -1,16 +1,23 @@
+import type { Metadata } from 'next';
+import { headers } from 'next/headers';
 import { Guide } from '../_components/Guide';
+import { detectBrandFromHost, getHeaderHost, getRouteMetadataForHost } from '../_lib/brand';
 
-export const metadata = {
-  title: 'Local E-Rechnung CLI, Verifier, MCP and SDK | OpenPO',
-  description:
-    'Run local zero-database XRechnung 3.0 generation and 3-way invoice verification, connect an MCP client, or verify a spend lease with the Node SDK.',
-};
+export const dynamic = 'force-dynamic';
 
-export default function DevelopersPage() {
+export async function generateMetadata(): Promise<Metadata> {
+  return getRouteMetadataForHost(getHeaderHost(await headers()), 'developers');
+}
+
+export default async function DevelopersPage() {
+  const brand = detectBrandFromHost(getHeaderHost(await headers()));
+  const isBeleg = brand === 'openbeleg';
   return (
     <Guide
-      title="Integrate OpenPO locally or over HTTP"
-      intro="Run deterministic EN 16931 / XRechnung 3.0 generation and 3-way invoice verification locally with zero database, or connect an MCP client to a hosted workspace."
+      title={isBeleg ? 'OpenBeleg & OpenPO für Entwickler und Agenten' : 'Integrate OpenPO locally or over HTTP'}
+      intro="Run deterministic EN 16931 / XRechnung 3.0 generation and 3-way invoice verification locally with zero database, or connect an MCP client keyless or with a scoped workspace key."
+      locale={isBeleg ? 'de' : 'en'}
+      brand={brand}
     >
       <section>
         <h2>Zero-database local E-Rechnung CLI &amp; 3-way verifier</h2>

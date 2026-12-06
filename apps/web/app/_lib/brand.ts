@@ -111,7 +111,17 @@ export function getRootMetadataForHost(rawHost: string | null | undefined): {
   };
 }
 
-export type BrandedRouteKey = 'verify' | 'generate' | 'check' | 'trust';
+export type BrandedRouteKey =
+  | 'verify'
+  | 'generate'
+  | 'check'
+  | 'trust'
+  | 'billing'
+  | 'docs'
+  | 'developers'
+  | 'terms'
+  | 'dpa'
+  | 'privacy';
 
 export function getRouteMetadataForHost(
   rawHost: string | null | undefined,
@@ -142,6 +152,36 @@ export function getRouteMetadataForHost(
           description:
             'Alle automatisierten EN-16931-/XRechnung-Prüfkriterien, §-5a-UWG-Abgrenzung, öffentlicher Ed25519-JWKS-Schlüssel und einbettbare OpenBeleg-Siegel.',
         },
+        billing: {
+          title: 'Tarife, API-Volumen & Kundenportal | OpenBeleg',
+          description:
+            'Kostenlose Community-Prüfung (0 €) für 99 % sowie Growth-, Scale- und Enterprise-Tarife für Kanzleien, ERPs und hohe API-Volumina inkl. Stripe-Kundenportal.',
+        },
+        docs: {
+          title: 'Anleitung: E-Rechnung, Ed25519, DATEV EXTF & MCP | OpenBeleg',
+          description:
+            'Praxisanleitung für Einzel- und Stapelprüfung, Ed25519-Prüfnachweise, PDF-Prüfberichte, schlüsselfreien MCP-Zugang, DATEV EXTF v700 und GoBD-Grenzen.',
+        },
+        developers: {
+          title: 'Entwickler, schlüsselfreier MCP, CLI & OpenAPI | OpenBeleg',
+          description:
+            'OpenBeleg ohne API-Key per Streamable HTTP MCP (/v1/mcp/public), lokalem @openpo/einvoice CLI (verify-receipt), OpenAPI 3.1 und /SKILL.md einbinden.',
+        },
+        terms: {
+          title: 'B2B-AGB (Entwurf zur Freigabe) | OpenBeleg',
+          description:
+            'Zweisprachige B2B-Nutzungsbedingungen (§ 14 BGB) für OpenBeleg und die verwalteten OpenPO-Tarife (Release-Candidate-Entwurf vor Checkout-Freigabe).',
+        },
+        dpa: {
+          title: 'Auftragsverarbeitungsvertrag (Art. 28 DSGVO · Entwurf) | OpenBeleg',
+          description:
+            'Standard-AVV nach Art. 28 DSGVO inkl. Verarbeitungsgegenstand, TOMs (Art. 32 DSGVO) und Unterauftragsverarbeitern für OpenBeleg und OpenPO.',
+        },
+        privacy: {
+          title: 'Datenschutz & Datenverarbeitung | OpenBeleg',
+          description:
+            'Transparente Erklärung zur zustandslosen Arbeitsspeicher-Prüfung auf openbeleg.de, zu gehosteten Workspaces, Stripe-Abrechnung und Betroffenenrechten.',
+        },
       }
     : {
         verify: {
@@ -163,6 +203,36 @@ export function getRouteMetadataForHost(
           title: 'Open verification criteria, standards & seal | OpenPO',
           description:
             'Inspect every deterministic EN 16931 / XRechnung 3.0.2 check, legal scope boundaries, and embeddable verification badges.',
+        },
+        billing: {
+          title: 'Plans, API Quotas & Billing Portal | OpenPO',
+          description:
+            'Free self-serve EN 16931 tools and keyless MCP, plus Growth, Scale, and Enterprise workspace plans with Stripe self-service billing portal.',
+        },
+        docs: {
+          title: 'Guide: Invoice Checks, DATEV EXTF v700 & MCP | OpenPO',
+          description:
+            'How to verify XRechnung/ZUGFeRD invoices, run 3-way PO matching, export DATEV EXTF v700 (SKR03/SKR04), connect MCP agents, and manage archive scope.',
+        },
+        developers: {
+          title: 'Local E-Rechnung CLI, Verifier, MCP and SDK | OpenPO',
+          description:
+            'Run local zero-database XRechnung 3.0 generation and Ed25519 receipt verification, connect keyless or workspace MCP, or verify spend leases with the Node SDK.',
+        },
+        terms: {
+          title: 'B2B Service Terms (Release-Candidate Draft) | OpenPO',
+          description:
+            'Bilingual B2B service terms (§ 14 BGB) covering free stateless EN 16931 tools and hosted OpenPO workspaces pending final release sign-off.',
+        },
+        dpa: {
+          title: 'Data Processing Agreement (GDPR Art. 28 · Draft) | OpenPO',
+          description:
+            'GDPR Article 28 Data Processing Agreement draft with Processing Annex, Technical & Organizational Measures (Art. 32), and Subprocessor list.',
+        },
+        privacy: {
+          title: 'Privacy and Data Handling | OpenPO',
+          description:
+            'How the stateless public checker & keyless MCP, hosted workspaces, Stripe billing, and operator correspondence handle data under GDPR.',
         },
       };
 
@@ -197,12 +267,19 @@ export function getRobotsForHost(rawHost: string | null | undefined): MetadataRo
             '/generate',
             '/kriterien',
             '/trust',
+            '/docs',
+            '/developers',
             '/billing',
             '/privacy',
             '/terms',
             '/dpa',
             '/impressum',
+            '/llms.txt',
+            '/SKILL.md',
+            '/openapi.json',
             '/.well-known/openbeleg-jwks.json',
+            '/.well-known/agent-card.json',
+            '/.well-known/openbeleg.json',
           ],
           disallow: ['/o/', '/api/', '/dashboard'],
         },
@@ -215,22 +292,27 @@ export function getRobotsForHost(rawHost: string | null | undefined): MetadataRo
     rules: [
       {
         userAgent: '*',
-        allow: [
-          '/',
-          '/de',
-          '/check',
-          '/generate',
-          '/verify',
-          '/trust',
-          '/docs',
-          '/developers',
-          '/billing',
-          '/privacy',
-          '/terms',
-          '/dpa',
-          '/impressum',
-          '/.well-known/openbeleg-jwks.json',
-        ],
+          allow: [
+            '/',
+            '/de',
+            '/check',
+            '/generate',
+            '/verify',
+            '/trust',
+            '/docs',
+            '/developers',
+            '/billing',
+            '/privacy',
+            '/terms',
+            '/dpa',
+            '/impressum',
+            '/llms.txt',
+            '/SKILL.md',
+            '/openapi.json',
+            '/.well-known/openbeleg-jwks.json',
+            '/.well-known/agent-card.json',
+            '/.well-known/openpo.json',
+          ],
         disallow: ['/o/', '/api/', '/dashboard'],
       },
     ],
@@ -246,6 +328,8 @@ export function getSitemapForHost(rawHost: string | null | undefined): MetadataR
       '/check',
       '/generate',
       '/kriterien',
+      '/docs',
+      '/developers',
       '/billing',
       '/privacy',
       '/terms',
