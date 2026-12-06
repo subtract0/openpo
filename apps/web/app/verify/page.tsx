@@ -4,6 +4,25 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { SiteNav } from '../_components/SiteNav';
 import { SiteFooter } from '../_components/SiteFooter';
 
+interface SignedReceipt {
+  schema: 'openbeleg.receipt.v1';
+  receiptId: string;
+  issuedAt: string;
+  brand: 'openbeleg' | 'openpo';
+  issuer: string;
+  issuerName: string;
+  jwksUrl: string;
+  verdict: string;
+  legalNotice: string;
+  signature: {
+    alg: 'Ed25519';
+    kid: string;
+    payloadSha256: string;
+    value: string;
+  };
+  [key: string]: unknown;
+}
+
 interface VerifyReport {
   verdict: 'PASS' | 'PASS_WITH_WARNINGS' | 'HALT_FRAUD_RISK' | 'FAIL_COMPLIANCE';
   fraudRisk: boolean;
@@ -16,6 +35,7 @@ interface VerifyReport {
   sellerIbanSha256Prefix: string | null;
   rawXmlSha256: string;
   embeddedXmlSha256?: string;
+  receipt?: SignedReceipt;
   totals: {
     netFormatted: string;
     vatFormatted: string;
@@ -35,6 +55,10 @@ export default function VerifyInvoiceSealPage() {
   const [error, setError] = useState<string | null>(null);
   const [report, setReport] = useState<VerifyReport | null>(null);
   const [computedXmlHash, setComputedXmlHash] = useState<string | null>(null);
+  const [receiptVerifyResult, setReceiptVerifyResult] = useState<{ valid: boolean; reason?: string; kid?: string; receiptId?: string } | null>(null);
+  const [pastedReceipt, setPastedReceipt] = useState('');
+  const [pastedCheckResult, setPastedCheckResult] = useState<{ valid: boolean; reason?: string; kid?: string; receiptId?: string; verdict?: string; invoiceNumber?: string } | null>(null);
+  const [verifyingReceipt, setVerifyingReceipt] = useState(false);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -59,6 +83,7 @@ export default function VerifyInvoiceSealPage() {
     setError(null);
     setReport(null);
     setComputedXmlHash(null);
+    setReceiptVerifyResult(null);
 
     try {
       const form = new FormData();
@@ -77,6 +102,37 @@ export default function VerifyInvoiceSealPage() {
       setError(err instanceof Error ? err.message : 'Network error');
     } finally {
       setLoading(false);
+    }
+  }
+
+  function downloadReceiptJson() {
+    if (!report?.receipt) return;
+    const blob = new Blob([JSON.stringify(report.receipt, null, 2)], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${report.receipt.receiptId}.openbeleg.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function verifySignedReceipt(candidate: unknown, isPasted = false) {
+    setVerifyingReceipt(true);
+    try {
+      const res = await fetch('/api/verify-receipt', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ receipt: candidate }),
+      });
+      const data = await res.json();
+      if (isPasted) setPastedCheckResult(data);
+      else setReceiptVerifyResult(data);
+    } catch {
+      const errObj = { valid: false, reason: 'NETWORK_ERROR' };
+      if (isPasted) setPastedCheckResult(errObj);
+      else setReceiptVerifyResult(errObj);
+    } finally {
+      setVerifyingReceipt(false);
     }
   }
 
@@ -247,6 +303,57 @@ export default function VerifyInvoiceSealPage() {
               </div>
             )}
 
+            {report.receipt && (
+              <div className="space-y-3 rounded-xl border border-emerald-300 bg-white p-5 shadow-sm">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="font-mono text-[11px] font-bold uppercase text-emerald-800">
+                      Ed25519-PRÜFNACHWEIS · {report.receipt.receiptId}
+                    </div>
+                    <h3 className="text-sm font-bold text-neutral-950">
+                      {de ? 'Kryptografisch signierter Prüfnachweis ausgestellt' : 'Cryptographically signed verification receipt issued'}
+                    </h3>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={downloadReceiptJson}
+                      className="rounded-lg bg-emerald-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-900"
+                    >
+                      {de ? 'Prüfnachweis (.json) laden ↓' : 'Download receipt (.json) ↓'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={verifyingReceipt}
+                      onClick={() => void verifySignedReceipt(report.receipt, false)}
+                      className="rounded-lg border border-emerald-800 bg-white px-3.5 py-2 text-xs font-semibold text-emerald-900 hover:bg-emerald-50"
+                    >
+                      {de ? 'Ed25519-Signatur prüfen' : 'Verify Ed25519 signature'}
+                    </button>
+                  </div>
+                </div>
+                <div className="rounded bg-neutral-950 p-3 font-mono text-[11px] text-emerald-100 space-y-1 overflow-x-auto">
+                  <div>Issuer: {report.receipt.issuer} | kid: {report.receipt.signature.kid} | Alg: Ed25519</div>
+                  <div>Payload SHA-256: {report.receipt.signature.payloadSha256}</div>
+                  <div>
+                    JWKS:{' '}
+                    <a href="/.well-known/openbeleg-jwks.json" className="text-amber-300 underline">
+                      {report.receipt.jwksUrl}
+                    </a>
+                  </div>
+                </div>
+                {receiptVerifyResult && (
+                  <p className={`text-xs font-semibold ${receiptVerifyResult.valid ? 'text-emerald-800' : 'text-red-700'}`}>
+                    {receiptVerifyResult.valid
+                      ? de
+                        ? `✓ Ed25519-Signatur gültig (Schlüssel ${receiptVerifyResult.kid}) — Prüfnachweis unverändert.`
+                        : `✓ Ed25519 signature valid (key ${receiptVerifyResult.kid}) — receipt intact.`
+                      : `✗ Ungültig: ${receiptVerifyResult.reason}`}
+                  </p>
+                )}
+              </div>
+            )}
+
             <div className="rounded-xl border bg-white p-5 shadow-sm">
               <h3 className="text-xs font-semibold uppercase tracking-wide text-neutral-700">
                 {de ? 'Einzelprüfungen' : 'Individual checks'}
@@ -275,6 +382,48 @@ export default function VerifyInvoiceSealPage() {
             </div>
           </section>
         )}
+
+        <details className="rounded-xl border bg-white p-5 shadow-sm">
+          <summary className="cursor-pointer text-xs font-semibold text-neutral-800">
+            {de ? 'Vorhandenen Ed25519-Prüfnachweis (.json) gegenprüfen' : 'Verify an existing Ed25519 receipt (.json)'}
+          </summary>
+          <div className="mt-4 space-y-3">
+            <textarea
+              rows={5}
+              value={pastedReceipt}
+              onChange={(e) => setPastedReceipt(e.target.value)}
+              placeholder='{"schema":"openbeleg.receipt.v1", ...}'
+              className="w-full rounded-md border border-neutral-300 p-3 font-mono text-[11px]"
+            />
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                disabled={verifyingReceipt || !pastedReceipt.trim()}
+                onClick={() => {
+                  try {
+                    const parsed = JSON.parse(pastedReceipt);
+                    void verifySignedReceipt(parsed, true);
+                  } catch {
+                    setPastedCheckResult({ valid: false, reason: 'INVALID_JSON_SYNTAX' });
+                  }
+                }}
+                className="rounded-lg bg-neutral-900 px-4 py-2 text-xs font-semibold text-white hover:bg-neutral-700 disabled:opacity-60"
+              >
+                {de ? 'Signatur jetzt prüfen' : 'Verify signature now'}
+              </button>
+              <a href="/.well-known/openbeleg-jwks.json" className="font-mono text-xs text-emerald-800 underline">
+                /.well-known/openbeleg-jwks.json →
+              </a>
+            </div>
+            {pastedCheckResult && (
+              <div className={`rounded-lg border p-3 text-xs font-semibold ${pastedCheckResult.valid ? 'border-emerald-300 bg-emerald-50 text-emerald-900' : 'border-red-300 bg-red-50 text-red-900'}`}>
+                {pastedCheckResult.valid
+                  ? `✓ Gültiger Ed25519-Prüfnachweis (${pastedCheckResult.receiptId} · Urteil: ${pastedCheckResult.verdict} · Beleg: ${pastedCheckResult.invoiceNumber} · kid: ${pastedCheckResult.kid})`
+                  : `✗ Prüfung fehlgeschlagen: ${pastedCheckResult.reason}`}
+              </div>
+            )}
+          </div>
+        </details>
       </main>
 
       <SiteFooter locale={locale} />

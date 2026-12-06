@@ -12,8 +12,10 @@ import {
 
 export interface ZugferdHybridPdfOptions {
   locale?: 'de' | 'en';
-  /** Stamps the round golden "Made with OpenPO · EN 16931 Checked" mark + SHA-256 verify block (default true for free tier; false for white-label). */
+  /** Stamps the round golden "Made with OpenPO / OpenBeleg · EN 16931 Checked" mark + SHA-256 verify block (default true for free tier; false for white-label). */
   includeOpenPoMark?: boolean;
+  /** Selects the seal brand stamped on the PDF ('openpo' default; 'openbeleg' for openbeleg.de). */
+  brand?: 'openpo' | 'openbeleg';
 }
 
 export interface ZugferdHybridPdfResult {
@@ -103,8 +105,15 @@ function drawGoldenOpenPoSeal(
   font: PDFFont,
   bold: PDFFont,
   de: boolean,
-  xmlSha256: string
+  xmlSha256: string,
+  brand: 'openpo' | 'openbeleg' = 'openpo'
 ): void {
+  const isOpenBeleg = brand === 'openbeleg';
+  const brandTitle = isOpenBeleg ? 'OpenBeleg' : 'OpenPO';
+  const brandUpper = isOpenBeleg ? 'OPENBELEG' : 'OPENPO';
+  const brandFontSize = isOpenBeleg ? 6.2 : 8.0;
+  const domain = isOpenBeleg ? 'openbeleg.de' : 'openpo.dev';
+  const criteriaPath = isOpenBeleg ? 'kriterien' : 'trust';
   const goldDark = rgb(0.62, 0.46, 0.1);
   const goldMid = rgb(0.83, 0.67, 0.22);
   const goldLight = rgb(0.96, 0.88, 0.58);
@@ -137,17 +146,19 @@ function drawGoldenOpenPoSeal(
   };
 
   drawCentered('MADE WITH', 9.5, 4.7, bold, goldLight);
-  drawCentered('OPENPO', 1.2, 8.0, bold, white);
+  drawCentered(brandUpper, 1.2, brandFontSize, bold, white);
   drawCentered('EN 16931', -6.8, 5.2, bold, goldLight);
   drawCentered('XR 3.0 / ZF', -13.2, 4.3, font, white);
 
   // Transparent SHA-256 verification caption to the left of the seal (UWG-compliant self-check notice)
   const textRight = cx - 38;
-  const line1 = de ? 'Made with OpenPO · EN 16931 / ZUGFeRD-XML geprüft' : 'Made with OpenPO · EN 16931 / ZUGFeRD XML checked';
-  const line2 = `XML SHA-256: ${xmlSha256.slice(0, 16)}...  |  openpo.dev/verify`;
+  const line1 = de
+    ? `Made with ${brandTitle} · EN 16931 / ZUGFeRD-XML geprüft`
+    : `Made with ${brandTitle} · EN 16931 / ZUGFeRD XML checked`;
+  const line2 = `XML SHA-256: ${xmlSha256.slice(0, 16)}...  |  ${domain}/verify`;
   const line3 = de
-    ? 'Automatisierte Eigenprüfung (openpo.dev/trust) · kein amtliches Drittzertifikat'
-    : 'Automated self-check (openpo.dev/trust) · not an external third-party certificate';
+    ? `Automatisierte Eigenprüfung (${domain}/${criteriaPath}) · kein amtliches Drittzertifikat`
+    : `Automated self-check (${domain}/${criteriaPath}) · not an external third-party certificate`;
 
   const w1 = bold.widthOfTextAtSize(toWinAnsiSafe(line1), 7.8);
   const w2 = font.widthOfTextAtSize(toWinAnsiSafe(line2), 7.2);
@@ -168,6 +179,7 @@ export async function buildZugferdHybridPdf(
 ): Promise<ZugferdHybridPdfResult> {
   const de = (options.locale ?? 'de') === 'de';
   const includeOpenPoMark = options.includeOpenPoMark ?? true;
+  const brand = options.brand ?? 'openpo';
   const built = buildXRechnungCiiXml(input);
   const xmlBuf = Buffer.from(built.xml, 'utf8');
   const xmlSha256 = crypto.createHash('sha256').update(xmlBuf).digest('hex');
@@ -180,7 +192,7 @@ export async function buildZugferdHybridPdf(
   pdf.setTitle(toWinAnsiSafe(`${docTitle(built.invoiceTypeCode, de)} ${input.invoiceNumber.trim()}`));
   pdf.setAuthor(toWinAnsiSafe(input.sellerName.trim()));
   pdf.setSubject(toWinAnsiSafe('EN 16931 / ZUGFeRD Hybrid E-Invoice (factur-x.xml embedded)'));
-  pdf.setCreator('OpenPO (@openpo/einvoice)');
+  pdf.setCreator(brand === 'openbeleg' ? 'OpenBeleg (openbeleg.de · EN 16931)' : 'OpenPO (@openpo/einvoice)');
 
   const pages: PDFPage[] = [];
   let page = pdf.addPage([595.28, 841.89]); // A4 portrait
@@ -400,9 +412,9 @@ export async function buildZugferdHybridPdf(
     });
   }
 
-  // Golden "Made with OpenPO" seal in bottom-right footer of the final page
+  // Golden "Made with OpenPO / OpenBeleg" seal in bottom-right footer of the final page
   if (includeOpenPoMark) {
-    drawGoldenOpenPoSeal(page, right - 32, 62, font, bold, de, xmlSha256);
+    drawGoldenOpenPoSeal(page, right - 32, 62, font, bold, de, xmlSha256, brand);
   } else {
     page.drawText(
       toWinAnsiSafe(`EN 16931 CII XML embedded (factur-x.xml) | SHA-256: ${xmlSha256.slice(0, 16)}...`),

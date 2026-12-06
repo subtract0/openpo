@@ -57,8 +57,8 @@ services:
       OPENPO_PUBLIC_API_URL: https://api.openpo.dev
       OPENPO_PORTAL_BASE_URL: https://po.openpo.dev
       OPENPO_PUBLIC_PORTAL_BASE_URL: https://po.openpo.dev
-      OPENPO_ALLOWED_ORIGINS: https://openpo.dev,https://www.openpo.dev,https://app.openpo.dev,https://po.openpo.dev
-      OPENPO_ALLOWED_HOSTS: api.openpo.dev,mcp.openpo.dev
+      OPENPO_ALLOWED_ORIGINS: https://openpo.dev,https://www.openpo.dev,https://app.openpo.dev,https://po.openpo.dev,https://openbeleg.de,https://www.openbeleg.de,https://verify.openbeleg.de
+      OPENPO_ALLOWED_HOSTS: api.openpo.dev,mcp.openpo.dev,api.openbeleg.de
       OPENPO_LIVE_SEPA_ENABLED: ${OPENPO_LIVE_SEPA_ENABLED:-false}
       OPENPO_CHECKOUT_ENABLED: ${OPENPO_CHECKOUT_ENABLED:-false}
       OPENPO_ALLOW_PUBLIC_SIGNUP: ${OPENPO_ALLOW_PUBLIC_SIGNUP:-true}
@@ -87,6 +87,16 @@ services:
       - traefik.http.routers.openpo-api-https.tls=true
       - traefik.http.routers.openpo-api-https.tls.certresolver=letsencrypt
       - traefik.http.routers.openpo-api-https.service=openpo-api-svc
+      - traefik.http.routers.openbeleg-api-http.entryPoints=http
+      - traefik.http.routers.openbeleg-api-http.rule=Host(`api.openbeleg.de`)
+      - traefik.http.routers.openbeleg-api-http.middlewares=openpo-redirect-https
+      - traefik.http.routers.openbeleg-api-http.service=openpo-api-svc
+      - traefik.http.routers.openbeleg-api-https.entryPoints=https
+      - traefik.http.routers.openbeleg-api-https.rule=Host(`api.openbeleg.de`)
+      - traefik.http.routers.openbeleg-api-https.middlewares=openpo-gzip
+      - traefik.http.routers.openbeleg-api-https.tls=true
+      - traefik.http.routers.openbeleg-api-https.tls.certresolver=letsencrypt
+      - traefik.http.routers.openbeleg-api-https.service=openpo-api-svc
       - traefik.http.services.openpo-api-svc.loadbalancer.server.port=8787
 
   web:
@@ -131,6 +141,16 @@ services:
       - traefik.http.routers.openpo-web-https.tls=true
       - traefik.http.routers.openpo-web-https.tls.certresolver=letsencrypt
       - traefik.http.routers.openpo-web-https.service=openpo-web-svc
+      - traefik.http.routers.openbeleg-web-http.entryPoints=http
+      - traefik.http.routers.openbeleg-web-http.rule=Host(`openbeleg.de`) || Host(`www.openbeleg.de`) || Host(`verify.openbeleg.de`)
+      - traefik.http.routers.openbeleg-web-http.middlewares=openpo-web-redirect-https
+      - traefik.http.routers.openbeleg-web-http.service=openpo-web-svc
+      - traefik.http.routers.openbeleg-web-https.entryPoints=https
+      - traefik.http.routers.openbeleg-web-https.rule=Host(`openbeleg.de`) || Host(`www.openbeleg.de`) || Host(`verify.openbeleg.de`)
+      - traefik.http.routers.openbeleg-web-https.middlewares=openpo-web-gzip
+      - traefik.http.routers.openbeleg-web-https.tls=true
+      - traefik.http.routers.openbeleg-web-https.tls.certresolver=letsencrypt
+      - traefik.http.routers.openbeleg-web-https.service=openpo-web-svc
       - traefik.http.services.openpo-web-svc.loadbalancer.server.port=3000
 
 networks:

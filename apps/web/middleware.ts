@@ -5,11 +5,24 @@ const PRIMARY_HOSTS = new Set([
   'www.openpo.dev',
   'app.openpo.dev',
   'openpo-web.fly.dev',
+  'openbeleg.de',
+  'www.openbeleg.de',
+  'verify.openbeleg.de',
 ]);
+
+const OPENBELEG_HOSTS = new Set([
+  'openbeleg.de',
+  'www.openbeleg.de',
+  'verify.openbeleg.de',
+]);
+
+function normalizeHostname(rawHost: string): string {
+  return rawHost.toLowerCase().trim().split(':')[0] ?? '';
+}
 
 function isPrimaryHost(rawHost: string): boolean {
   const host = rawHost.toLowerCase().trim();
-  const hostname = host.split(':')[0] ?? '';
+  const hostname = normalizeHostname(rawHost);
   if (PRIMARY_HOSTS.has(host) || PRIMARY_HOSTS.has(hostname)) return true;
   if (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1') return true;
   if (host.endsWith('.vercel.app')) return true;
@@ -22,7 +35,13 @@ function isPrimaryHost(rawHost: string): boolean {
 
 export function middleware(req: NextRequest) {
   const host = (req.headers.get('host') ?? '').toLowerCase();
+  const hostname = normalizeHostname(host);
   const { pathname, searchParams } = req.nextUrl;
+
+  // Always expose public cryptographic JWKS verification keys
+  if (pathname.startsWith('/.well-known/')) {
+    return NextResponse.next();
+  }
 
   // Dual-mode agent settlement: GET https://po.openpo.dev/o/<token>?format=json -> proxy straight to API
   if (pathname.startsWith('/o/') && searchParams.get('format') === 'json') {
@@ -33,6 +52,32 @@ export function middleware(req: NextRequest) {
     }
     const apiBase = process.env.NEXT_PUBLIC_OPENPO_API_URL ?? 'https://api.openpo.dev';
     return NextResponse.rewrite(new URL(`/portal/o/${token}`, apiBase));
+  }
+
+  // Dual-Brand OpenBeleg.de Prüfstelle routing (same codebase & VPS, zero impact on openpo.dev)
+  if (OPENBELEG_HOSTS.has(hostname)) {
+    if (hostname === 'verify.openbeleg.de' && pathname === '/') {
+      const target = req.nextUrl.clone();
+      target.pathname = '/verify';
+      return NextResponse.rewrite(target);
+    }
+    if (pathname === '/' || pathname === '/de') {
+      const target = req.nextUrl.clone();
+      target.pathname = '/openbeleg';
+      return NextResponse.rewrite(target);
+    }
+    if (pathname === '/kriterien') {
+      const target = req.nextUrl.clone();
+      target.pathname = '/trust';
+      return NextResponse.rewrite(target);
+    }
+  }
+
+  // Also allow /kriterien cleanly on primary hosts
+  if (pathname === '/kriterien') {
+    const target = req.nextUrl.clone();
+    target.pathname = '/trust';
+    return NextResponse.rewrite(target);
   }
 
   // On po.openpo.dev or any white-label customer domain (po.acme.de), restrict strictly to /o/* routes

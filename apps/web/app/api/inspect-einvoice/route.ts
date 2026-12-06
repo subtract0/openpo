@@ -4,7 +4,13 @@ import {
   DEMO_EN16931_SAMPLES,
   DEMO_ZUGFERD_SAMPLE_META,
   inspectEn16931Invoice,
+  signVerificationReceipt,
 } from '@openpo/einvoice';
+import {
+  detectBrandFromHost,
+  getIssuerBaseUrlForBrand,
+  getReceiptSigningKeyPem,
+} from '../../_lib/brand';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -161,10 +167,27 @@ export async function POST(req: NextRequest) {
       expectedGrossEur,
     });
 
-    return NextResponse.json(report, {
-      status: 200,
-      headers: { 'cache-control': 'no-store' },
-    });
+    const signingKey = getReceiptSigningKeyPem();
+    const brand = detectBrandFromHost(req.headers.get('host'));
+    let receipt = null;
+    if (signingKey) {
+      try {
+        receipt = signVerificationReceipt(report, signingKey, {
+          brand,
+          issuerBaseUrl: getIssuerBaseUrlForBrand(brand),
+        });
+      } catch {
+        receipt = null;
+      }
+    }
+
+    return NextResponse.json(
+      receipt ? { ...report, receipt } : report,
+      {
+        status: 200,
+        headers: { 'cache-control': 'no-store' },
+      }
+    );
   } catch (err) {
     return NextResponse.json(
       {

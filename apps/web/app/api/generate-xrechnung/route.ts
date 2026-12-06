@@ -5,8 +5,10 @@ import {
   inspectEn16931Invoice,
   validateXRechnungInput,
   XRechnungValidationError,
+  type VerificationBrand,
   type XRechnungPoFlipInput,
 } from '@openpo/einvoice';
+import { detectBrandFromHost } from '../../_lib/brand';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -35,6 +37,7 @@ function checkRateLimit(ip: string): boolean {
 type GeneratePayload = XRechnungPoFlipInput & {
   format?: 'xml' | 'zugferd_pdf';
   locale?: 'de' | 'en';
+  brand?: VerificationBrand;
 };
 
 export async function POST(req: NextRequest) {
@@ -65,7 +68,14 @@ export async function POST(req: NextRequest) {
     }
 
     if (body.format === 'zugferd_pdf') {
-      const hybrid = await buildZugferdHybridPdf(body, { locale: body.locale === 'en' ? 'en' : 'de' });
+      const brand: VerificationBrand =
+        body.brand === 'openbeleg' || body.brand === 'openpo'
+          ? body.brand
+          : detectBrandFromHost(req.headers.get('host'));
+      const hybrid = await buildZugferdHybridPdf(body, {
+        locale: body.locale === 'en' ? 'en' : 'de',
+        brand,
+      });
       return new NextResponse(Buffer.from(hybrid.pdfBytes), {
         status: 200,
         headers: {
