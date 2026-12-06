@@ -549,8 +549,8 @@ export function BillingClient({ initialBrand }: { initialBrand: 'openbeleg' | 'o
                 <li>
                   ✓{' '}
                   {de
-                    ? 'Schlüsselfreier Public MCP (4 Tools) & Open-Source-CLI (AGPLv3)'
-                    : 'Keyless Public MCP (4 tools) & local open-source CLI (AGPLv3)'}
+                    ? 'Schlüsselfreier Public MCP (5 Tools inkl. PDF-Bericht) & CLI (AGPLv3)'
+                    : 'Keyless Public MCP (5 tools incl. PDF report) & local CLI (AGPLv3)'}
                 </li>
               </ul>
             </div>
@@ -653,8 +653,8 @@ export function BillingClient({ initialBrand }: { initialBrand: 'openbeleg' | 'o
                         <li>
                           ✓{' '}
                           {de
-                            ? 'Voller 14-Tool-Workspace-MCP (/v1/mcp) & Ed25519 Spend Leases'
-                            : 'Full 14-tool workspace MCP (/v1/mcp) & Ed25519 spend leases'}
+                            ? 'Voller 15-Tool-Workspace-MCP (/v1/mcp) & Ed25519 Spend Leases'
+                            : 'Full 15-tool workspace MCP (/v1/mcp) & Ed25519 spend leases'}
                         </li>
                       </>
                     )}

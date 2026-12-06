@@ -1,0 +1,348 @@
+export type SeoGuideSlug = 'zugferd-pruefen' | 'xrechnung-pruefen' | 'en16931-fehlercodes';
+
+export interface SeoFaqItem {
+  question: string;
+  answer: string;
+}
+
+export interface SeoGuideSection {
+  heading: string;
+  paragraphs: string[];
+  bullets?: string[];
+}
+
+export interface ErrorCodeRow {
+  code: string;
+  title: string;
+  cause: string;
+  fix: string;
+}
+
+export interface SeoGuideDefinition {
+  slug: SeoGuideSlug;
+  routeKey: 'zugferdPruefen' | 'xrechnungPruefen' | 'en16931Fehlercodes';
+  h1: string;
+  intro: string;
+  primaryCtaHref: string;
+  primaryCtaLabel: string;
+  secondaryCtaHref: string;
+  secondaryCtaLabel: string;
+  sections: SeoGuideSection[];
+  errorTable?: ErrorCodeRow[];
+  cliTitle: string;
+  cliCode: string;
+  faqs: SeoFaqItem[];
+  related: Array<{ href: string; label: string }>;
+}
+
+export const EN16931_ERROR_CODE_ROWS: ErrorCodeRow[] = [
+  {
+    code: 'BR-CO-10',
+    title: 'Summe der Positions-Nettobeträge (BT-106)',
+    cause:
+      'Die Summe aller Zeilen-Nettobeträge (BT-131) weicht von der angegebenen Gesamtsumme BT-106 ab — oft durch Gleitkomma-Rundung oder vergessene Zu-/Abschläge.',
+    fix:
+      'Alle Einzelpositionen exakt in Cent-Beträgen (Integer) summieren und eventuelle Beleg-Rabatte (BG-20) oder Zuschläge (BG-21) explizit ausweisen.',
+  },
+  {
+    code: 'BR-CO-13',
+    title: 'Steuerbasis / Netto-Gesamtbetrag (BT-109)',
+    cause:
+      'BT-109 entspricht nicht BT-106 minus Belegabschläge (BT-107) plus Belegzuschläge (BT-108) oder stimmt nicht mit der Summe der USt-Aufschlüsselungen (BG-23) überein.',
+    fix:
+      'Netto-Summen je Steuersatz (19 %, 7 %, 0 %) in BG-23 separat summieren und exakt auf BT-109 abstimmen.',
+  },
+  {
+    code: 'BR-CO-15',
+    title: 'Brutto-Gesamtbetrag inkl. USt. (BT-112)',
+    cause:
+      'BT-112 ist nicht gleich BT-109 + BT-110 (Gesamt-USt.) — typisch, wenn die USt. zeilenweise statt je Steuerkategorie gerundet wurde.',
+    fix:
+      'USt. je Steuersatz-Block (BG-23) berechnen, kaufmännisch auf 2 Nachkommastellen runden und BT-112 = BT-109 + BT-110 setzen.',
+  },
+  {
+    code: 'BR-CO-16 / BT-115',
+    title: 'Offener Zahlbetrag nach Anzahlung (BT-113 -> BT-115)',
+    cause:
+      'Bereits geleistete Anzahlungen (BT-113) wurden nicht vom Bruttobetrag (BT-112) abgezogen — fehlerhafte Zahlläufe überweisen sonst den vollen Bruttobetrag erneut.',
+    fix:
+      'Immer BT-115 = BT-112 - BT-113 (+ Rundungsbetrag BT-114) setzen und SEPA-Zahlungen ausschließlich aus BT-115 erzeugen.',
+  },
+  {
+    code: 'BR-08 / BR-10',
+    title: 'Fehlende Postanschrift Verkäufer (BG-5) oder Käufer (BG-8)',
+    cause:
+      'Straße, Postleitzahl, Ort oder ISO-3166-Ländercode (z. B. DE) fehlen in der Verkäufer- oder Käuferadresse.',
+    fix:
+      'Vollständige Postadresse mit 2-stelligem Ländercode für beide Parteien (BG-5 und BG-8) im XML ausfüllen.',
+  },
+  {
+    code: 'BR-DE-2',
+    title: 'Verkäufer-Kontakt (XRechnung Pflichtfeld BG-6)',
+    cause:
+      'In deutschen XRechnungen fehlen Kontaktname (BT-41), Telefonnummer (BT-42) oder E-Mail-Adresse (BT-43) des Rechnungsstellers.',
+    fix:
+      'Ansprechpartner/Abteilung (BT-41), Telefon (BT-42) und E-Mail (BT-43) verpflichtend in der Verkäufer-Sektion hinterlegen.',
+  },
+  {
+    code: 'BR-DE-18',
+    title: 'Fehlerhafte Skonto-Syntax in BT-20',
+    cause:
+      'Skonto wurde nur als Freitext notiert statt im maschinenlesbaren XRechnung-Format.',
+    fix:
+      'Exakte Zeile verwenden: #SKONTO#TAGE=14#PROZENT=2.00# (mit Punkt als Dezimaltrennzeichen und führendem/abschließendem #).',
+  },
+  {
+    code: 'BT-25 (Typ 381 / 384)',
+    title: 'Fehlende Referenz auf Ursprungsrechnung',
+    cause:
+      'Eine Gutschrift (TypeCode 381) oder Rechnungskorrektur (TypeCode 384) nennt keine vorherige Rechnungsnummer (BT-25).',
+    fix:
+      'Bei Dokumenttyp 381 und 384 immer die ursprüngliche Rechnungsnummer in BT-25 (PrecedingInvoiceReference) eintragen.',
+  },
+  {
+    code: 'IBAN-MOD97 / IBAN-SWAP',
+    title: 'Ungültige IBAN-Prüfziffer oder abweichende Lieferanten-IBAN',
+    cause:
+      'Tippfehler in BT-84 oder manipulierte Bankverbindung (CEO-/Rechnungsbetrug) weicht von der freigegebenen Stamm-IBAN ab.',
+    fix:
+      'IBAN nach ISO-7064 Mod-97 prüfen und jede Abweichung zur freigegebenen Lieferanten-IBAN vor Zahlung über einen bekannten Rückrufkanal bestätigen.',
+  },
+  {
+    code: 'NO-EMBEDDED-XML / XXE',
+    title: 'Kein eingebettetes XML im PDF oder blockierte DTD/Entity',
+    cause:
+      'Das PDF wurde über „Als PDF drucken“ gespeichert (wodurch factur-x.xml verloren geht) oder enthält unsichere XML-DOCTYPE-/Entity-Deklarationen.',
+    fix:
+      'Original-ZUGFeRD-PDF direkt aus der Faktura-Software exportieren (nicht neu drucken) und DOCTYPE-Deklarationen aus XML entfernen.',
+  },
+];
+
+export const SEO_GUIDES: Record<SeoGuideSlug, SeoGuideDefinition> = {
+  'zugferd-pruefen': {
+    slug: 'zugferd-pruefen',
+    routeKey: 'zugferdPruefen',
+    h1: 'ZUGFeRD PDF kostenlos prüfen (2.4 / 2.5 / Factur-X)',
+    intro:
+      'Prüfe ZUGFeRD- und Factur-X-Hybrid-PDFs sofort im Browser, per schlüsselfreiem MCP oder lokal per CLI auf eingebettetes XML, EN-16931-Rechenregeln, BT-115-Zahlbetrag und IBAN-Abweichungen — ohne Login und ohne Dateispeicherung.',
+    primaryCtaHref: '/check?lang=de',
+    primaryCtaLabel: 'ZUGFeRD PDF jetzt kostenlos prüfen →',
+    secondaryCtaHref: '/generate?lang=de',
+    secondaryCtaLabel: 'Gültiges ZUGFeRD-PDF erstellen',
+    sections: [
+      {
+        heading: 'Was bei einer ZUGFeRD-PDF-Prüfung tatsächlich getestet wird',
+        paragraphs: [
+          'Ein gültiges ZUGFeRD-2.x- oder Factur-X-Dokument ist ein Hybrid-PDF/A-3: Es kombiniert die menschenlesbare Rechnungsansicht mit einer eingebetteten maschinenlesbaren XML-Datei (factur-x.xml, zugferd-invoice.xml oder xrechnung.xml). Für die steuerliche E-Rechnungspflicht nach § 14 UStG ist der strukturierte XML-Teil maßgeblich.',
+          'OpenBeleg extrahiert das eingebettete XML deterministisch im Arbeitsspeicher, berechnet einen kryptografischen SHA-256-Fingerabdruck über die Rohbytes und prüft Rechenregeln (BR-CO-10, BR-CO-13, BR-CO-15, BR-CO-16), Anzahlungen (BT-113 -> BT-115) sowie optional die Übereinstimmung mit Lieferanten-IBAN, Bestellnummer und Nettobetrag.',
+        ],
+      },
+      {
+        heading: 'Die 4 häufigsten Fehler bei ZUGFeRD-PDFs in der Praxis',
+        paragraphs: [
+          'Viele vermeintliche ZUGFeRD-Rechnungen scheitern beim Empfänger oder Steuerberater nicht am sichtbaren Layout, sondern am unsichtbaren XML-Anhang:',
+        ],
+        bullets: [
+          '„Als PDF drucken“ löscht das XML: Wird ein ZUGFeRD-PDF über einen PDF-Drucker oder PDF-Komprimierer neu gespeichert, verschwindet die eingebettete factur-x.xml spurlos — zurück bleibt ein bloßes Bild-/Text-PDF.',
+          'Sichtbares PDF und XML weichen ab: Manuelle Änderungen am PDF-Layout aktualisieren das XML nicht. Steuerlich zählt das eingebettete XML.',
+          'Anzahlung (BT-113) übersehen: Steht im Bruttobetrag 119,00 € und wurden 100,00 € angezahlt, muss der offene Zahlbetrag BT-115 exakt 19,00 € betragen — sonst überweisen ERP- oder Bankimporte zu viel.',
+          'Abweichende IBAN (IBAN-Swap): Durch Vergleich gegen die freigegebene Lieferanten-IBAN fallen manipulierte Bankverbindungen (BT-84) vor der Freigabe sofort auf.',
+        ],
+      },
+      {
+        heading: 'Ed25519-Prüfnachweis & druckbarer PDF-Prüfbericht für Buchhaltung und Empfänger',
+        paragraphs: [
+          'Zu jeder Einzelprüfung stellt OpenBeleg einen fälschungssicheren Ed25519-Prüfnachweis (openbeleg.receipt.v1) sowie einen druckbaren A4-PDF-Prüfbericht mit scanbarem QR-Code und eingebettetem JSON aus. Empfänger und Kanzleien prüfen das PDF jederzeit auf openbeleg.de/verify oder komplett offline gegen unseren öffentlichen Schlüssel unter /.well-known/openbeleg-jwks.json.',
+        ],
+      },
+    ],
+    cliTitle: 'ZUGFeRD-PDF per CLI oder schlüsselfreiem KI-Agenten (MCP) prüfen',
+    cliCode: `# 1. Lokale Zero-DB-Prüfung (AGPLv3 CLI)
+node packages/einvoice/dist/cli.js check rechnung-zugferd.pdf
+
+# 2. Kostenlose HTTP-Prüfung + Ed25519-Prüfnachweis (ohne Login)
+curl -sS -X POST https://openbeleg.de/api/inspect-einvoice \\
+  -F "file=@rechnung-zugferd.pdf" \\
+  -F "expectedIban=DE89370400440532013000"
+
+# 3. Schlüsselfreier Streamable-HTTP-MCP für KI-Agenten (5 Tools, 0 Auth)
+https://api.openbeleg.de/v1/mcp/public  ->  einvoice_inspect + einvoice_render_report_pdf`,
+    faqs: [
+      {
+        question: 'Woran erkenne ich, ob eine PDF-Rechnung wirklich ZUGFeRD / Factur-X enthält?',
+        answer:
+          'Lade die Datei auf openbeleg.de/check oder verify.openbeleg.de hoch. OpenBeleg liest die PDF-Dateianhänge direkt im Arbeitsspeicher aus und zeigt sofort, ob ein gültiges factur-x.xml oder zugferd-invoice.xml eingebettet ist — oder ob es sich nur um ein reines Bild-/Text-PDF handelt.',
+      },
+      {
+        question: 'Werden meine hochgeladenen ZUGFeRD-Rechnungen gespeichert?',
+        answer:
+          'Nein. Die öffentlichen Prüf- und Generator-Routen auf openbeleg.de (/check, /verify, /generate, /v1/mcp/public) verarbeiten Dateien ausschließlich zustandslos im Arbeitsspeicher und speichern weder PDFs noch XMLs oder Klartext-IBANs.',
+      },
+      {
+        question: 'Gilt der OpenBeleg-Prüfbericht als amtliches DAkkS- oder KoSIT-Zertifikat?',
+        answer:
+          'Nein (§ 5a UWG). OpenBeleg liefert eine transparente, quelloffene technische EN-16931-Selbstprüfung mit kryptografischem Ed25519-Prüfnachweis zum Prüfzeitpunkt — ausdrücklich keine akkreditierte DAkkS-, eIDAS- oder KoSIT-Drittzertifizierung.',
+      },
+      {
+        question: 'Kann ich mehrere ZUGFeRD-PDFs gleichzeitig prüfen?',
+        answer:
+          'Ja. Im Browser unterstützt /check bis zu 15 Dateien pro Stapel mit herunterladbarem HTML-Prüfbericht. Für größere Ordner steht lokal das quelloffene CLI-Kommando verify-batch ohne Limit zur Verfügung.',
+      },
+    ],
+    related: [
+      { href: '/xrechnung-pruefen', label: 'XRechnung 3.0.2 prüfen (UBL & CII)' },
+      { href: '/en16931-fehlercodes', label: 'EN 16931 Fehlercodes & Lösungen' },
+      { href: '/kriterien', label: 'Offene Prüfkriterien & Ed25519-Siegel' },
+    ],
+  },
+
+  'xrechnung-pruefen': {
+    slug: 'xrechnung-pruefen',
+    routeKey: 'xrechnungPruefen',
+    h1: 'XRechnung 3.0.2 kostenlos prüfen (UBL & CII XML)',
+    intro:
+      'Validiere eingehende und ausgehende XRechnung-XML-Dateien (UN/CEFACT CII und OASIS UBL 2.1) deterministisch auf EN-16931-Rechenregeln, Pflichtfelder wie BR-DE-2/BR-DE-18 und offenen Zahlbetrag BT-115 — kostenlos, ohne Login und mit Ed25519-Prüfbericht.',
+    primaryCtaHref: '/check?lang=de',
+    primaryCtaLabel: 'XRechnung XML jetzt kostenlos prüfen →',
+    secondaryCtaHref: '/generate?lang=de',
+    secondaryCtaLabel: 'XRechnung 3.0.2 XML erzeugen',
+    sections: [
+      {
+        heading: 'UBL 2.1 vs. UN/CEFACT CII — beide XRechnung-Syntaxen abgedeckt',
+        paragraphs: [
+          'Der deutsche Standard XRechnung 3.0.2 (CIUS auf Basis der europäischen Norm EN 16931) erlaubt zwei XML-Syntaxen: UN/CEFACT Cross Industry Invoice (CII) und OASIS UBL 2.1 (Invoice & CreditNote). OpenBeleg erkennt beide Syntaxen automatisch, blockiert unsichere XML-Konstrukte (XXE/DOCTYPE-Schutz) und rechnet sämtliche Geldbeträge exakt in Integer-Cent-Einheiten ohne Fließkomma-Drift nach.',
+        ],
+      },
+      {
+        heading: 'Wichtige deutsche XRechnung-Pflichtregeln im Überblick',
+        paragraphs: [
+          'Neben den europäischen EN-16931-Rechenregeln (BR-CO-10, BR-CO-13, BR-CO-15, BR-CO-16) führen vor allem die deutschen XRechnung-Zusatzregeln häufig zu Ablehnungen in Buchhaltungs- und Behördenportalen:',
+        ],
+        bullets: [
+          'BT-10 Käuferreferenz / Leitweg-ID: Bei B2G-Rechnungen an öffentliche Auftraggeber zwingend im Format der jeweiligen Leitweg-ID anzugeben.',
+          'BR-DE-2 Verkäuferkontakt: Name/Abteilung (BT-41), Telefonnummer (BT-42) und E-Mail-Adresse (BT-43) des Verkäufers sind Pflicht.',
+          'BR-DE-18 Skonto: Maschinenlesbares Skonto muss exakt dem Muster #SKONTO#TAGE=14#PROZENT=2.00# in BT-20 folgen.',
+          'BT-113 / BT-115 Anzahlungen: Bereits geleistete Vorauszahlungen (BT-113) reduzieren den fälligen Zahlbetrag (BT-115) deterministisch.',
+          'Typ 381 (Gutschrift) & Typ 384 (Korrektur): Erfordern die Angabe der ursprünglichen Rechnungsnummer in BT-25.',
+        ],
+      },
+      {
+        heading: 'E-Rechnungspflicht Deutschland (B2B) & ehrliche B2G-Abgrenzung',
+        paragraphs: [
+          'Seit 01.01.2025 müssen inländische B2B-Unternehmen strukturierte E-Rechnungen nach EN 16931 empfangen können; ab 01.01.2027 greift die Versandpflicht für Unternehmen über 800.000 € Vorjahresumsatz und ab 01.01.2028 für alle inländischen B2B-Umsätze.',
+          'Transparente Abgrenzung (§ 5a UWG): OpenBeleg prüft die Kern-Rechenregeln, Pflichtfelder und Betrugssignale schnell und offen als technische Eigenprüfung. Für verbindliche Einreichungen bei Bundes- oder Landesportalen (B2G) empfiehlt sich ergänzend der offizielle KoSIT-Validator mit den jeweils aktuellen Schematron-Regeln.',
+        ],
+      },
+    ],
+    cliTitle: 'XRechnung prüfen & Prüfbericht per CLI oder MCP erzeugen',
+    cliCode: `# 1. Lokale XRechnung-Prüfung (UBL & CII) inkl. 3-Wege-Kontext
+node packages/einvoice/dist/cli.js check rechnung.xml
+
+# 2. XRechnung 3.0.2 XML + ZUGFeRD-PDF aus JSON erzeugen
+node packages/einvoice/dist/cli.js generate rechnung.json \\
+  --out rechnung.xml --pdf rechnung-zugferd.pdf --brand openbeleg
+
+# 3. Schlüsselfreier Streamable-HTTP-MCP für KI-Agenten (5 Tools)
+https://api.openbeleg.de/v1/mcp/public`,
+    faqs: [
+      {
+        question: 'Kann OpenBeleg sowohl XRechnung CII als auch UBL 2.1 prüfen?',
+        answer:
+          'Ja. Sowohl UN/CEFACT Cross Industry Invoice (CII) als auch OASIS UBL 2.1 (Rechnungen Typ 380, Gutschriften Typ 381 und Korrekturen Typ 384) werden automatisch erkannt und deterministisch geprüft.',
+      },
+      {
+        question: 'Ersetzt OpenBeleg den offiziellen KoSIT-Validator für Behördenrechnungen (B2G)?',
+        answer:
+          'Nein. OpenBeleg ist eine offene technische Schnell- und Eigenprüfung für Rechenregeln, Pflichtfelder, BT-115-Zahlbetrag und IBAN-Schutz. Für formelle B2G-Abgaben über ZRE/OZG-RE sollte zusätzlich der offizielle KoSIT-Validator eingesetzt werden.',
+      },
+      {
+        question: 'Wie wird Skonto in einer XRechnung 3.0.2 korrekt angegeben (BR-DE-18)?',
+        answer:
+          'Im Feld BT-20 (Zahlungsbedingungen) als exakt formatierte Zeile: #SKONTO#TAGE=14#PROZENT=2.00#. Der kostenlose OpenBeleg-Generator (/generate) erzeugt diese Syntax automatisch fehlerfrei.',
+      },
+      {
+        question: 'Können KI-Agenten XRechnungen direkt ohne API-Key prüfen?',
+        answer:
+          'Ja. Über den öffentlichen Streamable-HTTP-MCP-Endpunkt https://api.openbeleg.de/v1/mcp/public stehen 5 Tools (einvoice_list_samples, einvoice_inspect, einvoice_verify_receipt, einvoice_generate, einvoice_render_report_pdf) ohne Registrierung bereit.',
+      },
+    ],
+    related: [
+      { href: '/zugferd-pruefen', label: 'ZUGFeRD PDF prüfen (2.4 / 2.5)' },
+      { href: '/en16931-fehlercodes', label: 'EN 16931 Fehlercodes & Lösungen' },
+      { href: '/developers', label: 'Entwickler, CLI & schlüsselfreier MCP' },
+    ],
+  },
+
+  'en16931-fehlercodes': {
+    slug: 'en16931-fehlercodes',
+    routeKey: 'en16931Fehlercodes',
+    h1: 'EN 16931 & XRechnung Fehlercodes verstehen und lösen',
+    intro:
+      'Kompakte Praxis-Referenz für die häufigsten Validierungsfehler in XRechnung 3.0.2 und ZUGFeRD (BT-115, BR-CO-10, BR-CO-13, BR-CO-15, BR-08/10, BR-DE-2, BR-DE-18) — mit konkreter Ursache, Behebung und sofortigem Gegentest.',
+    primaryCtaHref: '/check?lang=de',
+    primaryCtaLabel: 'Korrigierte Rechnung sofort prüfen →',
+    secondaryCtaHref: '/generate?lang=de',
+    secondaryCtaLabel: 'Fehlerfreie E-Rechnung neu generieren',
+    sections: [
+      {
+        heading: 'So behebst du EN-16931-Fehler systematisch in 2 Minuten',
+        paragraphs: [
+          'Fast alle Ablehnungen bei XRechnung und ZUGFeRD fallen in drei Gruppen: (1) Summen- und Rundungsfehler zwischen Einzelpositionen, Steuersätzen und Anzahlungen (BR-CO-10 bis BR-CO-16), (2) fehlende Adress-, Kontakt- oder Referenzfelder (BR-08/10, BR-DE-2, BT-25) und (3) fehlendes XML nach PDF-Nachbearbeitung.',
+          'Die folgende Übersicht zeigt je Fehlercode die konkrete technische Ursache und den kürzesten Fix. Anschließend kannst du den korrigierten Beleg kostenlos unter /check prüfen oder über /generate eine garantiert valide Referenzdatei erzeugen.',
+        ],
+      },
+    ],
+    errorTable: EN16931_ERROR_CODE_ROWS,
+    cliTitle: 'Fehlercodes automatisiert in CI oder über KI-Agenten abfangen',
+    cliCode: `# Lokaler Exit-Code-Check in CI/CD (0 = PASS, != 0 = Fehler / Betrugsrisiko)
+node packages/einvoice/dist/cli.js check rechnung.xml
+
+# Generierung liefert bei fehlenden Feldern strukturierte BT-/BR-Codes zurück
+curl -sS -X POST https://openbeleg.de/api/generate-xrechnung \\
+  -H "content-type: application/json" -d @rechnung.json
+
+# Oder direkt für Agenten über /v1/mcp/public -> einvoice_inspect / einvoice_generate`,
+    faqs: [
+      {
+        question: 'Was bedeutet ein Fehler bei BR-CO-15 oder BR-CO-10 in der E-Rechnung?',
+        answer:
+          'BR-CO-10 prüft, ob die Summe aller Zeilen-Nettobeträge (BT-131) exakt dem Beleg-Netto BT-106 entspricht. BR-CO-15 prüft, ob der Bruttobetrag BT-112 exakt BT-109 + BT-110 (USt.) ergibt. Häufigste Ursache sind Rundungsdifferenzen von 1 Cent durch Fließkomma-Arithmetik.',
+      },
+      {
+        question: 'Warum ist BT-115 (DuePayableAmount) besonders kritisch?',
+        answer:
+          'BT-115 ist der tatsächlich noch offene Zahlbetrag nach Abzug von Anzahlungen (BT-113). Wenn ein System fälschlich BT-112 (Brutto) statt BT-115 zahlt, entsteht sofort eine Überzahlung. OpenBeleg weist BT-113 und BT-115 explizit getrennt aus.',
+      },
+      {
+        question: 'Wie repariere ich ein ZUGFeRD-PDF, das „kein eingebettetes XML“ meldet?',
+        answer:
+          'Ein reines PDF lässt sich nicht rückwirkend durch Umbenennen zu ZUGFeRD machen. Exportiere das Original erneut direkt aus dem Rechnungsprogramm (ohne „Als PDF drucken“) oder erstelle die E-Rechnung kostenlos neu unter openbeleg.de/generate.',
+      },
+      {
+        question: 'Gibt die OpenBeleg-API Fehlercodes maschinenlesbar zurück?',
+        answer:
+          'Ja. Sowohl POST /api/inspect-einvoice und POST /api/generate-xrechnung (HTTP 422) als auch die schlüsselfreien MCP-Tools unter https://api.openbeleg.de/v1/mcp/public liefern strukturierte JSON-Fehlerobjekte mit Feldpfad und EN-16931-/BT-Code.',
+      },
+    ],
+    related: [
+      { href: '/zugferd-pruefen', label: 'ZUGFeRD PDF prüfen (2.4 / 2.5)' },
+      { href: '/xrechnung-pruefen', label: 'XRechnung 3.0.2 prüfen (UBL & CII)' },
+      { href: '/verify?lang=de', label: 'Ed25519-Prüfnachweis & PDF verifizieren' },
+    ],
+  },
+};
+
+export function buildFaqPageJsonLd(faqs: SeoFaqItem[]): Record<string, unknown> {
+  return {
+    '@context': 'https://schema.org',
+    '@type': 'FAQPage',
+    mainEntity: faqs.map((item) => ({
+      '@type': 'Question',
+      name: item.question,
+      acceptedAnswer: {
+        '@type': 'Answer',
+        text: item.answer,
+      },
+    })),
+  };
+}

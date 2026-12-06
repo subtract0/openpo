@@ -3,6 +3,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import {
   buildDemoZugferdPdfBytes,
   buildOpenBelegJwks,
+  buildVerificationReportPdf,
   buildXRechnungCiiXml,
   buildZugferdHybridPdf,
   DEMO_EN16931_SAMPLES,
@@ -12,7 +13,9 @@ import {
   signVerificationReceipt,
   validateXRechnungInput,
   verifyVerificationReceipt,
+  type OpenBelegVerificationReceipt,
   type VerificationBrand,
+  type VerificationReportCheckRow,
   type XRechnungPoFlipInput,
 } from '@openpo/einvoice';
 
@@ -554,6 +557,71 @@ export function registerStatelessEinvoiceMcpTools(
       } catch (err) {
         return errTool('XRECHNUNG_GENERATION_FAILED', {
           code: err instanceof Error ? err.message : 'GENERATION_ERROR',
+        });
+      }
+    }
+  );
+
+  // ── Tool 5: einvoice_render_report_pdf ──────────────────────────────────────
+  server.tool(
+    'einvoice_render_report_pdf',
+    'Renders a printable 1-page A4 OpenBeleg/OpenPO PDF Prüfbericht (with scannable verification QR code and embedded openbeleg-receipt.json) from a signed openbeleg.receipt.v1 JSON receipt. Cryptographically verifies the signature before rendering and refuses unsigned or tampered receipts.',
+    {
+      receipt: z
+        .record(z.unknown())
+        .describe(
+          'Signed openbeleg.receipt.v1 JSON object returned by einvoice_inspect or einvoice_generate'
+        ),
+      checks: z
+        .array(
+          z.object({
+            code: z.string(),
+            title: z.string(),
+            status: z.string(),
+            detail: z.string().optional(),
+          })
+        )
+        .max(32)
+        .optional()
+        .describe('Optional check rows from einvoice_inspect report.checks to include in the PDF'),
+      locale: z
+        .enum(['de', 'en'])
+        .default('de')
+        .describe('Report language ("de" or "en")'),
+    },
+    async ({ receipt, checks, locale }) => {
+      if (!opts.signingKeyPem) {
+        return errTool('SIGNING_KEY_NOT_CONFIGURED');
+      }
+      try {
+        const jwks = buildOpenBelegJwks(opts.signingKeyPem, opts.issuerBaseUrl);
+        // Security invariant: never render a Prüfbericht PDF for an unsigned or tampered receipt.
+        const verified = verifyVerificationReceipt(receipt, jwks);
+        if (!verified.valid) {
+          return errTool('INVALID_OR_TAMPERED_RECEIPT', {
+            reason: verified.reason ?? 'SIGNATURE_INVALID',
+          });
+        }
+
+        const validReceipt = receipt as unknown as OpenBelegVerificationReceipt;
+        const built = await buildVerificationReportPdf(validReceipt, {
+          locale,
+          checks: checks as VerificationReportCheckRow[] | undefined,
+        });
+
+        return okTool({
+          ok: true,
+          filename: built.filename,
+          mime_type: 'application/pdf',
+          byte_length: built.pdfBytes.byteLength,
+          receipt_id: validReceipt.receiptId,
+          qr_url: built.qrUrl,
+          embedded_receipt_filename: built.embeddedReceiptFilename,
+          pdf_base64: Buffer.from(built.pdfBytes).toString('base64'),
+        });
+      } catch (err) {
+        return errTool('RECEIPT_PDF_RENDER_FAILED', {
+          code: err instanceof Error ? err.message : 'RENDER_ERROR',
         });
       }
     }

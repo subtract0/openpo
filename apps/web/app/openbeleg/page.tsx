@@ -170,6 +170,45 @@ export default function OpenBelegHomePage() {
           </div>
         </section>
 
+        {/* Practical German SEO Guides & Error Reference */}
+        <section className="space-y-4">
+          <h2 className="text-lg font-bold text-neutral-950">
+            Praxis-Leitfäden &amp; EN-16931-Fehlercodes
+          </h2>
+          <div className="grid gap-4 md:grid-cols-3">
+            <a
+              href="/zugferd-pruefen"
+              className="rounded-xl border bg-white p-5 shadow-sm transition hover:border-emerald-700"
+            >
+              <div className="font-mono text-[11px] font-bold text-emerald-800">ZUGFERD / FACTUR-X</div>
+              <h3 className="mt-1 text-sm font-bold text-neutral-950">ZUGFeRD PDF kostenlos prüfen</h3>
+              <p className="mt-1.5 text-xs leading-relaxed text-neutral-600">
+                Hybrid-PDF/A-3, verlorenes <code>factur-x.xml</code> nach PDF-Druck, BT-115-Anzahlung &amp; IBAN-Abgleich.
+              </p>
+            </a>
+            <a
+              href="/xrechnung-pruefen"
+              className="rounded-xl border bg-white p-5 shadow-sm transition hover:border-emerald-700"
+            >
+              <div className="font-mono text-[11px] font-bold text-emerald-800">XRECHNUNG 3.0.2</div>
+              <h3 className="mt-1 text-sm font-bold text-neutral-950">XRechnung (UBL &amp; CII) prüfen</h3>
+              <p className="mt-1.5 text-xs leading-relaxed text-neutral-600">
+                Leitweg-ID (<code>BT-10</code>), <code>BR-DE-2</code>, Skonto (<code>BR-DE-18</code>) und ehrliche KoSIT-B2G-Abgrenzung.
+              </p>
+            </a>
+            <a
+              href="/en16931-fehlercodes"
+              className="rounded-xl border bg-white p-5 shadow-sm transition hover:border-emerald-700"
+            >
+              <div className="font-mono text-[11px] font-bold text-emerald-800">FEHLERCODE-REFERENZ</div>
+              <h3 className="mt-1 text-sm font-bold text-neutral-950">EN 16931 Fehlercodes lösen</h3>
+              <p className="mt-1.5 text-xs leading-relaxed text-neutral-600">
+                Konkrete Behebung für <code>BR-CO-10/13/15/16</code>, <code>BT-115</code>, <code>BR-08/10</code> &amp; <code>BT-25</code>.
+              </p>
+            </a>
+          </div>
+        </section>
+
         {/* Honest UWG / Legal Transparency */}
         <section className="rounded-xl border border-emerald-200 bg-white p-6 shadow-sm">
           <h2 className="text-base font-bold text-neutral-950">

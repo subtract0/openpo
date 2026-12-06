@@ -174,7 +174,7 @@ describe('OpenPO v2 API Pass 6 Hardening Suite', () => {
     });
     expect(unauthMcp.status).toBe(401);
 
-    // 3. Authenticated MCP exposes all 14 tools (10 procurement + 4 stateless EN 16931) & 4 resources
+    // 3. Authenticated MCP exposes all 15 tools (10 procurement + 5 stateless EN 16931) & 4 resources
     const mcpHeaders = {
       'content-type': 'application/json',
       accept: 'application/json, text/event-stream',
@@ -202,6 +202,7 @@ describe('OpenPO v2 API Pass 6 Hardening Suite', () => {
       'einvoice_inspect',
       'einvoice_verify_receipt',
       'einvoice_generate',
+      'einvoice_render_report_pdf',
     ]);
 
     const resList = await app.request('/v1/mcp', {

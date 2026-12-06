@@ -6,15 +6,16 @@ description: Safely check department budgets, submit spend requisitions, issue P
 # OpenPO & OpenBeleg Agent Execution Protocol
 
 ## Endpoints
-- **Keyless Public EN 16931 MCP (4 tools + 2 resources, zero auth):** `https://api.openbeleg.de/v1/mcp/public` (DE/OpenBeleg) or `https://api.openpo.dev/v1/mcp/public` (EN/OpenPO)
-- **Authenticated Workspace MCP (14 tools, Bearer token):** `https://api.openpo.dev/v1/mcp`
+- **Keyless Public EN 16931 MCP (5 tools + 2 resources, zero auth):** `https://api.openbeleg.de/v1/mcp/public` (DE/OpenBeleg) or `https://api.openpo.dev/v1/mcp/public` (EN/OpenPO)
+- **Authenticated Workspace MCP (15 tools, Bearer token):** `https://api.openpo.dev/v1/mcp`
 - **Machine-Readable Discovery:** `/llms.txt`, `/SKILL.md`, `/openapi.json`, `/.well-known/agent-card.json`, `/.well-known/openbeleg-jwks.json`
 
 ## Stateless E-Invoice & Ed25519 Receipt Workflow (Keyless or Authenticated)
 1. **Smoke Test / Fixtures:** Call `einvoice_list_samples` to inspect the 5 deterministic test fixtures.
 2. **Inspect & Sign Receipt:** Call `einvoice_inspect` with `sample_id`, `xml`, or `file_base64` (+ optional `expected_iban`, `expected_po_number`, `expected_net_eur`) to get deterministic EN 16931 math checks, exact `BT-115` payable, and a signed `openbeleg.receipt.v1` Ed25519 receipt.
-3. **Verify Receipt or Prüfbericht PDF:** Call `einvoice_verify_receipt` with `receipt` (JSON) or `pdf_base64`. Any 1-cent tamper fails with `PAYLOAD_HASH_MISMATCH_TAMPERED`.
-4. **Generate XRechnung / ZUGFeRD:** Call `einvoice_generate` (`format: "xml"` or `"zugferd_pdf"`) using integer minor units (`"10000"` = 100.00 EUR) and integer micro-units (`"1000000"` = 1.0 unit).
+3. **Render Printable QR Prüfbericht PDF:** Call `einvoice_render_report_pdf` with `{ receipt, checks, locale }` to receive a base64 1-page A4 PDF Prüfbericht containing a scannable verification QR code and embedded `openbeleg-receipt.json` (rejects unsigned or tampered receipts).
+4. **Verify Receipt or Prüfbericht PDF:** Call `einvoice_verify_receipt` with `receipt` (JSON) or `pdf_base64`. Any 1-cent tamper fails with `PAYLOAD_HASH_MISMATCH_TAMPERED`.
+5. **Generate XRechnung / ZUGFeRD:** Call `einvoice_generate` (`format: "xml"` or `"zugferd_pdf"`) using integer minor units (`"10000"` = 100.00 EUR) and integer micro-units (`"1000000"` = 1.0 unit).
 
 ## Authenticated Workspace Procurement Protocol
 1. **Pre-Flight Budget Check:** Read `po://budgets/summary` or invoke `budget_check_availability` for the target `cost_center_code` before proposing spend. All amounts use integer minor units (`20000` = 200.00 EUR); all quantities use integer micro-units (`1000000` = 1.0 unit).

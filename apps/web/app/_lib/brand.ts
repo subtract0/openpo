@@ -121,7 +121,10 @@ export type BrandedRouteKey =
   | 'developers'
   | 'terms'
   | 'dpa'
-  | 'privacy';
+  | 'privacy'
+  | 'zugferdPruefen'
+  | 'xrechnungPruefen'
+  | 'en16931Fehlercodes';
 
 export function getRouteMetadataForHost(
   rawHost: string | null | undefined,
@@ -182,6 +185,21 @@ export function getRouteMetadataForHost(
           description:
             'Transparente Erklärung zur zustandslosen Arbeitsspeicher-Prüfung auf openbeleg.de, zu gehosteten Workspaces, Stripe-Abrechnung und Betroffenenrechten.',
         },
+        zugferdPruefen: {
+          title: 'ZUGFeRD PDF kostenlos prüfen (2.4 / 2.5 / Factur-X) | OpenBeleg',
+          description:
+            'ZUGFeRD- und Factur-X-Hybrid-PDFs kostenlos im Arbeitsspeicher auf eingebettetes XML, EN-16931-Rechenregeln, BT-115-Zahlbetrag und IBAN-Abweichungen prüfen — inkl. Ed25519-Prüfbericht.',
+        },
+        xrechnungPruefen: {
+          title: 'XRechnung 3.0.2 kostenlos prüfen (UBL & CII XML) | OpenBeleg',
+          description:
+            'XRechnung-XML (UBL 2.1 & UN/CEFACT CII) kostenlos auf EN 16931, Leitweg-ID (BT-10), BR-DE-2, Skonto (BR-DE-18) und BT-115 prüfen — ohne Login, ohne Speicherung.',
+        },
+        en16931Fehlercodes: {
+          title: 'EN 16931 & XRechnung Fehlercodes lösen (BT-115, BR-CO-10/15) | OpenBeleg',
+          description:
+            'Praxis-Referenz für EN-16931- und XRechnung-Fehlercodes (BR-CO-10/13/15/16, BT-115, BR-08/10, BR-DE-2, BR-DE-18, BT-25, IBAN-Swap) mit Ursache, Lösung und kostenlosem Gegentest.',
+        },
       }
     : {
         verify: {
@@ -234,6 +252,21 @@ export function getRouteMetadataForHost(
           description:
             'How the stateless public checker & keyless MCP, hosted workspaces, Stripe billing, and operator correspondence handle data under GDPR.',
         },
+        zugferdPruefen: {
+          title: 'ZUGFeRD PDF kostenlos prüfen (2.4 / 2.5 / Factur-X) | OpenPO',
+          description:
+            'ZUGFeRD- und Factur-X-Hybrid-PDFs deterministisch auf eingebettetes XML, EN-16931-Rechenregeln, BT-115 und IBAN-Abweichungen prüfen — ohne Login, ohne Speicherung.',
+        },
+        xrechnungPruefen: {
+          title: 'XRechnung 3.0.2 kostenlos prüfen (UBL & CII XML) | OpenPO',
+          description:
+            'XRechnung-XML (UBL 2.1 & UN/CEFACT CII) deterministisch auf EN 16931, BT-10, BR-DE-2, Skonto (BR-DE-18) und BT-115 prüfen — ohne Login, ohne Speicherung.',
+        },
+        en16931Fehlercodes: {
+          title: 'EN 16931 & XRechnung Fehlercodes lösen (BT-115, BR-CO-10/15) | OpenPO',
+          description:
+            'Praxis-Referenz für EN-16931- und XRechnung-Fehlercodes (BR-CO-10/13/15/16, BT-115, BR-08/10, BR-DE-2, BR-DE-18, BT-25) mit Ursache, Lösung und kostenlosem Gegentest.',
+        },
       };
 
   const entry = map[route];
@@ -267,6 +300,9 @@ export function getRobotsForHost(rawHost: string | null | undefined): MetadataRo
             '/generate',
             '/kriterien',
             '/trust',
+            '/zugferd-pruefen',
+            '/xrechnung-pruefen',
+            '/en16931-fehlercodes',
             '/docs',
             '/developers',
             '/billing',
@@ -328,6 +364,9 @@ export function getSitemapForHost(rawHost: string | null | undefined): MetadataR
       '/check',
       '/generate',
       '/kriterien',
+      '/zugferd-pruefen',
+      '/xrechnung-pruefen',
+      '/en16931-fehlercodes',
       '/docs',
       '/developers',
       '/billing',

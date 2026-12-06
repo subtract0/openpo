@@ -64,11 +64,11 @@ node packages/einvoice/dist/cli.js verify-receipt pruefbericht.pdf --online`}</c
         <p>
           Any AI agent or MCP client (Claude Code, Codex, Cursor, Hermes) can connect directly to the stateless EN 16931 &amp; OpenBeleg Streamable HTTP MCP server with <strong>zero signup and zero API key</strong>:
         </p>
-        <pre><code>{`# Public Keyless Streamable HTTP MCP (4 tools + 2 resources)
+        <pre><code>{`# Public Keyless Streamable HTTP MCP (5 tools + 2 resources)
 OpenBeleg (DE): https://api.openbeleg.de/v1/mcp/public
 OpenPO    (EN): https://api.openpo.dev/v1/mcp/public
 
-# Tools: einvoice_list_samples, einvoice_inspect, einvoice_verify_receipt, einvoice_generate
+# Tools: einvoice_list_samples, einvoice_inspect, einvoice_verify_receipt, einvoice_generate, einvoice_render_report_pdf
 # Resources: openbeleg://jwks, openbeleg://criteria
 
 # Machine-readable agent discovery endpoints (host-aware on openbeleg.de & openpo.dev)
@@ -82,7 +82,7 @@ GET /.well-known/openbeleg-jwks.json`}</code></pre>
       <section>
         <h2>Connect an Authenticated Workspace MCP Client over HTTP</h2>
         <p>
-          For full procurement control (14 tools: budgets, vendors, anti-smurfing requisitions, PO issuance, Ed25519 spend leases, 3-way invoice match, opt-in <strong>DATEV EXTF v700</strong> / SEPA pain.001 exports, plus all stateless EN 16931 tools), set the server URL to <code>https://api.openpo.dev/v1/mcp</code> and pass <code>Authorization: Bearer &lt;scoped_agent_key&gt;</code>. The workspace administrator controls the agent&rsquo;s scopes and spending policy.
+          For full procurement control (15 tools: budgets, vendors, anti-smurfing requisitions, PO issuance, Ed25519 spend leases, 3-way invoice match, opt-in <strong>DATEV EXTF v700</strong> / SEPA pain.001 exports, plus all 5 stateless EN 16931 tools incl. QR PDF reports), set the server URL to <code>https://api.openpo.dev/v1/mcp</code> and pass <code>Authorization: Bearer &lt;scoped_agent_key&gt;</code>. The workspace administrator controls the agent&rsquo;s scopes and spending policy.
         </p>
       </section>
       <section>

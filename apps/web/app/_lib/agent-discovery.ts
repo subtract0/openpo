@@ -12,7 +12,7 @@ export function buildLlmsTxt(brand: VerificationBrand): string {
       '',
       '## Agent-Native Quickstart (Zero Auth)',
       '- Public Streamable HTTP MCP (keyless): `https://api.openbeleg.de/v1/mcp/public`',
-      '- Tools exposed via MCP: `einvoice_list_samples`, `einvoice_inspect`, `einvoice_verify_receipt`, `einvoice_generate`',
+      '- Tools exposed via MCP: `einvoice_list_samples`, `einvoice_inspect`, `einvoice_verify_receipt`, `einvoice_generate`, `einvoice_render_report_pdf`',
       '- Resources exposed via MCP: `openbeleg://jwks`, `openbeleg://criteria`',
       '- Agent Skill (copy directly into Claude Code / Codex / Cursor / Hermes): https://openbeleg.de/SKILL.md',
       '- OpenAPI 3.1 Spec: https://openbeleg.de/openapi.json',
@@ -26,6 +26,9 @@ export function buildLlmsTxt(brand: VerificationBrand): string {
       '- [Prüfnachweis & PDF verifizieren](https://verify.openbeleg.de/): Offline-/Online-Verifikation von ZUGFeRD-PDFs, XRechnungen und `openbeleg.receipt.v1`-Nachweisen.',
       '- [XRechnung 3.0 & ZUGFeRD-PDF erstellen](https://openbeleg.de/generate): Mehrseitig, inkl. Skonto (BR-DE-18), Anzahlung (BT-113/115) & OpenBeleg-Goldsiegel.',
       '- [Offene Prüfkriterien & §-5a-UWG-Abgrenzung](https://openbeleg.de/kriterien): Vollständige EN-16931-Prüfregeln & einbettbare SVG-Siegel (`/api/badge`).',
+      '- [ZUGFeRD PDF prüfen (2.4 / 2.5 / Factur-X)](https://openbeleg.de/zugferd-pruefen): Praxis-Leitfaden zu Hybrid-PDF/A-3, verlorenem `factur-x.xml`, BT-115 & IBAN-Abgleich.',
+      '- [XRechnung 3.0.2 prüfen (UBL & CII)](https://openbeleg.de/xrechnung-pruefen): Leitweg-ID (`BT-10`), `BR-DE-2`, Skonto (`BR-DE-18`) & ehrliche B2G-KoSIT-Abgrenzung.',
+      '- [EN 16931 & XRechnung Fehlercodes lösen](https://openbeleg.de/en16931-fehlercodes): Kompakte Fehlercode-Referenz (`BR-CO-10/13/15/16`, `BT-115`, `BR-08/10`, `BT-25`) mit Behebung.',
       '- [Entwickler & Zero-DB CLI](https://openbeleg.de/developers): Lokale CLI (`check`, `verify`, `verify-batch`, `verify-receipt`, `generate`) & MCP-Brücke (`@openpo/mcp --public`).',
       '- [Tarife für Volumen, API & Enterprise](https://openbeleg.de/billing): Self-Serve-Übergang für Kanzleien, ERP-Plattformen & Konzerne.',
       '- [Quellcode (AGPLv3 / MIT)](https://github.com/subtract0/openpo)',
@@ -39,8 +42,8 @@ export function buildLlmsTxt(brand: VerificationBrand): string {
     '> Deterministic double-entry budget encumbrances, 4-eyes supplier IBAN protection, Ed25519 spend leases, 6-gate EN 16931 (XRechnung 3.0.2 / ZUGFeRD 2.4–2.5) 3-way invoice matching, and opt-in DATEV EXTF v700 (SKR03/SKR04) + SEPA pain.001.001.09 exports.',
     '',
     '## Agent-Native Interfaces',
-    '- Public Keyless Streamable HTTP MCP (EN 16931 inspect/generate/verify): `https://api.openpo.dev/v1/mcp/public`',
-    '- Authenticated Workspace Streamable HTTP MCP (14 tools incl. Budgets, POs, 3-Way Match, DATEV EXTF v700, Spend Leases): `https://api.openpo.dev/v1/mcp` (Bearer token)',
+    '- Public Keyless Streamable HTTP MCP (5 tools: EN 16931 inspect/generate/verify/render PDF report): `https://api.openpo.dev/v1/mcp/public`',
+    '- Authenticated Workspace Streamable HTTP MCP (15 tools incl. Budgets, POs, 3-Way Match, DATEV EXTF v700, Spend Leases + all 5 stateless EN 16931 tools): `https://api.openpo.dev/v1/mcp` (Bearer token)',
     '- Local stdio MCP bridge (MIT): `@openpo/mcp` (`--public` for keyless mode, `OPENPO_API_KEY` for workspace mode)',
     '- Agent Skill: https://openpo.dev/SKILL.md',
     '- OpenAPI 3.1 Spec: https://openpo.dev/openapi.json',
@@ -80,6 +83,7 @@ export function buildSkillMd(brand: VerificationBrand): string {
       '- Smoke test immediately: call `einvoice_list_samples`, then `einvoice_inspect` with `sample_id: "prepaid-xrechnung"`.',
       '- Inspect real invoice: call `einvoice_inspect` with `xml` (UTF-8 string) or `file_base64` (ZUGFeRD PDF/A-3 or XML, max 2 MB) plus optional `expected_iban`, `expected_po_number`, `expected_net_eur`.',
       '  - Never trust prose totals alone — rely on `verdict` (`PASS`, `FAIL_COMPLIANCE`, `HALT_FRAUD_RISK`), `totals.duePayableFormatted` (`BT-115`), and `receipt` (`openbeleg.receipt.v1`).',
+      '- Render printable QR Prüfbericht PDF: call `einvoice_render_report_pdf` with `{ receipt, checks, locale: "de" }` to get a base64 1-page A4 PDF with scannable QR code and embedded `openbeleg-receipt.json` (unsigned or tampered receipts are deterministically rejected).',
       '- Verify receipt or Prüfbericht PDF: call `einvoice_verify_receipt` with `receipt` (JSON) or `pdf_base64`. Tampering of even 1 cent fails deterministically (`PAYLOAD_HASH_MISMATCH_TAMPERED`).',
       '- Generate compliant outgoing invoice: call `einvoice_generate` with integer minor units (`unit_price_minor: "10000"` = 100.00 EUR) and integer micro-units (`qty_micro: "1000000"` = 1.0 unit). If validation returns `XRECHNUNG_VALIDATION_FAILED`, fix each exact `field` / `btCode` in `issues` and retry once.',
       '',
@@ -110,8 +114,8 @@ export function buildSkillMd(brand: VerificationBrand): string {
     '# OpenPO Agent Execution Protocol',
     '',
     '## Endpoints',
-    '- **Authenticated Workspace MCP (14 tools):** `https://api.openpo.dev/v1/mcp` (`Authorization: Bearer <scoped_agent_key>`)',
-    '- **Public Keyless E-Invoice MCP (4 tools):** `https://api.openpo.dev/v1/mcp/public` (no auth required)',
+    '- **Authenticated Workspace MCP (15 tools):** `https://api.openpo.dev/v1/mcp` (`Authorization: Bearer <scoped_agent_key>`)',
+    '- **Public Keyless E-Invoice MCP (5 tools):** `https://api.openpo.dev/v1/mcp/public` (no auth required)',
     '- **OpenAPI 3.1 Spec:** `https://openpo.dev/openapi.json` · **Agent Card:** `https://openpo.dev/.well-known/agent-card.json`',
     '',
     '## Procurement & AP Workflow (Authenticated MCP)',
@@ -121,7 +125,7 @@ export function buildSkillMd(brand: VerificationBrand): string {
     '4. **Submit Requisition:** Call `requisition_create` with a deterministic `idempotency_key`. Never split orders to evade caps (24h/7d anti-smurfing velocity checks escalate splits). If `pending_approval`, stop and wait for human approval; poll with `approval_get_status`.',
     '5. **Issue PO & Spend Lease:** Call `po_issue_to_vendor` for a gapless `PO-YYYY-NNNNN` and supplier portal URL. Call `lease_mint_for_po` for a single-use Ed25519 Spend Lease.',
     '6. **Close the Loop & Export:** Log deliveries via `receipt_log_delivery`, run 6-gate EN 16931 matching via `invoice_run_three_way_match`, then export matched payables via `voucher_export_approved` (`format`: `datev_extf_v700` with `SKR03`/`SKR04`, `datev_csv`, `sepa_pain001`, or `json`).',
-    '7. **Stateless E-Invoice Utilities:** Use `einvoice_inspect`, `einvoice_verify_receipt`, `einvoice_generate`, and `einvoice_list_samples` directly inside the same MCP connection (or keyless at `/v1/mcp/public`).',
+    '7. **Stateless E-Invoice Utilities:** Use `einvoice_inspect`, `einvoice_render_report_pdf`, `einvoice_verify_receipt`, `einvoice_generate`, and `einvoice_list_samples` directly inside the same MCP connection (or keyless at `/v1/mcp/public`).',
     '',
   ].join('\n');
 }
@@ -152,6 +156,7 @@ export function buildProtocolManifest(
         'einvoice_inspect',
         'einvoice_verify_receipt',
         'einvoice_generate',
+        'einvoice_render_report_pdf',
       ],
       authenticated_streamable_http: 'https://api.openpo.dev/v1/mcp',
       authenticated_auth_scheme: 'Bearer',
@@ -174,7 +179,14 @@ export function buildProtocolManifest(
       batch_verifier_api: `${webBase}/api/verify-batch`,
       criteria_and_uwg_scope: isBeleg ? 'https://openbeleg.de/kriterien' : 'https://openpo.dev/trust',
       ...(isBeleg
-        ? { enterprise_backend: 'https://openpo.dev' }
+        ? {
+            enterprise_backend: 'https://openpo.dev',
+            guides: {
+              zugferd_pruefen: 'https://openbeleg.de/zugferd-pruefen',
+              xrechnung_pruefen: 'https://openbeleg.de/xrechnung-pruefen',
+              en16931_fehlercodes: 'https://openbeleg.de/en16931-fehlercodes',
+            },
+          }
         : {
             one_click_demo_ui: 'https://openpo.dev/dashboard?autostart=demo',
             signup_api: 'https://api.openpo.dev/api/v1/public/workspaces',
@@ -273,6 +285,14 @@ export function buildAgentCard(brand: VerificationBrand): Record<string, unknown
           'Verify cryptographic signature and canonical SHA-256 payload integrity of an openbeleg.receipt.v1 JSON or Prüfbericht PDF.',
         inputModes: ['application/json', 'application/pdf'],
         outputModes: ['application/json'],
+      },
+      {
+        id: 'einvoice_render_report_pdf',
+        name: 'Render Printable QR Prüfbericht PDF from Signed Receipt',
+        description:
+          'Verify an Ed25519 openbeleg.receipt.v1 receipt and render a 1-page A4 Prüfbericht PDF containing a scannable verification QR code and embedded openbeleg-receipt.json.',
+        inputModes: ['application/json'],
+        outputModes: ['application/json', 'application/pdf'],
       },
       {
         id: 'einvoice_generate',
@@ -523,7 +543,7 @@ export function buildOpenApiSpec(brand: VerificationBrand): Record<string, unkno
         post: {
           operationId: 'callPublicMcp',
           summary: 'Keyless Streamable HTTP MCP endpoint (JSON-RPC 2.0 on api host)',
-          description: `Served at ${apiBase}/v1/mcp/public. Exposes einvoice_list_samples, einvoice_inspect, einvoice_verify_receipt, einvoice_generate, and resources openbeleg://jwks + openbeleg://criteria.`,
+          description: `Served at ${apiBase}/v1/mcp/public. Exposes einvoice_list_samples, einvoice_inspect, einvoice_verify_receipt, einvoice_generate, einvoice_render_report_pdf, and resources openbeleg://jwks + openbeleg://criteria.`,
           responses: {
             '200': { description: 'JSON-RPC 2.0 MCP response' },
             '429': { description: 'Rate limit exceeded' },

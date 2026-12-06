@@ -52,7 +52,7 @@ function makeTestRouter() {
 }
 
 describe('Pass 26: Agent-Native Public OpenBeleg MCP & Authenticated MCP Parity', () => {
-  it('exposes 4 keyless EN 16931 tools and 2 resources on /v1/mcp/public with host-aware OpenBeleg branding', async () => {
+  it('exposes 5 keyless EN 16931 tools and 2 resources on /v1/mcp/public with host-aware OpenBeleg branding', async () => {
     const router = makeTestRouter();
 
     const init = await mcpRpc(router, '/v1/mcp/public', {
@@ -82,6 +82,7 @@ describe('Pass 26: Agent-Native Public OpenBeleg MCP & Authenticated MCP Parity'
       'einvoice_inspect',
       'einvoice_verify_receipt',
       'einvoice_generate',
+      'einvoice_render_report_pdf',
     ]);
 
     const resList = await mcpRpc(router, '/v1/mcp/public', {
@@ -125,6 +126,7 @@ describe('Pass 26: Agent-Native Public OpenBeleg MCP & Authenticated MCP Parity'
     const inspected = JSON.parse(inspectText) as {
       verdict: string;
       totals: { duePayableFormatted: string };
+      checks: Array<{ code: string; title: string; status: string; detail?: string }>;
       receipt: OpenBelegVerificationReceipt;
     };
     expect(inspected.verdict).toBe('PASS');
@@ -149,7 +151,62 @@ describe('Pass 26: Agent-Native Public OpenBeleg MCP & Authenticated MCP Parity'
     expect(verifyJson.source).toBe('json');
     expect(verifyJson.receiptId).toBe(inspected.receipt.receiptId);
 
-    // Verify embedded receipt extracted from rendered Prüfbericht PDF
+    // Render printable Prüfbericht PDF directly via MCP (einvoice_render_report_pdf) and round-trip verify
+    const renderPdfRes = await mcpRpc(router, '/v1/mcp/public', {
+      jsonrpc: '2.0',
+      id: 115,
+      method: 'tools/call',
+      params: {
+        name: 'einvoice_render_report_pdf',
+        arguments: {
+          receipt: inspected.receipt,
+          checks: inspected.checks,
+          locale: 'de',
+        },
+      },
+    });
+    expect(renderPdfRes.status).toBe(200);
+    const renderPdfResult = renderPdfRes.body.result as {
+      isError?: boolean;
+      content: Array<{ text: string }>;
+    };
+    expect(renderPdfResult.isError).toBeUndefined();
+    const renderedPdf = JSON.parse(renderPdfResult.content[0].text) as {
+      ok: boolean;
+      filename: string;
+      mime_type: string;
+      byte_length: number;
+      receipt_id: string;
+      qr_url: string;
+      embedded_receipt_filename: string;
+      pdf_base64: string;
+    };
+    expect(renderedPdf.ok).toBe(true);
+    expect(renderedPdf.mime_type).toBe('application/pdf');
+    expect(renderedPdf.receipt_id).toBe(inspected.receipt.receiptId);
+    expect(renderedPdf.qr_url).toContain('https://verify.openbeleg.de/');
+    expect(renderedPdf.embedded_receipt_filename).toBe('openbeleg-receipt.json');
+    expect(
+      Buffer.from(renderedPdf.pdf_base64, 'base64').subarray(0, 5).toString('ascii')
+    ).toBe('%PDF-');
+
+    const verifyMcpPdfRes = await mcpRpc(router, '/v1/mcp/public', {
+      jsonrpc: '2.0',
+      id: 116,
+      method: 'tools/call',
+      params: {
+        name: 'einvoice_verify_receipt',
+        arguments: { pdf_base64: renderedPdf.pdf_base64 },
+      },
+    });
+    const verifyMcpPdf = JSON.parse(
+      (verifyMcpPdfRes.body.result as { content: Array<{ text: string }> }).content[0].text
+    ) as { valid: boolean; source: string; receiptId: string };
+    expect(verifyMcpPdf.valid).toBe(true);
+    expect(verifyMcpPdf.source).toBe('pdf_attachment');
+    expect(verifyMcpPdf.receiptId).toBe(inspected.receipt.receiptId);
+
+    // Verify embedded receipt extracted from direct library helper as well
     const builtPdf = await buildVerificationReportPdf(inspected.receipt, { locale: 'de' });
     const verifyPdfRes = await mcpRpc(router, '/v1/mcp/public', {
       jsonrpc: '2.0',
@@ -166,7 +223,7 @@ describe('Pass 26: Agent-Native Public OpenBeleg MCP & Authenticated MCP Parity'
     expect(verifyPdf.valid).toBe(true);
     expect(verifyPdf.source).toBe('pdf_attachment');
 
-    // Tamper 1 cent -> deterministic rejection
+    // Tamper 1 cent -> deterministic rejection on BOTH verify and render_report_pdf
     const tampered = structuredClone(inspected.receipt);
     tampered.document.duePayableFormatted = '19.01';
     const verifyTamperedRes = await mcpRpc(router, '/v1/mcp/public', {
@@ -183,6 +240,27 @@ describe('Pass 26: Agent-Native Public OpenBeleg MCP & Authenticated MCP Parity'
     ) as { valid: boolean; reason: string };
     expect(verifyTampered.valid).toBe(false);
     expect(verifyTampered.reason).toBe('PAYLOAD_HASH_MISMATCH_TAMPERED');
+
+    const renderTamperedRes = await mcpRpc(router, '/v1/mcp/public', {
+      jsonrpc: '2.0',
+      id: 14,
+      method: 'tools/call',
+      params: {
+        name: 'einvoice_render_report_pdf',
+        arguments: { receipt: tampered, locale: 'de' },
+      },
+    });
+    const renderTamperedResult = renderTamperedRes.body.result as {
+      isError?: boolean;
+      content: Array<{ text: string }>;
+    };
+    expect(renderTamperedResult.isError).toBe(true);
+    const renderTamperedJson = JSON.parse(renderTamperedResult.content[0].text) as {
+      error: string;
+      reason: string;
+    };
+    expect(renderTamperedJson.error).toBe('INVALID_OR_TAMPERED_RECEIPT');
+    expect(renderTamperedJson.reason).toBe('PAYLOAD_HASH_MISMATCH_TAMPERED');
   });
 
   it('generates ZUGFeRD Hybrid PDF via MCP and returns structured field issues on invalid input', async () => {
@@ -281,7 +359,7 @@ describe('Pass 26: Agent-Native Public OpenBeleg MCP & Authenticated MCP Parity'
     expect(badJson.issues.length).toBeGreaterThan(0);
   });
 
-  it('enforces DNS-rebinding Origin/Host guards on /v1/mcp/public and exposes 14 tools + DATEV EXTF v700 on /v1/mcp', async () => {
+  it('enforces DNS-rebinding Origin/Host guards on /v1/mcp/public and exposes 15 tools + DATEV EXTF v700 on /v1/mcp', async () => {
     const router = makeTestRouter();
 
     const evilOrigin = await mcpRpc(
@@ -311,7 +389,7 @@ describe('Pass 26: Agent-Native Public OpenBeleg MCP & Authenticated MCP Parity'
     );
     expect(unauth.status).toBe(401);
 
-    // Authenticated /v1/mcp exposes all 14 tools and DATEV EXTF v700 on voucher_export_approved
+    // Authenticated /v1/mcp exposes all 15 tools and DATEV EXTF v700 on voucher_export_approved
     const authList = await mcpRpc(
       router,
       '/v1/mcp',
@@ -324,9 +402,10 @@ describe('Pass 26: Agent-Native Public OpenBeleg MCP & Authenticated MCP Parity'
         tools: Array<{ name: string; inputSchema: { properties?: Record<string, { enum?: string[] }> } }>;
       }
     ).tools;
-    expect(authTools).toHaveLength(14);
+    expect(authTools).toHaveLength(15);
     expect(authTools.map((t) => t.name)).toContain('einvoice_inspect');
     expect(authTools.map((t) => t.name)).toContain('einvoice_generate');
+    expect(authTools.map((t) => t.name)).toContain('einvoice_render_report_pdf');
 
     const exportTool = authTools.find((t) => t.name === 'voucher_export_approved');
     expect(exportTool?.inputSchema.properties?.format?.enum).toContain('datev_extf_v700');

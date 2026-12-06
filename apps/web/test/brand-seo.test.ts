@@ -9,6 +9,11 @@ import {
   getSitemapForHost,
   serializeJsonLd,
 } from '../app/_lib/brand';
+import {
+  buildFaqPageJsonLd,
+  EN16931_ERROR_CODE_ROWS,
+  SEO_GUIDES,
+} from '../app/_lib/seo-guides';
 
 describe('Pass 24 — Dual-Brand Host-Aware Metadata, Robots & Sitemap', () => {
   it('prefers x-forwarded-host over host and detects brands accurately', () => {
@@ -38,7 +43,17 @@ describe('Pass 24 — Dual-Brand Host-Aware Metadata, Robots & Sitemap', () => {
     expect(String(kriterien.title)).toContain('OpenBeleg');
     expect(String(kriterien.title)).not.toContain('OpenPO');
 
-    for (const route of ['billing', 'docs', 'developers', 'terms', 'dpa', 'privacy'] as const) {
+    for (const route of [
+      'billing',
+      'docs',
+      'developers',
+      'terms',
+      'dpa',
+      'privacy',
+      'zugferdPruefen',
+      'xrechnungPruefen',
+      'en16931Fehlercodes',
+    ] as const) {
       const belegMeta = getRouteMetadataForHost('openbeleg.de', route);
       expect(String(belegMeta.title)).toContain('OpenBeleg');
       const poMeta = getRouteMetadataForHost('openpo.dev', route);
@@ -61,6 +76,9 @@ describe('Pass 24 — Dual-Brand Host-Aware Metadata, Robots & Sitemap', () => {
     const belegMap = getSitemapForHost('openbeleg.de').map((e) => e.url);
     expect(belegMap).toContain('https://openbeleg.de/');
     expect(belegMap).toContain('https://openbeleg.de/kriterien');
+    expect(belegMap).toContain('https://openbeleg.de/zugferd-pruefen');
+    expect(belegMap).toContain('https://openbeleg.de/xrechnung-pruefen');
+    expect(belegMap).toContain('https://openbeleg.de/en16931-fehlercodes');
     expect(belegMap).toContain('https://verify.openbeleg.de/');
     expect(belegMap.every((u) => u.includes('openbeleg.de'))).toBe(true);
 
@@ -87,5 +105,26 @@ describe('Pass 24 — Dual-Brand Host-Aware Metadata, Robots & Sitemap', () => {
     const escaped = serializeJsonLd({ test: '</script><script>alert(1)</script>' });
     expect(escaped).not.toContain('</script>');
     expect(escaped).toContain('\\u003c/script>');
+  });
+
+  it('builds valid FAQPage JSON-LD and complete EN 16931 error reference for German SEO guides', () => {
+    for (const slug of ['zugferd-pruefen', 'xrechnung-pruefen', 'en16931-fehlercodes'] as const) {
+      const guide = SEO_GUIDES[slug];
+      expect(guide.faqs.length).toBeGreaterThanOrEqual(4);
+      const faqLd = buildFaqPageJsonLd(guide.faqs) as {
+        '@context': string;
+        '@type': string;
+        mainEntity: Array<{ '@type': string; name: string; acceptedAnswer: { '@type': string; text: string } }>;
+      };
+      expect(faqLd['@context']).toBe('https://schema.org');
+      expect(faqLd['@type']).toBe('FAQPage');
+      expect(faqLd.mainEntity).toHaveLength(guide.faqs.length);
+      expect(faqLd.mainEntity[0]['@type']).toBe('Question');
+      expect(faqLd.mainEntity[0].acceptedAnswer['@type']).toBe('Answer');
+    }
+    const codes = EN16931_ERROR_CODE_ROWS.map((r) => r.code);
+    expect(codes).toEqual(
+      expect.arrayContaining(['BR-CO-10', 'BR-CO-13', 'BR-CO-15', 'BR-CO-16 / BT-115', 'BR-08 / BR-10', 'BR-DE-18'])
+    );
   });
 });
