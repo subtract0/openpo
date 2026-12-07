@@ -32,6 +32,23 @@ export interface CanonicalInvoiceLine {
   lineNetMinor: bigint;
 }
 
+export interface CanonicalVatBreakdown {
+  categoryCode: string; // BT-118: S, Z, E, AE, K, G, O, L, M
+  ratePercent: string | null; // BT-119 (e.g. "19.00", "0.00")
+  taxableAmountMinor: bigint; // BT-116
+  taxAmountMinor: bigint; // BT-117
+  exemptionReason: string | null; // BT-120
+  exemptionReasonCode: string | null; // BT-121 (e.g. VATEX-EU-AE)
+}
+
+export interface CanonicalSkontoTerm {
+  days: number;
+  percent: string; // Normalized 2-decimal percentage string, e.g. "2.00"
+  basisMinor: bigint;
+  discountMinor: bigint;
+  payableWithSkontoMinor: bigint;
+}
+
 export interface CanonicalInvoice {
   sourceFormat: En16931SourceFormat;
   profileUrn: string | null;
@@ -42,9 +59,12 @@ export interface CanonicalInvoice {
   currency: string; // ISO 4217 3-char
   buyerReference: string | null;
   poReferenceRaw: string | null; // BT-13
-  sellerVatId: string | null;
+  sellerVatId: string | null; // BT-31 (VA / VAT)
+  sellerTaxNumber?: string | null; // BT-32 (FC / Steuernummer)
+  buyerVatId?: string | null; // BT-48 (Buyer VA / VAT)
   sellerIbanHash: string | null;
   paymentMeansCode: string | null; // BT-81 (e.g. 58 = SEPA credit transfer, 30 = credit transfer)
+  paymentTermsText?: string | null; // BT-20 raw payment terms note / description
   sellerPostalCountry: string | null; // BT-55 (BR-08 / BR-09)
   buyerPostalCountry: string | null; // BT-40 (BR-10 / BR-11)
   docAllowancesMinor: bigint; // BG-20
@@ -55,6 +75,8 @@ export interface CanonicalInvoice {
   prepaidMinor: bigint; // BT-113
   roundingMinor: bigint; // BT-114
   duePayableMinor: bigint | null; // BT-115 (exact amount owed for payout!)
+  vatBreakdown?: CanonicalVatBreakdown[]; // BG-23 VAT breakdown
+  skontoTerms?: CanonicalSkontoTerm[]; // XRechnung BR-DE-18 parsed Skonto terms
   rawXmlSha256: string;
   embeddedXmlSha256: string;
   lines: CanonicalInvoiceLine[];
@@ -107,6 +129,38 @@ export function decimalToScaledBigInt(raw: string | number | null | undefined, s
   let val = BigInt(wholePart) * factor + (truncated.length > 0 ? BigInt(truncated) : 0n);
   if (nextDigit >= 5) val += 1n;
   return neg ? -val : val;
+}
+
+export function parseBrDe18SkontoTerms(
+  paymentTermsText: string | null | undefined,
+  fallbackBasisMinor: bigint
+): CanonicalSkontoTerm[] {
+  if (!paymentTermsText) return [];
+  const results: CanonicalSkontoTerm[] = [];
+  const pattern =
+    /#SKONTO#TAGE=(\d+)#PROZENT=([0-9]+(?:\.[0-9]{1,2})?)#(?:BASISBETRAG=([0-9]+(?:\.[0-9]{1,2})?)#)?/g;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(paymentTermsText)) !== null) {
+    const days = Number.parseInt(match[1], 10);
+    if (!Number.isSafeInteger(days) || days < 1 || days > 365) continue;
+    const pctBps = decimalToScaledBigInt(match[2], 2);
+    if (pctBps <= 0n || pctBps > 5_000n) continue;
+    const basisMinor = match[3] ? decimalToScaledBigInt(match[3], 2) : fallbackBasisMinor;
+    const discountMinor = basisMinor > 0n ? (basisMinor * pctBps + 5_000n) / 10_000n : 0n;
+    const rawPayable = fallbackBasisMinor - discountMinor;
+    const payableWithSkontoMinor =
+      fallbackBasisMinor >= 0n && rawPayable < 0n ? 0n : rawPayable;
+    const pctWhole = pctBps / 100n;
+    const pctFrac = (pctBps % 100n).toString().padStart(2, '0');
+    results.push({
+      days,
+      percent: `${pctWhole.toString()}.${pctFrac}`,
+      basisMinor,
+      discountMinor,
+      payableWithSkontoMinor,
+    });
+  }
+  return results;
 }
 
 function asArray<T>(val: T | T[] | undefined | null): T[] {
@@ -326,11 +380,23 @@ function parseUbl21(
     else docAllowancesMinor += amt;
   }
 
-  // Seller VAT ID
+  // Seller VAT ID (BT-31) & Seller Tax Number (BT-32) + Buyer VAT ID (BT-48)
   const taxSchemes = asArray(doc.AccountingSupplierParty?.Party?.PartyTaxScheme);
   const vatScheme =
-    taxSchemes.find((s) => textVal(s?.TaxScheme?.ID)?.toUpperCase() === 'VAT') ?? taxSchemes[0];
+    taxSchemes.find((s) => textVal(s?.TaxScheme?.ID)?.toUpperCase() === 'VAT') ??
+    taxSchemes.find((s) => !textVal(s?.TaxScheme?.ID));
   const sellerVatId = textVal(vatScheme?.CompanyID);
+  const fcScheme = taxSchemes.find((s) => {
+    const id = textVal(s?.TaxScheme?.ID)?.toUpperCase();
+    return Boolean(id && id !== 'VAT');
+  });
+  const sellerTaxNumber = textVal(fcScheme?.CompanyID);
+
+  const buyerTaxSchemes = asArray(doc.AccountingCustomerParty?.Party?.PartyTaxScheme);
+  const buyerVatScheme =
+    buyerTaxSchemes.find((s) => textVal(s?.TaxScheme?.ID)?.toUpperCase() === 'VAT') ??
+    buyerTaxSchemes.find((s) => !textVal(s?.TaxScheme?.ID));
+  const buyerVatId = textVal(buyerVatScheme?.CompanyID);
 
   // Seller & Buyer postal country (EN 16931 BR-08..BR-11)
   const sellerPostalCountry =
@@ -369,6 +435,31 @@ function parseUbl21(
     rawPayableStr !== null
       ? decimalToScaledBigInt(rawPayableStr, 2)
       : null;
+
+  // BG-23 VAT breakdown
+  const vatBreakdown: CanonicalVatBreakdown[] = asArray(docTaxTotal?.TaxSubtotal)
+    .map((sub) => {
+      const catNode = sub?.TaxCategory ?? {};
+      const categoryCode = textVal(catNode.ID)?.toUpperCase() ?? '';
+      if (!categoryCode) return null;
+      return {
+        categoryCode,
+        ratePercent: textVal(catNode.Percent),
+        taxableAmountMinor: decimalToScaledBigInt(textVal(sub?.TaxableAmount) ?? '0', 2),
+        taxAmountMinor: decimalToScaledBigInt(textVal(sub?.TaxAmount) ?? '0', 2),
+        exemptionReason: textVal(catNode.TaxExemptionReason),
+        exemptionReasonCode: textVal(catNode.TaxExemptionReasonCode),
+      };
+    })
+    .filter((v): v is CanonicalVatBreakdown => v !== null);
+
+  // BT-20 Payment terms & XRechnung BR-DE-18 Skonto
+  const paymentTermNotes = asArray(doc.PaymentTerms)
+    .flatMap((pt) => asArray(pt?.Note))
+    .map((n) => textVal(n))
+    .filter((v): v is string => Boolean(v));
+  const paymentTermsText = paymentTermNotes.length > 0 ? paymentTermNotes.join('\n') : null;
+  const skontoTerms = parseBrDe18SkontoTerms(paymentTermsText, duePayableMinor ?? totalGrossMinor);
 
   // Lines
   const rawLines = asArray(isCreditNote ? doc.CreditNoteLine : doc.InvoiceLine);
@@ -415,8 +506,11 @@ function parseUbl21(
     buyerReference,
     poReferenceRaw,
     sellerVatId,
+    sellerTaxNumber,
+    buyerVatId,
     sellerIbanHash,
     paymentMeansCode,
+    paymentTermsText,
     sellerPostalCountry,
     buyerPostalCountry,
     docAllowancesMinor,
@@ -427,6 +521,8 @@ function parseUbl21(
     prepaidMinor,
     roundingMinor,
     duePayableMinor,
+    vatBreakdown,
+    skontoTerms,
     rawXmlSha256,
     embeddedXmlSha256,
     lines,
@@ -470,11 +566,20 @@ function parseCii(
     else docAllowancesMinor += amt;
   }
 
-  // Seller VAT ID
+  // Seller VAT ID (BT-31, schemeID="VA") & Seller Tax Number (BT-32, schemeID="FC") + Buyer VAT ID (BT-48)
   const taxRegs = asArray(headerAgreement.SellerTradeParty?.SpecifiedTaxRegistration);
   const vatReg =
-    taxRegs.find((r) => String(r?.ID?.['@_schemeID'] ?? '').toUpperCase() === 'VA') ?? taxRegs[0];
+    taxRegs.find((r) => String(r?.ID?.['@_schemeID'] ?? '').toUpperCase() === 'VA') ??
+    taxRegs.find((r) => !String(r?.ID?.['@_schemeID'] ?? '').trim());
   const sellerVatId = textVal(vatReg?.ID);
+  const fcReg = taxRegs.find((r) => String(r?.ID?.['@_schemeID'] ?? '').toUpperCase() === 'FC');
+  const sellerTaxNumber = textVal(fcReg?.ID);
+
+  const buyerTaxRegs = asArray(headerAgreement.BuyerTradeParty?.SpecifiedTaxRegistration);
+  const buyerVatReg =
+    buyerTaxRegs.find((r) => String(r?.ID?.['@_schemeID'] ?? '').toUpperCase() === 'VA') ??
+    buyerTaxRegs.find((r) => !String(r?.ID?.['@_schemeID'] ?? '').trim());
+  const buyerVatId = textVal(buyerVatReg?.ID);
 
   // Seller & Buyer postal country (EN 16931 BR-08..BR-11)
   const sellerPostalCountry =
@@ -507,6 +612,31 @@ function parseCii(
     rawDuePayableStr !== null
       ? decimalToScaledBigInt(rawDuePayableStr, 2)
       : null;
+
+  // BG-23 VAT breakdown
+  const vatBreakdown: CanonicalVatBreakdown[] = asArray(settlement.ApplicableTradeTax)
+    .map((tax) => {
+      const categoryCode = textVal(tax?.CategoryCode)?.toUpperCase() ?? '';
+      if (!categoryCode) return null;
+      return {
+        categoryCode,
+        ratePercent: textVal(tax?.RateApplicablePercent),
+        taxableAmountMinor: decimalToScaledBigInt(textVal(tax?.BasisAmount) ?? '0', 2),
+        taxAmountMinor: decimalToScaledBigInt(textVal(tax?.CalculatedAmount) ?? '0', 2),
+        exemptionReason: textVal(tax?.ExemptionReason),
+        exemptionReasonCode: textVal(tax?.ExemptionReasonCode),
+      };
+    })
+    .filter((v): v is CanonicalVatBreakdown => v !== null);
+
+  // BT-20 Payment terms & XRechnung BR-DE-18 Skonto
+  const paymentTermDescriptions = asArray(settlement.SpecifiedTradePaymentTerms)
+    .flatMap((pt) => asArray(pt?.Description))
+    .map((d) => textVal(d))
+    .filter((v): v is string => Boolean(v));
+  const paymentTermsText =
+    paymentTermDescriptions.length > 0 ? paymentTermDescriptions.join('\n') : null;
+  const skontoTerms = parseBrDe18SkontoTerms(paymentTermsText, duePayableMinor ?? totalGrossMinor);
 
   // Lines
   const rawItems = asArray(tx.IncludedSupplyChainTradeLineItem);
@@ -570,8 +700,11 @@ function parseCii(
     buyerReference,
     poReferenceRaw,
     sellerVatId,
+    sellerTaxNumber,
+    buyerVatId,
     sellerIbanHash,
     paymentMeansCode,
+    paymentTermsText,
     sellerPostalCountry,
     buyerPostalCountry,
     docAllowancesMinor,
@@ -582,6 +715,8 @@ function parseCii(
     prepaidMinor,
     roundingMinor,
     duePayableMinor,
+    vatBreakdown,
+    skontoTerms,
     rawXmlSha256,
     embeddedXmlSha256,
     lines,

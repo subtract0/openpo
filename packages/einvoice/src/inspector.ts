@@ -38,9 +38,31 @@ export interface InvoiceInspectionReport {
   buyerReference: string | null;
   poReferenceRaw: string | null;
   sellerVatId: string | null;
+  sellerTaxNumber: string | null;
+  buyerVatId: string | null;
   sellerIbanSha256Prefix: string | null;
   rawXmlSha256: string;
   embeddedXmlSha256: string;
+  vatBreakdown: Array<{
+    categoryCode: string;
+    ratePercent: string | null;
+    taxableAmountMinor: string;
+    taxableAmountFormatted: string;
+    taxAmountMinor: string;
+    taxAmountFormatted: string;
+    exemptionReason: string | null;
+    exemptionReasonCode: string | null;
+  }>;
+  skontoTerms: Array<{
+    days: number;
+    percent: string;
+    basisMinor: string;
+    basisFormatted: string;
+    discountMinor: string;
+    discountFormatted: string;
+    payableWithSkontoMinor: string;
+    payableWithSkontoFormatted: string;
+  }>;
   totals: {
     netMinor: string;
     netFormatted: string;
@@ -219,20 +241,96 @@ function evaluateChecks(
       `Stated ${formatMinorUnits(inv.duePayableMinor)} ${inv.currency}. Calculated ${formatMinorUnits(expectedDue)} ${inv.currency}.`,
   });
 
-  // 5. Mandatory German B2B tax & payment hygiene (VAT ID + IBAN present)
-  if (inv.sellerVatId && inv.sellerIbanHash) {
+  // 4c. BG-23 VAT exemption & regime rules (BR-E-05/10 Kleinunternehmer, BR-AE-02/05/10 Reverse Charge, K/G/O)
+  const vatBreakdown = inv.vatBreakdown ?? [];
+  const specialVatCategories = vatBreakdown.filter((v) =>
+    ['E', 'AE', 'K', 'G', 'O'].includes(v.categoryCode)
+  );
+  if (specialVatCategories.length > 0) {
+    const vatFailures: string[] = [];
+    const vatSummaries: string[] = [];
+    for (const entry of specialVatCategories) {
+      const cat = entry.categoryCode;
+      if (entry.taxAmountMinor !== 0n) {
+        vatFailures.push(
+          `Category ${cat} (${cat === 'E' ? 'BR-E-05' : cat === 'AE' ? 'BR-AE-05' : 'EN 16931'}) requires 0.00 VAT, found ${formatMinorUnits(entry.taxAmountMinor)} ${inv.currency}`
+        );
+      }
+      if (!entry.exemptionReason && !entry.exemptionReasonCode) {
+        vatFailures.push(
+          `Category ${cat} (${cat === 'E' ? 'BR-E-10' : cat === 'AE' ? 'BR-AE-10' : 'EN 16931'}) requires VAT exemption reason (BT-120) or code (BT-121)`
+        );
+      }
+      if (cat === 'AE' || cat === 'K') {
+        const rule = cat === 'AE' ? 'BR-AE-02' : 'BR-IC-02';
+        if (!inv.sellerVatId) {
+          vatFailures.push(`Category ${cat} (${rule}) requires Seller VAT ID (BT-31)`);
+        }
+        if (!inv.buyerVatId) {
+          vatFailures.push(`Category ${cat} (${rule}) requires Buyer VAT ID (BT-48)`);
+        }
+      }
+      const tags = [
+        `${formatMinorUnits(entry.taxableAmountMinor)} ${inv.currency} @ 0%`,
+        entry.exemptionReasonCode ? entry.exemptionReasonCode : null,
+        entry.exemptionReason ? 'BT-120 present' : null,
+        cat === 'AE' && inv.buyerVatId ? `Buyer ${inv.buyerVatId}` : null,
+      ].filter(Boolean);
+      vatSummaries.push(`Cat ${cat} (${tags.join('; ')})`);
+    }
+    if (vatFailures.length > 0) {
+      complianceFailed = true;
+      checks.push({
+        code: 'VAT_EXEMPTION_AND_REGIME',
+        title: 'BG-23 VAT Exemption & Regime Rules (BR-E / BR-AE)',
+        status: 'fail',
+        detail: `${vatFailures.join('; ')}.`,
+      });
+    } else {
+      checks.push({
+        code: 'VAT_EXEMPTION_AND_REGIME',
+        title: 'BG-23 VAT Exemption & Regime Rules (BR-E / BR-AE)',
+        status: 'pass',
+        detail: `Validated ${vatSummaries.join(' | ')}.`,
+      });
+    }
+  }
+
+  // 4d. XRechnung BR-DE-18 structured cash discount (Skonto)
+  const skontoTerms = inv.skontoTerms ?? [];
+  if (skontoTerms.length > 0) {
+    const summary = skontoTerms
+      .map(
+        (t) =>
+          `${t.percent}% within ${t.days}d (-${formatMinorUnits(t.discountMinor)} ${inv.currency} -> ${formatMinorUnits(t.payableWithSkontoMinor)} ${inv.currency})`
+      )
+      .join('; ');
+    checks.push({
+      code: 'BR_DE_18_SKONTO',
+      title: 'XRechnung BR-DE-18 Cash Discount (Skonto)',
+      status: 'pass',
+      detail: `Machine-readable Skonto parsed: ${summary}.`,
+    });
+  }
+
+  // 5. Mandatory German B2B tax & payment hygiene (BT-31 VAT ID or BT-32 Steuernummer + IBAN present)
+  const sellerTaxIdParts: string[] = [];
+  if (inv.sellerVatId) sellerTaxIdParts.push(`Seller VAT ID (${inv.sellerVatId})`);
+  if (inv.sellerTaxNumber) sellerTaxIdParts.push(`Seller Tax No. BT-32 (${inv.sellerTaxNumber})`);
+  const hasSellerTaxId = sellerTaxIdParts.length > 0;
+  if (hasSellerTaxId && inv.sellerIbanHash) {
     checks.push({
       code: 'SELLER_IDENTITY_FIELDS',
-      title: 'Seller VAT ID & Payment IBAN Presence',
+      title: 'Seller Tax ID (BT-31 / BT-32) & Payment IBAN Presence',
       status: 'pass',
-      detail: `Seller VAT ID (${inv.sellerVatId}) and SHA-256 IBAN fingerprint present.`,
+      detail: `${sellerTaxIdParts.join(' & ')} and SHA-256 IBAN fingerprint present.`,
     });
   } else {
     checks.push({
       code: 'SELLER_IDENTITY_FIELDS',
-      title: 'Seller VAT ID & Payment IBAN Presence',
+      title: 'Seller Tax ID (BT-31 / BT-32) & Payment IBAN Presence',
       status: 'warn',
-      detail: `Missing ${!inv.sellerVatId ? 'Seller VAT ID' : ''}${!inv.sellerVatId && !inv.sellerIbanHash ? ' and ' : ''}${!inv.sellerIbanHash ? 'Payment IBAN' : ''}.`,
+      detail: `Missing ${!hasSellerTaxId ? 'Seller VAT ID / Tax No. (BT-31/BT-32)' : ''}${!hasSellerTaxId && !inv.sellerIbanHash ? ' and ' : ''}${!inv.sellerIbanHash ? 'Payment IBAN' : ''}.`,
     });
   }
 
@@ -381,9 +479,31 @@ export async function inspectEn16931Invoice(
     buyerReference: inv.buyerReference,
     poReferenceRaw: inv.poReferenceRaw,
     sellerVatId: inv.sellerVatId,
+    sellerTaxNumber: inv.sellerTaxNumber ?? null,
+    buyerVatId: inv.buyerVatId ?? null,
     sellerIbanSha256Prefix: inv.sellerIbanHash ? inv.sellerIbanHash.slice(0, 16) : null,
     rawXmlSha256: inv.rawXmlSha256,
     embeddedXmlSha256: inv.embeddedXmlSha256,
+    vatBreakdown: (inv.vatBreakdown ?? []).map((v) => ({
+      categoryCode: v.categoryCode,
+      ratePercent: v.ratePercent,
+      taxableAmountMinor: v.taxableAmountMinor.toString(),
+      taxableAmountFormatted: formatMinorUnits(v.taxableAmountMinor),
+      taxAmountMinor: v.taxAmountMinor.toString(),
+      taxAmountFormatted: formatMinorUnits(v.taxAmountMinor),
+      exemptionReason: v.exemptionReason,
+      exemptionReasonCode: v.exemptionReasonCode,
+    })),
+    skontoTerms: (inv.skontoTerms ?? []).map((s) => ({
+      days: s.days,
+      percent: s.percent,
+      basisMinor: s.basisMinor.toString(),
+      basisFormatted: formatMinorUnits(s.basisMinor),
+      discountMinor: s.discountMinor.toString(),
+      discountFormatted: formatMinorUnits(s.discountMinor),
+      payableWithSkontoMinor: s.payableWithSkontoMinor.toString(),
+      payableWithSkontoFormatted: formatMinorUnits(s.payableWithSkontoMinor),
+    })),
     totals: {
       netMinor: inv.totalNetMinor.toString(),
       netFormatted: formatMinorUnits(inv.totalNetMinor),

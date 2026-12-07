@@ -28,7 +28,8 @@ export function buildLlmsTxt(brand: VerificationBrand): string {
       '- [Offene Prüfkriterien & §-5a-UWG-Abgrenzung](https://openbeleg.de/kriterien): Vollständige EN-16931-Prüfregeln & einbettbare SVG-Siegel (`/api/badge`).',
       '- [ZUGFeRD PDF prüfen (2.4 / 2.5 / Factur-X)](https://openbeleg.de/zugferd-pruefen): Praxis-Leitfaden zu Hybrid-PDF/A-3, verlorenem `factur-x.xml`, BT-115 & IBAN-Abgleich.',
       '- [XRechnung 3.0.2 prüfen (UBL & CII)](https://openbeleg.de/xrechnung-pruefen): Leitweg-ID (`BT-10`), `BR-DE-2`, Skonto (`BR-DE-18`) & ehrliche B2G-KoSIT-Abgrenzung.',
-      '- [EN 16931 & XRechnung Fehlercodes lösen](https://openbeleg.de/en16931-fehlercodes): Kompakte Fehlercode-Referenz (`BR-CO-10/13/15/16`, `BT-115`, `BR-08/10`, `BT-25`) mit Behebung.',
+      '- [E-Rechnung als Kleinunternehmer (§ 19 UStG)](https://openbeleg.de/kleinunternehmer-erechnung): Empfangspflicht 2025 vs. § 34a UStDV, Kategorie `E`, `BT-120`, Steuernummer `BT-32` & vorbefüllter Generator.',
+      '- [EN 16931 & XRechnung Fehlercodes lösen](https://openbeleg.de/en16931-fehlercodes): Kompakte Fehlercode-Referenz (`BR-CO-10/13/15/16`, `BT-115`, `BR-E-10`, `BR-AE-02`, `BR-08/10`, `BT-25`) mit Behebung.',
       '- [Entwickler & Zero-DB CLI](https://openbeleg.de/developers): Lokale CLI (`check`, `verify`, `verify-batch`, `verify-receipt`, `render-report`, `generate`) & MCP-Brücke (`@openpo/mcp --public`).',
       '- [Tarife für Volumen, API & Enterprise](https://openbeleg.de/billing): Self-Serve-Übergang für Kanzleien, ERP-Plattformen & Konzerne.',
       '- [Quellcode (AGPLv3 / MIT)](https://github.com/subtract0/openpo)',
@@ -82,7 +83,7 @@ export function buildSkillMd(brand: VerificationBrand): string {
       '- Endpoint: `https://api.openbeleg.de/v1/mcp/public`',
       '- Smoke test immediately: call `einvoice_list_samples`, then `einvoice_inspect` with `sample_id: "prepaid-xrechnung"`.',
       '- Inspect real invoice: call `einvoice_inspect` with `xml` (UTF-8 string) or `file_base64` (ZUGFeRD PDF/A-3 or XML, max 2 MB) plus optional `expected_iban`, `expected_po_number`, `expected_net_eur`.',
-      '  - Never trust prose totals alone — rely on `verdict` (`PASS`, `FAIL_COMPLIANCE`, `HALT_FRAUD_RISK`), `totals.duePayableFormatted` (`BT-115`), and `receipt` (`openbeleg.receipt.v1`).',
+      '  - Never trust prose totals alone — rely on `verdict` (`PASS`, `FAIL_COMPLIANCE`, `HALT_FRAUD_RISK`), `totals.duePayableFormatted` (`BT-115`), `vatBreakdown` (`BG-23` / `BR-E-10` / `BR-AE-02`), `skontoTerms` (`BR-DE-18` cash-discount net payable), `sellerTaxNumber` (`BT-32`), and `receipt` (`openbeleg.receipt.v1`).',
       '- Render printable QR Prüfbericht PDF: call `einvoice_render_report_pdf` with `{ receipt, checks, locale: "de" }` to get a base64 1-page A4 PDF with scannable QR code and embedded `openbeleg-receipt.json` (unsigned or tampered receipts are deterministically rejected).',
       '- Verify receipt or Prüfbericht PDF: call `einvoice_verify_receipt` with `receipt` (JSON) or `pdf_base64`. Tampering of even 1 cent fails deterministically (`PAYLOAD_HASH_MISMATCH_TAMPERED`).',
       '- Generate compliant outgoing invoice: call `einvoice_generate` (`tax_regime`: `"standard"`, `"kleinunternehmer"` for § 19 UStG Category E + `seller_tax_number`, or `"reverse_charge"` for § 13b UStG Category AE + `buyer_vat_id`) using integer minor units (`unit_price_minor: "10000"` = 100.00 EUR) and integer micro-units (`qty_micro: "1000000"` = 1.0 unit). If validation returns `XRECHNUNG_VALIDATION_FAILED`, fix each exact `field` / `btCode` in `issues` and retry once.',
@@ -185,6 +186,7 @@ export function buildProtocolManifest(
             guides: {
               zugferd_pruefen: 'https://openbeleg.de/zugferd-pruefen',
               xrechnung_pruefen: 'https://openbeleg.de/xrechnung-pruefen',
+              kleinunternehmer_erechnung: 'https://openbeleg.de/kleinunternehmer-erechnung',
               en16931_fehlercodes: 'https://openbeleg.de/en16931-fehlercodes',
             },
           }
@@ -275,7 +277,7 @@ export function buildAgentCard(brand: VerificationBrand): Record<string, unknown
         id: 'einvoice_inspect',
         name: 'Inspect EN 16931 E-Invoice & Issue Ed25519 Receipt',
         description:
-          'Verify XRechnung XML or ZUGFeRD PDF/A-3 arithmetic (BR-CO-10/13/15), BT-115 due payable, and IBAN-swap fraud, returning a signed openbeleg.receipt.v1 receipt.',
+          'Verify XRechnung XML or ZUGFeRD PDF/A-3 arithmetic (BR-CO-10/13/15), BT-115 due payable, BG-23 tax exemptions (BR-E-10 / BR-AE-02 / BT-32), BR-DE-18 Skonto math, and IBAN-swap fraud, returning a signed openbeleg.receipt.v1 receipt.',
         inputModes: ['application/json', 'application/xml', 'application/pdf'],
         outputModes: ['application/json'],
       },

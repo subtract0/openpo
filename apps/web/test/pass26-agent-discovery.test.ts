@@ -15,6 +15,7 @@ describe('Pass 26: Host-Aware Agent-Native Discovery (/llms.txt, /SKILL.md, /ope
     expect(llms).toContain('einvoice_render_report_pdf');
     expect(llms).toContain('https://openbeleg.de/zugferd-pruefen');
     expect(llms).toContain('https://openbeleg.de/xrechnung-pruefen');
+    expect(llms).toContain('https://openbeleg.de/kleinunternehmer-erechnung');
     expect(llms).toContain('https://openbeleg.de/en16931-fehlercodes');
     expect(llms).toContain('https://openbeleg.de/SKILL.md');
     expect(llms).toContain('https://openbeleg.de/openapi.json');
@@ -26,6 +27,8 @@ describe('Pass 26: Host-Aware Agent-Native Discovery (/llms.txt, /SKILL.md, /ope
     expect(skill).toContain('einvoice_verify_receipt');
     expect(skill).toContain('einvoice_render_report_pdf');
     expect(skill).toContain('kleinunternehmer');
+    expect(skill).toContain('skontoTerms');
+    expect(skill).toContain('sellerTaxNumber');
     expect(skill).toContain('render-report');
 
     const card = buildAgentCard('openbeleg') as {

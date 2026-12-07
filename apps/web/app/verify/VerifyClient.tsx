@@ -32,9 +32,25 @@ interface VerifyReport {
   issueDate: string;
   currency: string;
   sellerVatId: string | null;
+  sellerTaxNumber?: string | null;
+  buyerVatId?: string | null;
   sellerIbanSha256Prefix: string | null;
   rawXmlSha256: string;
   embeddedXmlSha256?: string;
+  vatBreakdown?: Array<{
+    categoryCode: string;
+    ratePercent: string | null;
+    taxableAmountFormatted: string;
+    taxAmountFormatted: string;
+    exemptionReason: string | null;
+    exemptionReasonCode: string | null;
+  }>;
+  skontoTerms?: Array<{
+    days: number;
+    percent: string;
+    discountFormatted: string;
+    payableWithSkontoFormatted: string;
+  }>;
   receipt?: SignedReceipt;
   totals: {
     netFormatted: string;
@@ -357,8 +373,39 @@ export function VerifyClient({ initialBrand }: { initialBrand: 'openbeleg' | 'op
                       : de ? '✗ Prüfsumme weicht vom angegebenen Fingerabdruck ab' : '✗ Fingerprint does NOT match'}
                   </div>
                 )}
+                {report.sellerVatId && (
+                  <div>{de ? 'Verkäufer USt-IdNr. (BT-31):' : 'Seller VAT ID (BT-31):'} {report.sellerVatId}</div>
+                )}
+                {report.sellerTaxNumber && (
+                  <div>{de ? 'Verkäufer Steuernummer (BT-32):' : 'Seller Tax No. (BT-32):'} {report.sellerTaxNumber}</div>
+                )}
+                {report.buyerVatId && (
+                  <div>{de ? 'Käufer USt-IdNr. (BT-48):' : 'Buyer VAT ID (BT-48):'} {report.buyerVatId}</div>
+                )}
                 {report.sellerIbanSha256Prefix && (
                   <div>IBAN SHA-256: {report.sellerIbanSha256Prefix}…</div>
+                )}
+                {report.vatBreakdown && report.vatBreakdown.some((v) => ['E', 'AE', 'K', 'G', 'O'].includes(v.categoryCode)) && (
+                  <div>
+                    BG-23:{' '}
+                    {report.vatBreakdown
+                      .map(
+                        (v) =>
+                          `Kat. ${v.categoryCode} (${v.taxableAmountFormatted} ${report.currency} @ ${v.ratePercent ?? '0'}%${v.exemptionReasonCode ? `, ${v.exemptionReasonCode}` : ''})`
+                      )
+                      .join(' · ')}
+                  </div>
+                )}
+                {report.skontoTerms && report.skontoTerms.length > 0 && (
+                  <div className="font-semibold text-emerald-900">
+                    {de ? 'Skonto (BR-DE-18):' : 'Skonto (BR-DE-18):'}{' '}
+                    {report.skontoTerms
+                      .map(
+                        (s) =>
+                          `${s.percent}% / ${s.days}d (−${s.discountFormatted} ${report.currency} → ${s.payableWithSkontoFormatted} ${report.currency})`
+                      )
+                      .join(' · ')}
+                  </div>
                 )}
               </div>
             </div>

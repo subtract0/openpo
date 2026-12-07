@@ -53,6 +53,7 @@ describe('Pass 24 — Dual-Brand Host-Aware Metadata, Robots & Sitemap', () => {
       'zugferdPruefen',
       'xrechnungPruefen',
       'en16931Fehlercodes',
+      'kleinunternehmerErechnung',
     ] as const) {
       const belegMeta = getRouteMetadataForHost('openbeleg.de', route);
       expect(String(belegMeta.title)).toContain('OpenBeleg');
@@ -79,6 +80,7 @@ describe('Pass 24 — Dual-Brand Host-Aware Metadata, Robots & Sitemap', () => {
     expect(belegMap).toContain('https://openbeleg.de/zugferd-pruefen');
     expect(belegMap).toContain('https://openbeleg.de/xrechnung-pruefen');
     expect(belegMap).toContain('https://openbeleg.de/en16931-fehlercodes');
+    expect(belegMap).toContain('https://openbeleg.de/kleinunternehmer-erechnung');
     expect(belegMap).toContain('https://verify.openbeleg.de/');
     expect(belegMap.every((u) => u.includes('openbeleg.de'))).toBe(true);
 
@@ -108,7 +110,12 @@ describe('Pass 24 — Dual-Brand Host-Aware Metadata, Robots & Sitemap', () => {
   });
 
   it('builds valid FAQPage JSON-LD and complete EN 16931 error reference for German SEO guides', () => {
-    for (const slug of ['zugferd-pruefen', 'xrechnung-pruefen', 'en16931-fehlercodes'] as const) {
+    for (const slug of [
+      'zugferd-pruefen',
+      'xrechnung-pruefen',
+      'en16931-fehlercodes',
+      'kleinunternehmer-erechnung',
+    ] as const) {
       const guide = SEO_GUIDES[slug];
       expect(guide.faqs.length).toBeGreaterThanOrEqual(4);
       const faqLd = buildFaqPageJsonLd(guide.faqs) as {
@@ -122,9 +129,20 @@ describe('Pass 24 — Dual-Brand Host-Aware Metadata, Robots & Sitemap', () => {
       expect(faqLd.mainEntity[0]['@type']).toBe('Question');
       expect(faqLd.mainEntity[0].acceptedAnswer['@type']).toBe('Answer');
     }
+    expect(SEO_GUIDES['kleinunternehmer-erechnung'].primaryCtaHref).toBe(
+      '/generate?lang=de&preset=kleinunternehmer'
+    );
     const codes = EN16931_ERROR_CODE_ROWS.map((r) => r.code);
     expect(codes).toEqual(
-      expect.arrayContaining(['BR-CO-10', 'BR-CO-13', 'BR-CO-15', 'BR-CO-16 / BT-115', 'BR-08 / BR-10', 'BR-DE-18'])
+      expect.arrayContaining([
+        'BR-CO-10',
+        'BR-CO-13',
+        'BR-CO-15',
+        'BR-CO-16 / BT-115',
+        'BR-08 / BR-10',
+        'BR-DE-18',
+        'BR-E-10 / BR-AE-02',
+      ])
     );
   });
 });

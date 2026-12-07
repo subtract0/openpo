@@ -45,8 +45,30 @@ interface InspectionReport {
   buyerReference: string | null;
   poReferenceRaw: string | null;
   sellerVatId: string | null;
+  sellerTaxNumber?: string | null;
+  buyerVatId?: string | null;
   sellerIbanSha256Prefix: string | null;
   rawXmlSha256: string;
+  vatBreakdown?: Array<{
+    categoryCode: string;
+    ratePercent: string | null;
+    taxableAmountMinor: string;
+    taxableAmountFormatted: string;
+    taxAmountMinor: string;
+    taxAmountFormatted: string;
+    exemptionReason: string | null;
+    exemptionReasonCode: string | null;
+  }>;
+  skontoTerms?: Array<{
+    days: number;
+    percent: string;
+    basisMinor: string;
+    basisFormatted: string;
+    discountMinor: string;
+    discountFormatted: string;
+    payableWithSkontoMinor: string;
+    payableWithSkontoFormatted: string;
+  }>;
   receipt?: SignedReceipt;
   totals: {
     netMinor: string;
@@ -624,11 +646,27 @@ export function CheckClient({ initialBrand }: { initialBrand: 'openbeleg' | 'ope
               </div>
               <div className="rounded-lg border bg-white p-4">
                 <div className="font-mono text-[11px] uppercase text-neutral-500">
-                  {de ? 'USt-IdNr. & IBAN-Hash' : 'Seller VAT & IBAN Hash'}
+                  {de ? 'Steuer-ID & IBAN-Hash' : 'Seller Tax ID & IBAN Hash'}
                 </div>
                 <div className="mt-1 font-mono text-sm font-semibold">
-                  {report.sellerVatId ?? (de ? 'Keine USt-IdNr.' : 'Missing VAT')}
+                  {report.sellerVatId
+                    ? report.sellerVatId
+                    : report.sellerTaxNumber
+                      ? `BT-32 ${report.sellerTaxNumber}`
+                      : de
+                        ? 'Keine USt-IdNr./St.-Nr.'
+                        : 'Missing VAT / Tax No.'}
                 </div>
+                {report.sellerVatId && report.sellerTaxNumber && (
+                  <div className="font-mono text-[11px] text-neutral-600">
+                    BT-32: {report.sellerTaxNumber}
+                  </div>
+                )}
+                {report.buyerVatId && (
+                  <div className="font-mono text-[11px] text-neutral-600">
+                    {de ? 'Käufer BT-48:' : 'Buyer BT-48:'} {report.buyerVatId}
+                  </div>
+                )}
                 <div className="font-mono text-[11px] text-neutral-600">
                   IBAN SHA-256: {report.sellerIbanSha256Prefix ? `${report.sellerIbanSha256Prefix}…` : 'None'}
                 </div>
@@ -645,6 +683,61 @@ export function CheckClient({ initialBrand }: { initialBrand: 'openbeleg' | 'ope
                 </div>
               </div>
             </div>
+
+            {((report.vatBreakdown && report.vatBreakdown.length > 0) ||
+              (report.skontoTerms && report.skontoTerms.length > 0)) && (
+              <div className="grid gap-4 md:grid-cols-2">
+                {report.vatBreakdown && report.vatBreakdown.length > 0 && (
+                  <div className="rounded-xl border bg-white p-4 shadow-sm">
+                    <div className="font-mono text-[11px] font-semibold uppercase text-neutral-500">
+                      {de ? 'Steueraufschlüsselung (BG-23)' : 'VAT Breakdown (BG-23)'}
+                    </div>
+                    <ul className="mt-2 space-y-1.5 text-xs text-neutral-800">
+                      {report.vatBreakdown.map((v, idx) => (
+                        <li key={`${v.categoryCode}-${idx}`} className="space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-2 font-mono">
+                            <span className="rounded bg-neutral-100 px-1.5 py-0.5 text-[11px] font-bold text-neutral-900">
+                              Kat. {v.categoryCode}
+                            </span>
+                            <span>
+                              {v.taxableAmountFormatted} {report.currency} @ {v.ratePercent ?? '0'}% → {v.taxAmountFormatted} {report.currency}
+                            </span>
+                            {v.exemptionReasonCode && (
+                              <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-900">
+                                {v.exemptionReasonCode}
+                              </span>
+                            )}
+                          </div>
+                          {v.exemptionReason && (
+                            <div className="text-[11px] text-neutral-600">
+                              BT-120: {v.exemptionReason}
+                            </div>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {report.skontoTerms && report.skontoTerms.length > 0 && (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4 shadow-sm">
+                    <div className="font-mono text-[11px] font-semibold uppercase text-emerald-900">
+                      {de ? 'Maschinenlesbares Skonto (BR-DE-18)' : 'Structured Cash Discount (BR-DE-18 Skonto)'}
+                    </div>
+                    <ul className="mt-2 space-y-1.5 text-xs text-emerald-950">
+                      {report.skontoTerms.map((s, idx) => (
+                        <li key={`${s.days}-${s.percent}-${idx}`} className="font-mono">
+                          <strong>{s.percent}%</strong>{' '}
+                          {de ? `innerhalb von ${s.days} Tagen` : `within ${s.days} days`} (−{s.discountFormatted} {report.currency}) →{' '}
+                          <strong>
+                            {s.payableWithSkontoFormatted} {report.currency}
+                          </strong>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
 
             {report.receipt && (
               <div className="space-y-3 rounded-xl border border-emerald-300 bg-white p-5 shadow-sm">

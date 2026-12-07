@@ -386,29 +386,48 @@ export function GenerateClient({ initialBrand }: { initialBrand: 'openbeleg' | '
       if (h === 'openbeleg.de' || h.endsWith('.openbeleg.de')) {
         setBrand('openbeleg');
       }
-      const lang = new URLSearchParams(window.location.search).get('lang');
+      const params = new URLSearchParams(window.location.search);
+      const lang = params.get('lang');
       if (lang === 'en') setLocale('en');
       else if (lang === 'de') setLocale('de');
+
+      const rawPreset = params.get('preset')?.trim();
+      const presetAliases: Record<string, PresetKey> = {
+        standard: 'standard',
+        prepaid: 'prepaid',
+        kleinunternehmer: 'kleinunternehmer',
+        reverseCharge: 'reverseCharge',
+        'reverse-charge': 'reverseCharge',
+        reverse_charge: 'reverseCharge',
+        credit: 'credit',
+        correction: 'correction',
+      };
+      const matchedPreset = rawPreset ? presetAliases[rawPreset] : undefined;
+      if (matchedPreset) {
+        setForm(PRESETS[matchedPreset]);
+      }
 
       try {
         const raw = window.localStorage.getItem(SELLER_STORAGE_KEY);
         if (raw) {
           const saved = JSON.parse(raw) as Partial<FormState>;
           setHasSavedSeller(true);
-          setForm((prev) => ({
-            ...prev,
-            ...(saved.sellerName ? { sellerName: saved.sellerName } : {}),
-            ...(saved.sellerVatId !== undefined ? { sellerVatId: saved.sellerVatId } : {}),
-            ...(saved.sellerTaxNumber !== undefined ? { sellerTaxNumber: saved.sellerTaxNumber } : {}),
-            ...(saved.sellerIban ? { sellerIban: saved.sellerIban } : {}),
-            ...(saved.sellerContactName ? { sellerContactName: saved.sellerContactName } : {}),
-            ...(saved.sellerContactPhone ? { sellerContactPhone: saved.sellerContactPhone } : {}),
-            ...(saved.sellerEmail ? { sellerEmail: saved.sellerEmail } : {}),
-            ...(saved.sellerStreet ? { sellerStreet: saved.sellerStreet } : {}),
-            ...(saved.sellerPostalCode ? { sellerPostalCode: saved.sellerPostalCode } : {}),
-            ...(saved.sellerCity ? { sellerCity: saved.sellerCity } : {}),
-            ...(saved.sellerCountry ? { sellerCountry: saved.sellerCountry } : {}),
-          }));
+          if (!matchedPreset) {
+            setForm((prev) => ({
+              ...prev,
+              ...(saved.sellerName ? { sellerName: saved.sellerName } : {}),
+              ...(saved.sellerVatId !== undefined ? { sellerVatId: saved.sellerVatId } : {}),
+              ...(saved.sellerTaxNumber !== undefined ? { sellerTaxNumber: saved.sellerTaxNumber } : {}),
+              ...(saved.sellerIban ? { sellerIban: saved.sellerIban } : {}),
+              ...(saved.sellerContactName ? { sellerContactName: saved.sellerContactName } : {}),
+              ...(saved.sellerContactPhone ? { sellerContactPhone: saved.sellerContactPhone } : {}),
+              ...(saved.sellerEmail ? { sellerEmail: saved.sellerEmail } : {}),
+              ...(saved.sellerStreet ? { sellerStreet: saved.sellerStreet } : {}),
+              ...(saved.sellerPostalCode ? { sellerPostalCode: saved.sellerPostalCode } : {}),
+              ...(saved.sellerCity ? { sellerCity: saved.sellerCity } : {}),
+              ...(saved.sellerCountry ? { sellerCountry: saved.sellerCountry } : {}),
+            }));
+          }
         }
       } catch {
         // Ignore unavailable or malformed localStorage

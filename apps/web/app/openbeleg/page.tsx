@@ -175,7 +175,7 @@ export default function OpenBelegHomePage() {
           <h2 className="text-lg font-bold text-neutral-950">
             Praxis-Leitfäden &amp; EN-16931-Fehlercodes
           </h2>
-          <div className="grid gap-4 md:grid-cols-3">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <a
               href="/zugferd-pruefen"
               className="rounded-xl border bg-white p-5 shadow-sm transition hover:border-emerald-700"
@@ -197,13 +197,23 @@ export default function OpenBelegHomePage() {
               </p>
             </a>
             <a
+              href="/kleinunternehmer-erechnung"
+              className="rounded-xl border bg-white p-5 shadow-sm transition hover:border-emerald-700"
+            >
+              <div className="font-mono text-[11px] font-bold text-emerald-800">§ 19 USTG · KLEINUNTERNEHMER</div>
+              <h3 className="mt-1 text-sm font-bold text-neutral-950">Kleinunternehmer-E-Rechnung</h3>
+              <p className="mt-1.5 text-xs leading-relaxed text-neutral-600">
+                Empfangspflicht 2025 vs. § 34a UStDV, Kategorie <code>E</code>, <code>BT-120</code> &amp; Steuernummer (<code>BT-32</code>).
+              </p>
+            </a>
+            <a
               href="/en16931-fehlercodes"
               className="rounded-xl border bg-white p-5 shadow-sm transition hover:border-emerald-700"
             >
               <div className="font-mono text-[11px] font-bold text-emerald-800">FEHLERCODE-REFERENZ</div>
               <h3 className="mt-1 text-sm font-bold text-neutral-950">EN 16931 Fehlercodes lösen</h3>
               <p className="mt-1.5 text-xs leading-relaxed text-neutral-600">
-                Konkrete Behebung für <code>BR-CO-10/13/15/16</code>, <code>BT-115</code>, <code>BR-08/10</code> &amp; <code>BT-25</code>.
+                Konkrete Behebung für <code>BR-CO-10/13/15/16</code>, <code>BT-115</code>, <code>BR-E-10</code>, <code>BR-AE-02</code> &amp; <code>BT-25</code>.
               </p>
             </a>
           </div>

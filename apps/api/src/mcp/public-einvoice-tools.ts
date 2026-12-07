@@ -115,6 +115,9 @@ export function registerStatelessEinvoiceMcpTools(
               'BR_CO_10_LINE_SUM_EQUALITY',
               'BR_CO_13_NET_AND_VAT_INTEGRITY',
               'BR_CO_15_GROSS_AND_PREPAID_BT115_PAYABLE',
+              'BG_23_VAT_EXEMPTION_BR_E10_BR_AE02_BR_AE10',
+              'BR_DE_18_SKONTO_PARSING_AND_PAYABLE',
+              'BT31_BT32_TAX_ID_SEPARATION_AND_IBAN_HASH',
               'MOD97_IBAN_CHECKSUM_AND_EXPECTED_IBAN_MATCH',
               'PO_AND_PRECEDING_INVOICE_BT25_BINDING',
               'PDF_A3_EMBEDDED_XML_SHA256_FINGERPRINT',
@@ -189,7 +192,7 @@ export function registerStatelessEinvoiceMcpTools(
   // ── Tool 2: einvoice_inspect ────────────────────────────────────────────────
   server.tool(
     'einvoice_inspect',
-    'Statelessly inspects an EN 16931 XRechnung (UBL/CII XML), base64 ZUGFeRD PDF/A-3, or built-in sample_id for math invariants (BR-CO-10/13/15), BT-115 due payable, and IBAN-swap fraud, and issues a signed Ed25519 verification receipt (openbeleg.receipt.v1). Zero storage, never echoes raw IBAN.',
+    'Statelessly inspects an EN 16931 XRechnung (UBL/CII XML), base64 ZUGFeRD PDF/A-3, or built-in sample_id for math invariants (BR-CO-10/13/15), BT-115 due payable, BG-23 tax exemptions (BR-E-10 Kleinunternehmer / BR-AE-02 Reverse Charge), BT-31 vs. BT-32 tax IDs, BR-DE-18 Skonto cash-discount math, and IBAN-swap fraud, and issues a signed Ed25519 verification receipt (openbeleg.receipt.v1). Zero storage, never echoes raw IBAN.',
     {
       sample_id: z
         .enum([

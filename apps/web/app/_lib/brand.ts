@@ -124,7 +124,8 @@ export type BrandedRouteKey =
   | 'privacy'
   | 'zugferdPruefen'
   | 'xrechnungPruefen'
-  | 'en16931Fehlercodes';
+  | 'en16931Fehlercodes'
+  | 'kleinunternehmerErechnung';
 
 export function getRouteMetadataForHost(
   rawHost: string | null | undefined,
@@ -200,6 +201,11 @@ export function getRouteMetadataForHost(
           description:
             'Praxis-Referenz für EN-16931- und XRechnung-Fehlercodes (BR-CO-10/13/15/16, BT-115, BR-08/10, BR-DE-2, BR-DE-18, BT-25, IBAN-Swap) mit Ursache, Lösung und kostenlosem Gegentest.',
         },
+        kleinunternehmerErechnung: {
+          title: 'E-Rechnung als Kleinunternehmer (§ 19 UStG) kostenlos erstellen | OpenBeleg',
+          description:
+            'XRechnung 3.0.2 & ZUGFeRD-PDF für Kleinunternehmer (§ 19 UStG, Kategorie E, BT-120, Steuernummer BT-32) kostenlos ohne Login erstellen und eingehende E-Rechnungen prüfen.',
+        },
       }
     : {
         verify: {
@@ -267,6 +273,11 @@ export function getRouteMetadataForHost(
           description:
             'Praxis-Referenz für EN-16931- und XRechnung-Fehlercodes (BR-CO-10/13/15/16, BT-115, BR-08/10, BR-DE-2, BR-DE-18, BT-25) mit Ursache, Lösung und kostenlosem Gegentest.',
         },
+        kleinunternehmerErechnung: {
+          title: 'E-Rechnung als Kleinunternehmer (§ 19 UStG) erstellen | OpenPO',
+          description:
+            'XRechnung 3.0.2 & ZUGFeRD-PDF für Kleinunternehmer (§ 19 UStG, Kategorie E, BT-120, Steuernummer BT-32) deterministisch erstellen und eingehende E-Rechnungen prüfen.',
+        },
       };
 
   const entry = map[route];
@@ -303,6 +314,7 @@ export function getRobotsForHost(rawHost: string | null | undefined): MetadataRo
             '/zugferd-pruefen',
             '/xrechnung-pruefen',
             '/en16931-fehlercodes',
+            '/kleinunternehmer-erechnung',
             '/docs',
             '/developers',
             '/billing',
@@ -367,6 +379,7 @@ export function getSitemapForHost(rawHost: string | null | undefined): MetadataR
       '/zugferd-pruefen',
       '/xrechnung-pruefen',
       '/en16931-fehlercodes',
+      '/kleinunternehmer-erechnung',
       '/docs',
       '/developers',
       '/billing',

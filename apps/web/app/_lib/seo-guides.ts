@@ -1,4 +1,8 @@
-export type SeoGuideSlug = 'zugferd-pruefen' | 'xrechnung-pruefen' | 'en16931-fehlercodes';
+export type SeoGuideSlug =
+  | 'zugferd-pruefen'
+  | 'xrechnung-pruefen'
+  | 'en16931-fehlercodes'
+  | 'kleinunternehmer-erechnung';
 
 export interface SeoFaqItem {
   question: string;
@@ -20,7 +24,11 @@ export interface ErrorCodeRow {
 
 export interface SeoGuideDefinition {
   slug: SeoGuideSlug;
-  routeKey: 'zugferdPruefen' | 'xrechnungPruefen' | 'en16931Fehlercodes';
+  routeKey:
+    | 'zugferdPruefen'
+    | 'xrechnungPruefen'
+    | 'en16931Fehlercodes'
+    | 'kleinunternehmerErechnung';
   h1: string;
   intro: string;
   primaryCtaHref: string;
@@ -107,6 +115,14 @@ export const EN16931_ERROR_CODE_ROWS: ErrorCodeRow[] = [
       'Tippfehler in BT-84 oder manipulierte Bankverbindung (CEO-/Rechnungsbetrug) weicht von der freigegebenen Stamm-IBAN ab.',
     fix:
       'IBAN nach ISO-7064 Mod-97 prüfen und jede Abweichung zur freigegebenen Lieferanten-IBAN vor Zahlung über einen bekannten Rückrufkanal bestätigen.',
+  },
+  {
+    code: 'BR-E-10 / BR-AE-02',
+    title: 'Kleinunternehmer (§ 19 UStG) & Reverse Charge (§ 13b UStG)',
+    cause:
+      'Bei Steuerkategorie E (Kleinunternehmer) fehlt der Befreiungsgrund (BT-120) oder es wurde fälschlich 19 % statt 0 % USt. angesetzt; bei Kategorie AE (Reverse Charge) fehlen BT-120/BT-121 (VATEX-EU-AE) oder die USt-IdNr. von Verkäufer (BT-31) und Käufer (BT-48).',
+    fix:
+      'Für Kleinunternehmer Kategorie E, 0 % USt., BT-120 (§ 19 UStG) und Steuernummer (BT-32, schemeID=FC) setzen; für Reverse Charge Kategorie AE, VATEX-EU-AE sowie BT-31 und BT-48 angeben.',
   },
   {
     code: 'NO-EMBEDDED-XML / XXE',
@@ -268,8 +284,8 @@ https://api.openbeleg.de/v1/mcp/public`,
     ],
     related: [
       { href: '/zugferd-pruefen', label: 'ZUGFeRD PDF prüfen (2.4 / 2.5)' },
+      { href: '/kleinunternehmer-erechnung', label: 'E-Rechnung als Kleinunternehmer (§ 19 UStG)' },
       { href: '/en16931-fehlercodes', label: 'EN 16931 Fehlercodes & Lösungen' },
-      { href: '/developers', label: 'Entwickler, CLI & schlüsselfreier MCP' },
     ],
   },
 
@@ -327,7 +343,82 @@ curl -sS -X POST https://openbeleg.de/api/generate-xrechnung \\
     related: [
       { href: '/zugferd-pruefen', label: 'ZUGFeRD PDF prüfen (2.4 / 2.5)' },
       { href: '/xrechnung-pruefen', label: 'XRechnung 3.0.2 prüfen (UBL & CII)' },
-      { href: '/verify?lang=de', label: 'Ed25519-Prüfnachweis & PDF verifizieren' },
+      { href: '/kleinunternehmer-erechnung', label: 'E-Rechnung als Kleinunternehmer (§ 19 UStG)' },
+    ],
+  },
+
+  'kleinunternehmer-erechnung': {
+    slug: 'kleinunternehmer-erechnung',
+    routeKey: 'kleinunternehmerErechnung',
+    h1: 'E-Rechnung als Kleinunternehmer (§ 19 UStG) kostenlos erstellen & prüfen',
+    intro:
+      'Erstelle sofort rechtskonforme XRechnung-3.0.2-XMLs und ZUGFeRD-Hybrid-PDFs nach § 19 UStG (EN 16931 Kategorie E, 0 % USt., Hinweis BT-120, Steuernummer BT-32 ohne USt-IdNr.) und prüfe eingehende B2B-E-Rechnungen kostenlos im Browser — ohne Login und ohne Speicherung.',
+    primaryCtaHref: '/generate?lang=de&preset=kleinunternehmer',
+    primaryCtaLabel: 'Kleinunternehmer-E-Rechnung (§ 19 UStG) kostenlos erstellen →',
+    secondaryCtaHref: '/check?lang=de',
+    secondaryCtaLabel: 'Eingehende E-Rechnung kostenlos prüfen',
+    sections: [
+      {
+        heading: 'Empfangspflicht seit 2025 vs. Versand-Ausnahme (§ 34a UStDV)',
+        paragraphs: [
+          'Auch Kleinunternehmer nach § 19 UStG unterliegen seit dem 01.01.2025 der Empfangspflicht für inländische B2B-E-Rechnungen. Wenn ein Lieferant eine XRechnung (XML) oder ein ZUGFeRD-PDF schickt, reicht ein einfaches E-Mail-Postfach zum Empfang — zum lesbaren Prüfen und Nachrechnen genügt der kostenlose OpenBeleg-Prüfer (/check).',
+          'Beim Ausstellen eigener Rechnungen sind Kleinunternehmer nach § 34a UStDV grundsätzlich von der B2B-E-Rechnungsversandpflicht ausgenommen und dürfen weiter klassische PDF- oder Papierrechnungen stellen. Viele Geschäftskunden, Agenturen und öffentliche Auftraggeber verlangen in ihren Einkaufsportalen dennoch freiwillig XRechnung oder ZUGFeRD — genau dafür stellt OpenBeleg die fertige §-19-Vorlage bereit.',
+        ],
+      },
+      {
+        heading: 'So muss eine Kleinunternehmer-E-Rechnung in EN 16931 technisch kodiert sein',
+        paragraphs: [
+          'Fehlerhafte XML-Dateien entstehen häufig, wenn Standard-Tools einfach „0 %“ wählen oder eine USt-IdNr. erzwingen. Für § 19 UStG verlangt EN 16931 / XRechnung 3.0.2 eine eindeutige Kombination:',
+        ],
+        bullets: [
+          'Steuerkategorie E (BT-118 / BT-151) mit 0,00 % Steuersatz (BR-E-05) — nicht Kategorie S oder O (kein VATEX-EU-O).',
+          'Verpflichtender Befreiungsgrund in BT-120 (BR-E-10): z. B. „Kein Ausweis von Umsatzsteuer, da Kleinunternehmer gemäß § 19 UStG.“',
+          'Steuernummer (BT-32, schemeID="FC") reicht nach BR-DE-16 aus — eine USt-IdNr. (BT-31) ist für Kleinunternehmer ohne innergemeinschaftliche Umsätze nicht erforderlich.',
+          'Pflichtangaben wie Verkäufer- und Käuferadresse (BR-08/10), Kontakt (BR-DE-2) und offener Zahlbetrag (BT-115) werden im OpenBeleg-Generator automatisch vollständig im korrekten UN/CEFACT-CII-Schema erzeugt und direkt mit einem Ed25519-Prüfnachweis geprüft.',
+        ],
+      },
+      {
+        heading: 'Kostenlose Vorlage, PDF-Prüfbericht & ehrliche Abgrenzung (§ 5a UWG)',
+        paragraphs: [
+          'Im Generator (/generate?lang=de&preset=kleinunternehmer) ist die §-19-Vorlage mit Steuernummer (BT-32) bereits vorbefüllt. Mit einem Klick entstehen sowohl das XRechnung-3.0.2-XML als auch ein mehrseitiges ZUGFeRD-Hybrid-PDF samt rundem „Made with OpenBeleg“-Goldsiegel und druckbarem Ed25519-Prüfbericht.',
+          'Hinweis: OpenBeleg ist eine offene technische Prüfstelle und ersetzt keine individuelle Steuerberatung und kein amtliches DAkkS-/KoSIT-Zertifikat (§ 5a UWG).',
+        ],
+      },
+    ],
+    cliTitle: 'Kleinunternehmer-E-Rechnung (§ 19 UStG) per HTTP API oder MCP erzeugen & prüfen',
+    cliCode: `# 1. XRechnung 3.0.2 (§ 19 UStG, Kategorie E, Steuernummer BT-32) per API erzeugen
+curl -sS -X POST https://openbeleg.de/api/generate-xrechnung \\
+  -H "content-type: application/json" \\
+  -d '{"invoiceNumber":"KU-2027-001","buyerReference":"KUNDEN-REF-01","taxRegime":"kleinunternehmer","sellerName":"Studio Beispiel","sellerTaxNumber":"12/345/67890","sellerIban":"DE89370400440532013000","sellerEmail":"studio@example.test","sellerContactName":"Alex Beispiel","sellerContactPhone":"+49 30 000001","sellerAddress":{"street":"Atelierstr. 8","postalCode":"10115","city":"Berlin","countryCode":"DE"},"buyerName":"Nordlicht GmbH","buyerEmail":"ap@example.test","buyerAddress":{"street":"Friedrichstr. 100","postalCode":"10117","city":"Berlin","countryCode":"DE"},"currency":"EUR","lines":[{"description":"Gestaltung (§ 19 UStG)","qtyMicro":"1000000","unitPriceMinor":"45000","vatRateBps":0}]}'
+
+# 2. Oder per schlüsselfreiem MCP (0 Auth):
+https://api.openbeleg.de/v1/mcp/public  ->  einvoice_generate (tax_regime: "kleinunternehmer")`,
+    faqs: [
+      {
+        question: 'Müssen Kleinunternehmer ab 2025 E-Rechnungen empfangen oder versenden?',
+        answer:
+          'Empfangen ja: Seit dem 01.01.2025 müssen auch Kleinunternehmer inländische B2B-E-Rechnungen (XRechnung / ZUGFeRD) empfangen können. Versenden nein: Nach § 34a UStDV sind Kleinunternehmer von der B2B-Versandpflicht ausgenommen, können aber auf Kundenwunsch jederzeit freiwillig E-Rechnungen ausstellen.',
+      },
+      {
+        question: 'Welche EN-16931-Steuerkategorie gilt für Kleinunternehmer nach § 19 UStG?',
+        answer:
+          'Für deutsche Kleinunternehmer wird Steuerkategorie E („Exempt from tax“) mit 0 % Steuersatz (BR-E-05) und dem verpflichtenden Hinweis in BT-120 („Kein Ausweis von Umsatzsteuer, da Kleinunternehmer gemäß § 19 UStG.“, BR-E-10) verwendet.',
+      },
+      {
+        question: 'Brauche ich als Kleinunternehmer eine USt-IdNr. (BT-31) für XRechnung oder ZUGFeRD?',
+        answer:
+          'Nein. Nach XRechnung-Regel BR-DE-16 genügt die deutsche Steuernummer in BT-32 (CII schemeID="FC"). Eine USt-IdNr. (BT-31) ist nur erforderlich, wenn Sie innergemeinschaftliche Reverse-Charge-Leistungen erbringen oder freiwillig eine USt-IdNr. nutzen.',
+      },
+      {
+        question: 'Prüft OpenBeleg automatisch, ob BT-120 und die Steuernummer BT-32 korrekt im XML stehen?',
+        answer:
+          'Ja. OpenBeleg prüft bei Kategorie E deterministisch 0,00 € USt. (BR-E-05), das Vorhandensein des Befreiungsgrunds BT-120 (BR-E-10) sowie die getrennte Ausweisung der Steuernummer BT-32 — sowohl im Browser (/check), über die HTTP-API als auch über den schlüsselfreien MCP-Server.',
+      },
+    ],
+    related: [
+      { href: '/generate?lang=de&preset=kleinunternehmer', label: '§-19-Generator direkt öffnen (vorbefüllt)' },
+      { href: '/zugferd-pruefen', label: 'ZUGFeRD PDF prüfen (2.4 / 2.5)' },
+      { href: '/en16931-fehlercodes', label: 'EN 16931 Fehlercodes & Lösungen' },
     ],
   },
 };
