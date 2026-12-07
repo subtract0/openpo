@@ -6,8 +6,8 @@ description: Safely check department budgets, submit spend requisitions, issue P
 # OpenPO & OpenBeleg Agent Execution Protocol
 
 ## Endpoints
-- **Keyless Public EN 16931 MCP (5 tools + 2 resources, zero auth):** `https://api.openbeleg.de/v1/mcp/public` (DE/OpenBeleg) or `https://api.openpo.dev/v1/mcp/public` (EN/OpenPO)
-- **Authenticated Workspace MCP (15 tools, Bearer token):** `https://api.openpo.dev/v1/mcp`
+- **Keyless Public EN 16931 MCP (6 tools + 2 resources, zero auth):** `https://api.openbeleg.de/v1/mcp/public` (DE/OpenBeleg) or `https://api.openpo.dev/v1/mcp/public` (EN/OpenPO)
+- **Authenticated Workspace MCP (16 tools, Bearer token):** `https://api.openpo.dev/v1/mcp`
 - **Machine-Readable Discovery:** `/llms.txt`, `/SKILL.md`, `/openapi.json`, `/.well-known/agent-card.json`, `/.well-known/openbeleg-jwks.json`
 
 ## Stateless E-Invoice & Ed25519 Receipt Workflow (Keyless or Authenticated)
@@ -16,6 +16,7 @@ description: Safely check department budgets, submit spend requisitions, issue P
 3. **Render Printable QR Prüfbericht PDF:** Call `einvoice_render_report_pdf` with `{ receipt, checks, locale }` to receive a base64 1-page A4 PDF Prüfbericht containing a scannable verification QR code and embedded `openbeleg-receipt.json` (rejects unsigned or tampered receipts).
 4. **Verify Receipt or Prüfbericht PDF:** Call `einvoice_verify_receipt` with `receipt` (JSON) or `pdf_base64`. Any 1-cent tamper fails with `PAYLOAD_HASH_MISMATCH_TAMPERED`.
 5. **Generate XRechnung / ZUGFeRD:** Call `einvoice_generate` (`format: "xml"` or `"zugferd_pdf"`; `tax_regime: "standard"`, `"kleinunternehmer"` for § 19 UStG Cat. E with `seller_tax_number`, or `"reverse_charge"` for § 13b UStG Cat. AE with `buyer_vat_id`) using integer minor units (`"10000"` = 100.00 EUR) and integer micro-units (`"1000000"` = 1.0 unit). Local CLI parity includes `check`, `verify`, `verify-batch`, `verify-receipt`, `render-report`, and `generate`.
+6. **Stateless 6-Gate 3-Way Match (Zero DB):** Call `einvoice_verify_three_way` (or HTTP `POST https://api.openbeleg.de/api/v1/public/verify-three-way`) with `sample_id`, `xml`, or `file_base64` plus optional `approved_vendor` (`status`, `vat_id`, `iban`), `order` (`po_number`, `currency`, `lines[]` with `qty_ordered_micro`, `unit_price_minor`, `qty_received_micro`), and `tolerance_bps` to obtain deterministic `APPROVE_FOR_PAYMENT` / `HOLD_FOR_REVIEW` / `HALT_FRAUD_RISK` / `REJECT_COMPLIANCE` decisions, exact `BT-115` payable, and `BR-DE-18` Skonto math.
 
 ## Authenticated Workspace Procurement Protocol
 1. **Pre-Flight Budget Check:** Read `po://budgets/summary` or invoke `budget_check_availability` for the target `cost_center_code` before proposing spend. All amounts use integer minor units (`20000` = 200.00 EUR); all quantities use integer micro-units (`1000000` = 1.0 unit).

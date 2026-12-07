@@ -50,6 +50,11 @@ curl -sS -X POST https://api.openpo.dev/api/v1/public/generate-xrechnung \\
 curl -sS -X POST https://api.openpo.dev/api/v1/public/generate-xrechnung \\
   -H "content-type: application/json" -d '{"format":"zugferd_pdf", ...}' -o invoice-zugferd.pdf
 
+# Run stateless 6-gate 3-way PO + goods-receipt + IBAN verification (zero DB)
+curl -sS -X POST https://api.openpo.dev/api/v1/public/verify-three-way \\
+  -H "content-type: application/json" \\
+  -d '{"xml":"...","approvedVendor":{"status":"approved","iban":"DE89370400440532013000"},"order":{"poNumber":"PO-2026-00001"}}'
+
 # Inspect + receive an Ed25519 receipt, render a printable PDF report, and verify offline via CLI
 curl -sS -X POST https://openbeleg.de/api/inspect-einvoice -F "file=@invoice-zugferd.pdf" > inspected.json
 jq '{receipt, checks, locale: "de"}' inspected.json | curl -sS -X POST https://openbeleg.de/api/receipt-pdf \\
@@ -64,11 +69,11 @@ node packages/einvoice/dist/cli.js verify-receipt pruefbericht.pdf --online`}</c
         <p>
           Any AI agent or MCP client (Claude Code, Codex, Cursor, Hermes) can connect directly to the stateless EN 16931 &amp; OpenBeleg Streamable HTTP MCP server with <strong>zero signup and zero API key</strong>:
         </p>
-        <pre><code>{`# Public Keyless Streamable HTTP MCP (5 tools + 2 resources)
+        <pre><code>{`# Public Keyless Streamable HTTP MCP (6 tools + 2 resources)
 OpenBeleg (DE): https://api.openbeleg.de/v1/mcp/public
 OpenPO    (EN): https://api.openpo.dev/v1/mcp/public
 
-# Tools: einvoice_list_samples, einvoice_inspect, einvoice_verify_receipt, einvoice_generate, einvoice_render_report_pdf
+# Tools: einvoice_list_samples, einvoice_inspect, einvoice_verify_receipt, einvoice_generate, einvoice_render_report_pdf, einvoice_verify_three_way
 # Resources: openbeleg://jwks, openbeleg://criteria
 
 # Machine-readable agent discovery endpoints (host-aware on openbeleg.de & openpo.dev)
@@ -82,7 +87,7 @@ GET /.well-known/openbeleg-jwks.json`}</code></pre>
       <section>
         <h2>Connect an Authenticated Workspace MCP Client over HTTP</h2>
         <p>
-          For full procurement control (15 tools: budgets, vendors, anti-smurfing requisitions, PO issuance, Ed25519 spend leases, 3-way invoice match, opt-in <strong>DATEV EXTF v700</strong> / SEPA pain.001 exports, plus all 5 stateless EN 16931 tools incl. QR PDF reports), set the server URL to <code>https://api.openpo.dev/v1/mcp</code> and pass <code>Authorization: Bearer &lt;scoped_agent_key&gt;</code>. The workspace administrator controls the agent&rsquo;s scopes and spending policy.
+          For full procurement control (16 tools: budgets, vendors, anti-smurfing requisitions, PO issuance, Ed25519 spend leases, 3-way invoice match, opt-in <strong>DATEV EXTF v700</strong> / SEPA pain.001 exports, plus all 6 stateless EN 16931 tools incl. QR PDF reports and stateless 3-way PO/receipt verification), set the server URL to <code>https://api.openpo.dev/v1/mcp</code> and pass <code>Authorization: Bearer &lt;scoped_agent_key&gt;</code>. The workspace administrator controls the agent&rsquo;s scopes and spending policy.
         </p>
       </section>
       <section>

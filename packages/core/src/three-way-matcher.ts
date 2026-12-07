@@ -125,6 +125,46 @@ export function validateEn16931Arithmetic(invoice: CanonicalInvoice): MatchExcep
     });
   }
 
+  // Pass 32 BG-23 VAT exemption & regime parity (BR-E-05/10 Kleinunternehmer, BR-AE-02/05/10 Reverse Charge, K/G/O)
+  for (const entry of invoice.vatBreakdown ?? []) {
+    const cat = entry.categoryCode;
+    if (!['E', 'AE', 'K', 'G', 'O'].includes(cat)) continue;
+    if (entry.taxAmountMinor !== 0n) {
+      errors.push({
+        gate: 5,
+        code: 'BG23_NONZERO_VAT_ON_EXEMPT_CATEGORY',
+        expected: '0',
+        actual: `${cat}:${entry.taxAmountMinor.toString()}`,
+      });
+    }
+    if (!entry.exemptionReason && !entry.exemptionReasonCode) {
+      errors.push({
+        gate: 5,
+        code: 'BG23_MISSING_VAT_EXEMPTION_REASON',
+        expected: cat === 'E' ? 'BR-E-10:BT-120' : cat === 'AE' ? 'BR-AE-10:BT-120/BT-121' : 'BT-120/BT-121',
+        actual: `${cat}:missing`,
+      });
+    }
+    if (cat === 'AE' || cat === 'K') {
+      if (!invoice.sellerVatId) {
+        errors.push({
+          gate: 5,
+          code: 'BG23_MISSING_SELLER_VAT_ID',
+          expected: cat === 'AE' ? 'BR-AE-02:BT-31' : 'BR-IC-02:BT-31',
+          actual: 'missing',
+        });
+      }
+      if (!invoice.buyerVatId) {
+        errors.push({
+          gate: 5,
+          code: 'BG23_MISSING_BUYER_VAT_ID',
+          expected: cat === 'AE' ? 'BR-AE-02:BT-48' : 'BR-IC-02:BT-48',
+          actual: 'missing',
+        });
+      }
+    }
+  }
+
   return errors;
 }
 
@@ -354,16 +394,21 @@ export async function ingestAndRunThreeWayMatch(
       if (vendor.status !== 'approved') {
         exceptions.push({ gate: 2, code: 'VENDOR_NOT_APPROVED', actual: vendor.status });
       }
+      const expectedVendorTax = vendor.vatId?.trim().toUpperCase() ?? '';
+      const invVat = invoice.sellerVatId?.trim().toUpperCase() ?? '';
+      const invTaxNo = invoice.sellerTaxNumber?.trim().toUpperCase() ?? '';
+      const hasInvoiceTax = Boolean(invVat || invTaxNo);
       if (
-        vendor.vatId &&
-        invoice.sellerVatId &&
-        vendor.vatId.trim().toUpperCase() !== invoice.sellerVatId.trim().toUpperCase()
+        expectedVendorTax &&
+        hasInvoiceTax &&
+        invVat !== expectedVendorTax &&
+        invTaxNo !== expectedVendorTax
       ) {
         exceptions.push({
           gate: 2,
           code: 'VENDOR_VAT_MISMATCH',
-          expected: vendor.vatId,
-          actual: invoice.sellerVatId,
+          expected: vendor.vatId ?? undefined,
+          actual: invoice.sellerVatId ?? invoice.sellerTaxNumber ?? undefined,
         });
       }
       if (vendor.ibanHash) {

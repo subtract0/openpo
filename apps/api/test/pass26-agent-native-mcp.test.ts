@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { buildVerificationReportPdf, type OpenBelegVerificationReceipt } from '@openpo/einvoice';
 import { createMcpRouter } from '../src/mcp/server';
+import { createPublicCheckerRouter } from '../src/routes/public-checker';
 
 const { privateKey } = crypto.generateKeyPairSync('ed25519');
 const TEST_PEM = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
@@ -52,7 +53,7 @@ function makeTestRouter() {
 }
 
 describe('Pass 26: Agent-Native Public OpenBeleg MCP & Authenticated MCP Parity', () => {
-  it('exposes 5 keyless EN 16931 tools and 2 resources on /v1/mcp/public with host-aware OpenBeleg branding', async () => {
+  it('exposes 6 keyless EN 16931 tools and 2 resources on /v1/mcp/public with host-aware OpenBeleg branding', async () => {
     const router = makeTestRouter();
 
     const init = await mcpRpc(router, '/v1/mcp/public', {
@@ -83,6 +84,7 @@ describe('Pass 26: Agent-Native Public OpenBeleg MCP & Authenticated MCP Parity'
       'einvoice_verify_receipt',
       'einvoice_generate',
       'einvoice_render_report_pdf',
+      'einvoice_verify_three_way',
     ]);
 
     const resList = await mcpRpc(router, '/v1/mcp/public', {
@@ -480,7 +482,7 @@ describe('Pass 26: Agent-Native Public OpenBeleg MCP & Authenticated MCP Parity'
     expect(rcPayload.inspection.verdict).toBe('PASS');
   });
 
-  it('enforces DNS-rebinding Origin/Host guards on /v1/mcp/public and exposes 15 tools + DATEV EXTF v700 on /v1/mcp', async () => {
+  it('enforces DNS-rebinding Origin/Host guards on /v1/mcp/public and exposes 16 tools + DATEV EXTF v700 on /v1/mcp', async () => {
     const router = makeTestRouter();
 
     const evilOrigin = await mcpRpc(
@@ -510,7 +512,7 @@ describe('Pass 26: Agent-Native Public OpenBeleg MCP & Authenticated MCP Parity'
     );
     expect(unauth.status).toBe(401);
 
-    // Authenticated /v1/mcp exposes all 15 tools and DATEV EXTF v700 on voucher_export_approved
+    // Authenticated /v1/mcp exposes all 16 tools and DATEV EXTF v700 on voucher_export_approved
     const authList = await mcpRpc(
       router,
       '/v1/mcp',
@@ -523,12 +525,261 @@ describe('Pass 26: Agent-Native Public OpenBeleg MCP & Authenticated MCP Parity'
         tools: Array<{ name: string; inputSchema: { properties?: Record<string, { enum?: string[] }> } }>;
       }
     ).tools;
-    expect(authTools).toHaveLength(15);
+    expect(authTools).toHaveLength(16);
     expect(authTools.map((t) => t.name)).toContain('einvoice_inspect');
     expect(authTools.map((t) => t.name)).toContain('einvoice_generate');
     expect(authTools.map((t) => t.name)).toContain('einvoice_render_report_pdf');
+    expect(authTools.map((t) => t.name)).toContain('einvoice_verify_three_way');
 
     const exportTool = authTools.find((t) => t.name === 'voucher_export_approved');
     expect(exportTool?.inputSchema.properties?.format?.enum).toContain('datev_extf_v700');
+  });
+
+  it('Pass 32: runs stateless 6-gate 3-way PO/receipt/IBAN/BG-23 verification via MCP einvoice_verify_three_way and HTTP POST /api/v1/public/verify-three-way', async () => {
+    const router = makeTestRouter();
+
+    // 1. Sample prepaid-xrechnung -> APPROVE_FOR_PAYMENT with BT-115 payable 19.00
+    const prepaidRes = await mcpRpc(router, '/v1/mcp/public', {
+      jsonrpc: '2.0',
+      id: 40,
+      method: 'tools/call',
+      params: {
+        name: 'einvoice_verify_three_way',
+        arguments: { sample_id: 'prepaid-xrechnung' },
+      },
+    });
+    const prepaid = JSON.parse(
+      (prepaidRes.body.result as { content: Array<{ text: string }> }).content[0].text
+    ) as { decision: string; payableFormatted: string; payableMinor: string };
+    expect(prepaid.decision).toBe('APPROVE_FOR_PAYMENT');
+    expect(prepaid.payableFormatted).toBe('19.00');
+    expect(prepaid.payableMinor).toBe('1900');
+
+    // 2. Sample fraud-iban-swap -> HALT_FRAUD_RISK with payableMinor 0
+    const fraudRes = await mcpRpc(router, '/v1/mcp/public', {
+      jsonrpc: '2.0',
+      id: 41,
+      method: 'tools/call',
+      params: {
+        name: 'einvoice_verify_three_way',
+        arguments: { sample_id: 'fraud-iban-swap' },
+      },
+    });
+    const fraud = JSON.parse(
+      (fraudRes.body.result as { content: Array<{ text: string }> }).content[0].text
+    ) as { decision: string; payableMinor: string; findings: Array<{ code: string }> };
+    expect(fraud.decision).toBe('HALT_FRAUD_RISK');
+    expect(fraud.payableMinor).toBe('0');
+    expect(fraud.findings.some((f) => f.code === 'CRITICAL_IBAN_MISMATCH')).toBe(true);
+
+    // 3. Generate Kleinunternehmer + BR-DE-18 Skonto XML, then run 3-way match (matching PO+receipt vs qty-over-receipt)
+    const genKu = await mcpRpc(router, '/v1/mcp/public', {
+      jsonrpc: '2.0',
+      id: 42,
+      method: 'tools/call',
+      params: {
+        name: 'einvoice_generate',
+        arguments: {
+          invoice_number: 'MCP-3WAY-KU-1',
+          tax_regime: 'kleinunternehmer',
+          currency: 'EUR',
+          po_number: 'PO-2026-00320',
+          buyer_name: 'Musterwerk Handel AG',
+          buyer_email: 'ap@musterwerk.example',
+          buyer_reference: 'REF-3WAY-1',
+          buyer_address: {
+            street: 'Kundenweg 1',
+            postal_code: '10115',
+            city: 'Berlin',
+            country_code: 'DE',
+          },
+          seller_name: 'Atelier Beispiel',
+          seller_tax_number: '12/345/67890',
+          seller_iban: 'DE89370400440532013000',
+          seller_email: 'info@atelier.example',
+          seller_contact_name: 'Alex',
+          seller_contact_phone: '+49 30 123456',
+          seller_address: {
+            street: 'Atelierstr. 8',
+            postal_code: '10115',
+            city: 'Berlin',
+            country_code: 'DE',
+          },
+          skonto_days: 14,
+          skonto_percent: 2,
+          lines: [
+            {
+              po_line_number: 1,
+              description: 'Werkstatt-Paket',
+              uom_code: 'HUR',
+              qty_micro: '5000000',
+              unit_price_minor: '9500',
+            },
+          ],
+          format: 'xml',
+        },
+      },
+    });
+    const kuXml = (
+      JSON.parse(
+        (genKu.body.result as { content: Array<{ text: string }> }).content[0].text
+      ) as { xml: string }
+    ).xml;
+
+    // 3a. Matching PO + Goods Receipt + BT-32 Steuernummer vendor -> APPROVE_FOR_PAYMENT + Skonto 465.50
+    const matchOkRes = await mcpRpc(router, '/v1/mcp/public', {
+      jsonrpc: '2.0',
+      id: 43,
+      method: 'tools/call',
+      params: {
+        name: 'einvoice_verify_three_way',
+        arguments: {
+          xml: kuXml,
+          approved_vendor: {
+            status: 'approved',
+            vat_id: '12/345/67890',
+            iban: 'DE89370400440532013000',
+          },
+          order: {
+            po_number: 'PO-2026-00320',
+            currency: 'EUR',
+            lines: [
+              {
+                line_number: 1,
+                qty_ordered_micro: '5000000',
+                unit_price_minor: '9500',
+                qty_received_micro: '5000000',
+              },
+            ],
+          },
+        },
+      },
+    });
+    const matchOk = JSON.parse(
+      (matchOkRes.body.result as { content: Array<{ text: string }> }).content[0].text
+    ) as {
+      decision: string;
+      payableFormatted: string;
+      invoice: { skontoTerms: Array<{ payableWithSkontoFormatted: string }> };
+    };
+    expect(matchOk.decision).toBe('APPROVE_FOR_PAYMENT');
+    expect(matchOk.payableFormatted).toBe('475.00');
+    expect(matchOk.invoice.skontoTerms[0]?.payableWithSkontoFormatted).toBe('465.50');
+
+    // 3b. Qty-over-receipt (invoiced 5.0 vs received 2.0) -> HOLD_FOR_REVIEW + QTY_EXCEEDS_RECEIPT + payableMinor 0
+    const overQtyRes = await mcpRpc(router, '/v1/mcp/public', {
+      jsonrpc: '2.0',
+      id: 44,
+      method: 'tools/call',
+      params: {
+        name: 'einvoice_verify_three_way',
+        arguments: {
+          xml: kuXml,
+          approved_vendor: {
+            status: 'approved',
+            vat_id: '12/345/67890',
+            iban: 'DE89370400440532013000',
+          },
+          order: {
+            po_number: 'PO-2026-00320',
+            currency: 'EUR',
+            lines: [
+              {
+                line_number: 1,
+                qty_ordered_micro: '5000000',
+                unit_price_minor: '9500',
+                qty_received_micro: '2000000',
+              },
+            ],
+          },
+        },
+      },
+    });
+    const overQty = JSON.parse(
+      (overQtyRes.body.result as { content: Array<{ text: string }> }).content[0].text
+    ) as { decision: string; payableMinor: string; findings: Array<{ code: string }> };
+    expect(overQty.decision).toBe('HOLD_FOR_REVIEW');
+    expect(overQty.payableMinor).toBe('0');
+    expect(overQty.findings.some((f) => f.code === 'QTY_EXCEEDS_RECEIPT')).toBe(true);
+
+    // 4. Broken Reverse Charge (missing BT-48 buyer VAT ID) -> REJECT_COMPLIANCE
+    const brokenRcXml = kuXml
+      .replace(/<ram:CategoryCode>E<\/ram:CategoryCode>/g, '<ram:CategoryCode>AE</ram:CategoryCode>')
+      .replace('schemeID="FC"', 'schemeID="VA"')
+      .replace('12/345/67890', 'DE298765432');
+    const brokenRcRes = await mcpRpc(router, '/v1/mcp/public', {
+      jsonrpc: '2.0',
+      id: 45,
+      method: 'tools/call',
+      params: {
+        name: 'einvoice_verify_three_way',
+        arguments: { xml: brokenRcXml },
+      },
+    });
+    const brokenRc = JSON.parse(
+      (brokenRcRes.body.result as { content: Array<{ text: string }> }).content[0].text
+    ) as {
+      decision: string;
+      payableMinor: string;
+      findings: Array<{ code: string; severity: string; message: string }>;
+    };
+    expect(brokenRc.decision).toBe('REJECT_COMPLIANCE');
+    expect(brokenRc.payableMinor).toBe('0');
+    expect(
+      brokenRc.findings.some(
+        (f) =>
+          f.code === 'VAT_EXEMPTION_AND_REGIME' &&
+          f.severity === 'fail' &&
+          f.message.includes('BR-AE-02')
+      )
+    ).toBe(true);
+
+    // 5. Stateless HTTP endpoint POST /api/v1/public/verify-three-way parity
+    const pubRouter = createPublicCheckerRouter();
+    const httpOk = await pubRouter.request('http://api.openbeleg.de/api/v1/public/verify-three-way', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        xml: kuXml,
+        approvedVendor: {
+          status: 'approved',
+          vatId: '12/345/67890',
+          iban: 'DE89370400440532013000',
+        },
+        order: {
+          poNumber: 'PO-2026-00320',
+          currency: 'EUR',
+          lines: [
+            {
+              lineNumber: 1,
+              qtyOrderedMicro: '5000000',
+              unitPriceMinor: '9500',
+              qtyReceivedMicro: '5000000',
+            },
+          ],
+        },
+      }),
+    });
+    expect(httpOk.status).toBe(200);
+    expect(httpOk.headers.get('cache-control')).toBe('no-store');
+    const httpOkJson = (await httpOk.json()) as { decision: string; payableFormatted: string };
+    expect(httpOkJson.decision).toBe('APPROVE_FOR_PAYMENT');
+    expect(httpOkJson.payableFormatted).toBe('475.00');
+
+    const httpMissing = await pubRouter.request('http://api.openbeleg.de/api/v1/public/verify-three-way', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    expect(httpMissing.status).toBe(400);
+    expect(((await httpMissing.json()) as { error: string }).error).toBe('MISSING_XML_OR_FILE_BASE64');
+
+    const httpBrokenRc = await pubRouter.request('http://api.openbeleg.de/api/v1/public/verify-three-way', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ xml: brokenRcXml }),
+    });
+    expect(httpBrokenRc.status).toBe(200);
+    expect(((await httpBrokenRc.json()) as { decision: string }).decision).toBe('REJECT_COMPLIANCE');
   });
 });

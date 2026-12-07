@@ -12,7 +12,9 @@ import {
   inspectEn16931Invoice,
   signVerificationReceipt,
   validateXRechnungInput,
+  verifyInvoiceLocally,
   verifyVerificationReceipt,
+  type LocalVerifyContext,
   type OpenBelegVerificationReceipt,
   type VerificationBrand,
   type VerificationReportCheckRow,
@@ -653,6 +655,162 @@ export function registerStatelessEinvoiceMcpTools(
       } catch (err) {
         return errTool('RECEIPT_PDF_RENDER_FAILED', {
           code: err instanceof Error ? err.message : 'RENDER_ERROR',
+        });
+      }
+    }
+  );
+
+  // ── Tool 6: einvoice_verify_three_way ───────────────────────────────────────
+  server.tool(
+    'einvoice_verify_three_way',
+    'Statelessly runs deterministic 6-gate EN 16931 3-way verification (BG-23 tax exemptions BR-E/BR-AE, BT-115 due payable, BR-DE-18 Skonto, approved vendor IBAN-swap BEC gate, strict BT-132/SKU PO line pairing, goods-receipt quantity ceiling, and BigInt unit-price tolerance) on an XRechnung XML, base64 ZUGFeRD PDF, or sample_id. Returns APPROVE_FOR_PAYMENT, HOLD_FOR_REVIEW, HALT_FRAUD_RISK, or REJECT_COMPLIANCE with exact payableMinor and zero storage.',
+    {
+      sample_id: z
+        .enum([
+          'clean-xrechnung',
+          'prepaid-xrechnung',
+          'fraud-iban-swap',
+          'math-tampered-cii',
+          'zugferd-pdf',
+        ])
+        .optional()
+        .describe('Built-in fictional test fixture ID (alternative to xml or file_base64)'),
+      xml: z.string().optional().describe('Raw UTF-8 XRechnung / EN 16931 XML document'),
+      file_base64: z
+        .string()
+        .optional()
+        .describe('Base64-encoded ZUGFeRD PDF/A-3 or XRechnung XML (max 2 MB decoded)'),
+      mime_type: z
+        .enum(['application/xml', 'application/pdf'])
+        .optional()
+        .describe('MIME type for file_base64 (auto-detected from PDF header if omitted)'),
+      approved_vendor: z
+        .object({
+          status: z.enum(['approved', 'blocked', 'pending']).optional(),
+          vat_id: z.string().optional().describe('Approved seller VAT ID (BT-31) or German tax number (BT-32)'),
+          iban: z.string().optional().describe('Approved supplier IBAN (hashed locally; never echoed back)'),
+        })
+        .optional()
+        .describe('Approved vendor master data for Gate 2 IBAN-swap and VAT checks'),
+      order: z
+        .object({
+          po_number: z.string().min(1).describe('Expected Purchase Order number matching BT-13'),
+          currency: z.string().length(3).optional(),
+          lines: z
+            .array(
+              z.object({
+                line_number: z.number().int().positive().describe('Buyer PO line number matching BT-132'),
+                sku: z.string().optional(),
+                description: z.string().optional(),
+                qty_ordered_micro: z
+                  .string()
+                  .regex(/^\d+$/)
+                  .describe('Ordered quantity in integer micro-units ("1000000" = 1.0 unit)'),
+                unit_price_minor: z
+                  .string()
+                  .regex(/^\d+$/)
+                  .describe('Expected unit net price in integer minor units ("10000" = 100.00 EUR)'),
+                qty_received_micro: z
+                  .string()
+                  .regex(/^\d+$/)
+                  .optional()
+                  .describe('Cumulative accepted goods receipt quantity in micro-units'),
+              })
+            )
+            .max(500)
+            .optional(),
+        })
+        .optional()
+        .describe('Purchase Order & optional goods receipt lines for Gates 3–5 matching'),
+      tolerance_bps: z
+        .number()
+        .int()
+        .min(0)
+        .max(2500)
+        .default(100)
+        .describe('Unit price and net tolerance in basis points (100 = 1.00%, max 2500 = 25%)'),
+    },
+    async ({ sample_id, xml, file_base64, mime_type, approved_vendor, order, tolerance_bps }) => {
+      try {
+        let bytes: Uint8Array;
+        let resolvedMime: string = mime_type ?? 'application/xml';
+        let defaultVendorIban: string | undefined;
+        let defaultPoNumber: string | undefined;
+
+        if (sample_id === DEMO_ZUGFERD_SAMPLE_META.id) {
+          bytes = await buildDemoZugferdPdfBytes();
+          resolvedMime = DEMO_ZUGFERD_SAMPLE_META.mimeType;
+          defaultVendorIban = DEMO_ZUGFERD_SAMPLE_META.expectedIban;
+          defaultPoNumber = DEMO_ZUGFERD_SAMPLE_META.expectedPoNumber;
+        } else if (sample_id) {
+          const sample = XML_SAMPLE_BY_ID[sample_id];
+          bytes = new TextEncoder().encode(sample.xml);
+          resolvedMime = sample.mimeType;
+          defaultVendorIban = sample.expectedIban;
+          defaultPoNumber = sample.expectedPoNumber;
+        } else if (file_base64 && file_base64.trim().length > 0) {
+          const buf = Buffer.from(file_base64, 'base64');
+          if (buf.byteLength === 0 || buf.byteLength > MAX_PUBLIC_EINVOICE_BYTES) {
+            return errTool('FILE_SIZE_OUT_OF_RANGE', { max_bytes: MAX_PUBLIC_EINVOICE_BYTES });
+          }
+          bytes = new Uint8Array(buf);
+          if (!mime_type) {
+            const isPdf =
+              bytes.length >= 5 &&
+              new TextDecoder('ascii').decode(bytes.subarray(0, 5)) === '%PDF-';
+            resolvedMime = isPdf ? 'application/pdf' : 'application/xml';
+          }
+        } else if (xml && xml.trim().length > 0) {
+          const encoded = new TextEncoder().encode(xml);
+          if (encoded.byteLength > MAX_PUBLIC_EINVOICE_BYTES) {
+            return errTool('FILE_SIZE_OUT_OF_RANGE', { max_bytes: MAX_PUBLIC_EINVOICE_BYTES });
+          }
+          bytes = encoded;
+          resolvedMime = 'application/xml';
+        } else {
+          return errTool('MISSING_INPUT', {
+            hint: 'Provide one of sample_id, xml, or file_base64.',
+          });
+        }
+
+        const context: LocalVerifyContext = {
+          toleranceBps: tolerance_bps,
+          ...(approved_vendor
+            ? {
+                approvedVendor: {
+                  status: approved_vendor.status ?? 'approved',
+                  vatId: approved_vendor.vat_id,
+                  iban: approved_vendor.iban,
+                },
+              }
+            : defaultVendorIban
+              ? { approvedVendor: { status: 'approved', iban: defaultVendorIban } }
+              : {}),
+          ...(order
+            ? {
+                order: {
+                  poNumber: order.po_number,
+                  currency: order.currency,
+                  lines: order.lines?.map((l) => ({
+                    lineNumber: l.line_number,
+                    sku: l.sku,
+                    description: l.description,
+                    qtyOrderedMicro: l.qty_ordered_micro,
+                    unitPriceMinor: l.unit_price_minor,
+                    qtyReceivedMicro: l.qty_received_micro,
+                  })),
+                },
+              }
+            : defaultPoNumber
+              ? { order: { poNumber: defaultPoNumber } }
+              : {}),
+        };
+
+        const result = await verifyInvoiceLocally(bytes, resolvedMime, context);
+        return okTool(result);
+      } catch (err) {
+        return errTool('THREE_WAY_VERIFICATION_FAILED', {
+          code: err instanceof Error ? err.message : 'PARSE_ERROR',
         });
       }
     }

@@ -4,7 +4,9 @@ import {
   buildZugferdHybridPdf,
   inspectEn16931Invoice,
   validateXRechnungInput,
+  verifyInvoiceLocally,
   XRechnungValidationError,
+  type LocalVerifyContext,
   type XRechnungPoFlipInput,
 } from '@openpo/einvoice';
 import { createPortalRateLimit } from '../middleware/portal-guard';
@@ -199,6 +201,79 @@ export function createPublicCheckerRouter() {
           code: err instanceof Error ? err.message : 'INVALID_PAYLOAD',
         },
         400
+      );
+    }
+  });
+
+  app.use('/api/v1/public/verify-three-way', createPortalRateLimit(20, 5 * 60_000));
+
+  app.post('/api/v1/public/verify-three-way', async (c) => {
+    try {
+      const body = (await c.req.json()) as {
+        xml?: string;
+        fileBase64?: string;
+        mimeType?: string;
+        approvedVendor?: LocalVerifyContext['approvedVendor'];
+        order?: LocalVerifyContext['order'];
+        toleranceBps?: number;
+      };
+
+      let bytes: Uint8Array;
+      let mimeType = body.mimeType || 'application/xml';
+      if (body.fileBase64) {
+        const buf = Buffer.from(body.fileBase64, 'base64');
+        if (buf.byteLength === 0 || buf.byteLength > MAX_PUBLIC_UPLOAD_BYTES) {
+          return c.json(
+            { error: 'FILE_SIZE_OUT_OF_RANGE', maxBytes: MAX_PUBLIC_UPLOAD_BYTES },
+            413
+          );
+        }
+        bytes = new Uint8Array(buf);
+        if (!body.mimeType) {
+          const isPdf =
+            bytes.length >= 5 && new TextDecoder('ascii').decode(bytes.subarray(0, 5)) === '%PDF-';
+          mimeType = isPdf ? 'application/pdf' : 'application/xml';
+        }
+      } else if (typeof body.xml === 'string' && body.xml.trim().length > 0) {
+        const buf = Buffer.from(body.xml, 'utf8');
+        if (buf.byteLength > MAX_PUBLIC_UPLOAD_BYTES) {
+          return c.json(
+            { error: 'FILE_SIZE_OUT_OF_RANGE', maxBytes: MAX_PUBLIC_UPLOAD_BYTES },
+            413
+          );
+        }
+        bytes = new Uint8Array(buf);
+        mimeType = 'application/xml';
+      } else {
+        return c.json({ error: 'MISSING_XML_OR_FILE_BASE64' }, 400);
+      }
+
+      if (body.order?.lines && body.order.lines.length > 500) {
+        return c.json({ error: 'TOO_MANY_ORDER_LINES', maxLines: 500 }, 400);
+      }
+
+      const toleranceBps =
+        typeof body.toleranceBps === 'number' &&
+        Number.isInteger(body.toleranceBps) &&
+        body.toleranceBps >= 0 &&
+        body.toleranceBps <= 2500
+          ? body.toleranceBps
+          : undefined;
+
+      const result = await verifyInvoiceLocally(bytes, mimeType, {
+        approvedVendor: body.approvedVendor,
+        order: body.order,
+        toleranceBps,
+      });
+      c.header('cache-control', 'no-store');
+      return c.json(result, 200);
+    } catch (err) {
+      return c.json(
+        {
+          error: 'THREE_WAY_VERIFICATION_FAILED',
+          code: err instanceof Error ? err.message : 'PARSE_ERROR',
+        },
+        422
       );
     }
   });

@@ -49,13 +49,14 @@ async function run() {
   assert.equal(ready.db, 'connected');
   console.log(`[PASS 1/6] /health & /ready ok (v${health.version}, db=${ready.db})`);
 
-  // 2. MCP Streamable HTTP exposes all 15 authenticated tools + 5 keyless public tools
+  // 2. MCP Streamable HTTP exposes all 16 authenticated tools + 6 keyless public tools
   const toolsRes = (await mcpCall(1, 'tools/list')) as {
     result?: { tools?: Array<{ name: string }> };
   };
   const toolNames = (toolsRes.result?.tools ?? []).map((t) => t.name);
-  assert.equal(toolNames.length, 15, `Expected 15 MCP tools, got ${toolNames.length}`);
+  assert.equal(toolNames.length, 16, `Expected 16 MCP tools, got ${toolNames.length}`);
   assert.ok(toolNames.includes('einvoice_render_report_pdf'), 'Missing einvoice_render_report_pdf on /v1/mcp');
+  assert.ok(toolNames.includes('einvoice_verify_three_way'), 'Missing einvoice_verify_three_way on /v1/mcp');
   const pubMcpRes = await fetch(`${API}/v1/mcp/public`, {
     method: 'POST',
     headers: {
@@ -66,10 +67,14 @@ async function run() {
   });
   assert.equal(pubMcpRes.status, 200, `Public MCP tools/list failed with HTTP ${pubMcpRes.status}`);
   const pubTools = ((await pubMcpRes.json()) as { result?: { tools?: Array<{ name: string }> } }).result?.tools ?? [];
-  assert.equal(pubTools.length, 5, `Expected 5 public MCP tools, got ${pubTools.length}`);
+  assert.equal(pubTools.length, 6, `Expected 6 public MCP tools, got ${pubTools.length}`);
   assert.ok(
     pubTools.some((t) => t.name === 'einvoice_render_report_pdf'),
     'Missing einvoice_render_report_pdf on /v1/mcp/public'
+  );
+  assert.ok(
+    pubTools.some((t) => t.name === 'einvoice_verify_three_way'),
+    'Missing einvoice_verify_three_way on /v1/mcp/public'
   );
   console.log(`[PASS 2/6] MCP Streamable HTTP verified (${toolNames.length} workspace + ${pubTools.length} public tools)`);
 

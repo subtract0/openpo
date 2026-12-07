@@ -183,8 +183,8 @@ curl -sS -X POST https://openbeleg.de/api/inspect-einvoice \\
   -F "file=@rechnung-zugferd.pdf" \\
   -F "expectedIban=DE89370400440532013000"
 
-# 3. Schlüsselfreier Streamable-HTTP-MCP für KI-Agenten (5 Tools, 0 Auth)
-https://api.openbeleg.de/v1/mcp/public  ->  einvoice_inspect + einvoice_render_report_pdf`,
+# 3. Schlüsselfreier Streamable-HTTP-MCP für KI-Agenten (6 Tools, 0 Auth)
+https://api.openbeleg.de/v1/mcp/public  ->  einvoice_inspect + einvoice_verify_three_way + einvoice_render_report_pdf`,
     faqs: [
       {
         question: 'Woran erkenne ich, ob eine PDF-Rechnung wirklich ZUGFeRD / Factur-X enthält?',
@@ -260,7 +260,7 @@ node packages/einvoice/dist/cli.js check rechnung.xml
 node packages/einvoice/dist/cli.js generate rechnung.json \\
   --out rechnung.xml --pdf rechnung-zugferd.pdf --brand openbeleg
 
-# 3. Schlüsselfreier Streamable-HTTP-MCP für KI-Agenten (5 Tools)
+# 3. Schlüsselfreier Streamable-HTTP-MCP für KI-Agenten (6 Tools)
 https://api.openbeleg.de/v1/mcp/public`,
     faqs: [
       {
@@ -281,7 +281,7 @@ https://api.openbeleg.de/v1/mcp/public`,
       {
         question: 'Können KI-Agenten XRechnungen direkt ohne API-Key prüfen?',
         answer:
-          'Ja. Über den öffentlichen Streamable-HTTP-MCP-Endpunkt https://api.openbeleg.de/v1/mcp/public stehen 5 Tools (einvoice_list_samples, einvoice_inspect, einvoice_verify_receipt, einvoice_generate, einvoice_render_report_pdf) ohne Registrierung bereit.',
+          'Ja. Über den öffentlichen Streamable-HTTP-MCP-Endpunkt https://api.openbeleg.de/v1/mcp/public stehen 6 Tools (einvoice_list_samples, einvoice_inspect, einvoice_verify_receipt, einvoice_generate, einvoice_render_report_pdf, einvoice_verify_three_way) ohne Registrierung bereit.',
       },
     ],
     related: [

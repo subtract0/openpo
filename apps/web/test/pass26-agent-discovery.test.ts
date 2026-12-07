@@ -13,6 +13,8 @@ describe('Pass 26: Host-Aware Agent-Native Discovery (/llms.txt, /SKILL.md, /ope
     expect(llms).toContain('# OpenBeleg');
     expect(llms).toContain('https://api.openbeleg.de/v1/mcp/public');
     expect(llms).toContain('einvoice_render_report_pdf');
+    expect(llms).toContain('einvoice_verify_three_way');
+    expect(llms).toContain('https://api.openbeleg.de/api/v1/public/verify-three-way');
     expect(llms).toContain('https://openbeleg.de/zugferd-pruefen');
     expect(llms).toContain('https://openbeleg.de/xrechnung-pruefen');
     expect(llms).toContain('https://openbeleg.de/kleinunternehmer-erechnung');
@@ -27,6 +29,8 @@ describe('Pass 26: Host-Aware Agent-Native Discovery (/llms.txt, /SKILL.md, /ope
     expect(skill).toContain('https://api.openbeleg.de/v1/mcp/public');
     expect(skill).toContain('einvoice_verify_receipt');
     expect(skill).toContain('einvoice_render_report_pdf');
+    expect(skill).toContain('einvoice_verify_three_way');
+    expect(skill).toContain('https://api.openbeleg.de/api/v1/public/verify-three-way');
     expect(skill).toContain('kleinunternehmer');
     expect(skill).toContain('skontoTerms');
     expect(skill).toContain('sellerTaxNumber');
@@ -43,20 +47,23 @@ describe('Pass 26: Host-Aware Agent-Native Discovery (/llms.txt, /SKILL.md, /ope
     expect(card.provider.contact).toBe('info@openbeleg.de');
     expect(card.interfaces.some((i) => i.url === 'https://api.openbeleg.de/v1/mcp/public')).toBe(true);
     expect(card.skills.some((s) => s.id === 'einvoice_render_report_pdf')).toBe(true);
+    expect(card.skills.some((s) => s.id === 'einvoice_verify_three_way')).toBe(true);
     expect(card.discovery.jwks_uri).toBe('https://openbeleg.de/.well-known/openbeleg-jwks.json');
     expect(card.discovery.skill_md_url).toBe('https://openbeleg.de/SKILL.md');
   });
 
-  it('serves OpenPO discovery advertising both public keyless 5-tool MCP, authenticated 15-tool MCP, and DATEV EXTF v700', () => {
+  it('serves OpenPO discovery advertising both public keyless 6-tool MCP, authenticated 16-tool MCP, and DATEV EXTF v700', () => {
     const llms = buildLlmsTxt('openpo');
     expect(llms).toContain('https://api.openpo.dev/v1/mcp/public');
     expect(llms).toContain('https://api.openpo.dev/v1/mcp');
-    expect(llms).toContain('15 tools');
+    expect(llms).toContain('6 tools');
+    expect(llms).toContain('16 tools');
     expect(llms).toContain('DATEV EXTF v700');
 
     const skill = buildSkillMd('openpo');
     expect(skill).toContain('name: openpo-procurement');
     expect(skill).toContain('einvoice_render_report_pdf');
+    expect(skill).toContain('einvoice_verify_three_way');
     expect(skill).toContain('datev_extf_v700');
 
     const manifest = buildProtocolManifest('openpo', 'openpo') as {
@@ -66,13 +73,18 @@ describe('Pass 26: Host-Aware Agent-Native Discovery (/llms.txt, /SKILL.md, /ope
         public_tools: string[];
         authenticated_streamable_http: string;
       };
+      public_tools: { three_way_verifier_api: string };
       exports: { accounting: string[] };
       discovery: { openapi: string; agent_card: string };
     };
     expect(manifest.protocol).toBe('openpo-v2');
     expect(manifest.mcp.public_streamable_http).toBe('https://api.openpo.dev/v1/mcp/public');
-    expect(manifest.mcp.public_tools).toHaveLength(5);
+    expect(manifest.mcp.public_tools).toHaveLength(6);
     expect(manifest.mcp.public_tools).toContain('einvoice_render_report_pdf');
+    expect(manifest.mcp.public_tools).toContain('einvoice_verify_three_way');
+    expect(manifest.public_tools.three_way_verifier_api).toBe(
+      'https://api.openpo.dev/api/v1/public/verify-three-way'
+    );
     expect(manifest.mcp.authenticated_streamable_http).toBe('https://api.openpo.dev/v1/mcp');
     expect(manifest.exports.accounting.join(' ')).toContain('DATEV EXTF v700');
     expect(manifest.discovery.openapi).toBe('https://openpo.dev/openapi.json');
@@ -93,11 +105,13 @@ describe('Pass 26: Host-Aware Agent-Native Discovery (/llms.txt, /SKILL.md, /ope
           '/api/verify-receipt',
           '/api/receipt-pdf',
           '/api/generate-xrechnung',
+          '/api/v1/public/verify-three-way',
           '/.well-known/openbeleg-jwks.json',
           '/v1/mcp/public',
         ])
       );
       expect(spec['x-mcp'].public_streamable_http).toContain('/v1/mcp/public');
+      expect(JSON.stringify(spec.paths['/v1/mcp/public'])).toContain('einvoice_verify_three_way');
       expect(JSON.stringify(spec.paths['/api/generate-xrechnung'])).toContain('kleinunternehmer');
       expect(JSON.stringify(spec.paths['/api/generate-xrechnung'])).toContain('reverse_charge');
     }

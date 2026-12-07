@@ -80,10 +80,10 @@ node packages/einvoice/dist/cli.js render-report receipt.json --out pruefbericht
             über den öffentlichen Streamable-HTTP-MCP-Server ein:
           </p>
           <pre>
-            <code>{`# Öffentlicher schlüsselfreier MCP (5 Tools inkl. PDF-Prüfbericht + 2 Ressourcen, 0 Auth)
+            <code>{`# Öffentlicher schlüsselfreier MCP (6 Tools inkl. PDF-Prüfbericht & 3-Wege-Match + 2 Ressourcen, 0 Auth)
 ${publicMcpUrl}
 
-# Authentifizierter Workspace-MCP (15 Tools inkl. Budgets, POs, 3-Wege-Match & DATEV EXTF v700)
+# Authentifizierter Workspace-MCP (16 Tools inkl. Budgets, POs, 3-Wege-Match & DATEV EXTF v700)
 https://api.openpo.dev/v1/mcp
 
 # Lokaler stdio-Proxy ohne API-Key
@@ -206,10 +206,10 @@ node packages/einvoice/dist/cli.js render-report receipt.json --out pruefbericht
           HTTP MCP:
         </p>
         <pre>
-          <code>{`# Keyless public MCP (5 tools incl. PDF report + 2 resources, zero auth)
+          <code>{`# Keyless public MCP (6 tools incl. PDF report & 3-way match + 2 resources, zero auth)
 ${publicMcpUrl}
 
-# Authenticated workspace MCP (15 tools incl. budgets, POs, 3-way match & DATEV EXTF v700)
+# Authenticated workspace MCP (16 tools incl. budgets, POs, 3-way match & DATEV EXTF v700)
 https://api.openpo.dev/v1/mcp
 
 # Local stdio MCP bridge without API key

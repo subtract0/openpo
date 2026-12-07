@@ -12,7 +12,8 @@ export function buildLlmsTxt(brand: VerificationBrand): string {
       '',
       '## Agent-Native Quickstart (Zero Auth)',
       '- Public Streamable HTTP MCP (keyless): `https://api.openbeleg.de/v1/mcp/public`',
-      '- Tools exposed via MCP: `einvoice_list_samples`, `einvoice_inspect`, `einvoice_verify_receipt`, `einvoice_generate`, `einvoice_render_report_pdf`',
+      '- Tools exposed via MCP: `einvoice_list_samples`, `einvoice_inspect`, `einvoice_verify_receipt`, `einvoice_generate`, `einvoice_render_report_pdf`, `einvoice_verify_three_way`',
+      '- Stateless 3-Way Match HTTP API: `POST https://api.openbeleg.de/api/v1/public/verify-three-way`',
       '- Resources exposed via MCP: `openbeleg://jwks`, `openbeleg://criteria`',
       '- Agent Skill (copy directly into Claude Code / Codex / Cursor / Hermes): https://openbeleg.de/SKILL.md',
       '- OpenAPI 3.1 Spec: https://openbeleg.de/openapi.json',
@@ -44,8 +45,8 @@ export function buildLlmsTxt(brand: VerificationBrand): string {
     '> Deterministic double-entry budget encumbrances, 4-eyes supplier IBAN protection, Ed25519 spend leases, 6-gate EN 16931 (XRechnung 3.0.2 / ZUGFeRD 2.4–2.5) 3-way invoice matching, and opt-in DATEV EXTF v700 (SKR03/SKR04) + SEPA pain.001.001.09 exports.',
     '',
     '## Agent-Native Interfaces',
-    '- Public Keyless Streamable HTTP MCP (5 tools: EN 16931 inspect/generate/verify/render PDF report): `https://api.openpo.dev/v1/mcp/public`',
-    '- Authenticated Workspace Streamable HTTP MCP (15 tools incl. Budgets, POs, 3-Way Match, DATEV EXTF v700, Spend Leases + all 5 stateless EN 16931 tools): `https://api.openpo.dev/v1/mcp` (Bearer token)',
+    '- Public Keyless Streamable HTTP MCP (6 tools: EN 16931 inspect/generate/verify receipt/render PDF report/stateless 3-way PO+receipt match): `https://api.openpo.dev/v1/mcp/public`',
+    '- Authenticated Workspace Streamable HTTP MCP (16 tools incl. Budgets, POs, 3-Way Match, DATEV EXTF v700, Spend Leases + all 6 stateless EN 16931 tools): `https://api.openpo.dev/v1/mcp` (Bearer token)',
     '- Local stdio MCP bridge (MIT): `@openpo/mcp` (`--public` for keyless mode, `OPENPO_API_KEY` for workspace mode)',
     '- Agent Skill: https://openpo.dev/SKILL.md',
     '- OpenAPI 3.1 Spec: https://openpo.dev/openapi.json',
@@ -88,9 +89,11 @@ export function buildSkillMd(brand: VerificationBrand): string {
       '- Render printable QR Prüfbericht PDF: call `einvoice_render_report_pdf` with `{ receipt, checks, locale: "de" }` to get a base64 1-page A4 PDF with scannable QR code and embedded `openbeleg-receipt.json` (unsigned or tampered receipts are deterministically rejected).',
       '- Verify receipt or Prüfbericht PDF: call `einvoice_verify_receipt` with `receipt` (JSON) or `pdf_base64`. Tampering of even 1 cent fails deterministically (`PAYLOAD_HASH_MISMATCH_TAMPERED`).',
       '- Generate compliant outgoing invoice: call `einvoice_generate` (`tax_regime`: `"standard"`, `"kleinunternehmer"` for § 19 UStG Category E + `seller_tax_number`, or `"reverse_charge"` for § 13b UStG Category AE + `buyer_vat_id`) using integer minor units (`unit_price_minor: "10000"` = 100.00 EUR) and integer micro-units (`qty_micro: "1000000"` = 1.0 unit). If validation returns `XRECHNUNG_VALIDATION_FAILED`, fix each exact `field` / `btCode` in `issues` and retry once.',
+      '- Run stateless 6-gate 3-way PO & goods-receipt match (zero database): call `einvoice_verify_three_way` with `sample_id`, `xml`, or `file_base64` plus optional `approved_vendor` (`status`, `vat_id`, `iban`), `order` (`po_number`, `currency`, `lines[]` with `qty_ordered_micro`, `unit_price_minor`, `qty_received_micro`), and `tolerance_bps` (default `100` = 1%) to get deterministic `APPROVE_FOR_PAYMENT` / `HOLD_FOR_REVIEW` / `HALT_FRAUD_RISK` / `REJECT_COMPLIANCE` decisions, exact `BT-115` payable, and `BR-DE-18` Skonto math.',
       '',
       '## 2. Stateless HTTP Fallback (Zero Auth)',
       '- Inspect + sign Ed25519 receipt: `POST https://openbeleg.de/api/inspect-einvoice` (multipart `file` or JSON `{ xml, expectedIban }`)',
+      '- Stateless 6-gate 3-way PO & goods-receipt match: `POST https://api.openbeleg.de/api/v1/public/verify-three-way` (JSON `{ xml | fileBase64, approvedVendor, order, toleranceBps }`)',
       '- Render QR Prüfbericht PDF: `POST https://openbeleg.de/api/receipt-pdf` with `{ receipt, checks, locale: "de" }`',
       '- Verify receipt or PDF: `POST https://openbeleg.de/api/verify-receipt`',
       '- Generate XML / ZUGFeRD PDF: `POST https://openbeleg.de/api/generate-xrechnung`',
@@ -117,8 +120,8 @@ export function buildSkillMd(brand: VerificationBrand): string {
     '# OpenPO Agent Execution Protocol',
     '',
     '## Endpoints',
-    '- **Authenticated Workspace MCP (15 tools):** `https://api.openpo.dev/v1/mcp` (`Authorization: Bearer <scoped_agent_key>`)',
-    '- **Public Keyless E-Invoice MCP (5 tools):** `https://api.openpo.dev/v1/mcp/public` (no auth required)',
+    '- **Authenticated Workspace MCP (16 tools):** `https://api.openpo.dev/v1/mcp` (`Authorization: Bearer <scoped_agent_key>`)',
+    '- **Public Keyless E-Invoice MCP (6 tools):** `https://api.openpo.dev/v1/mcp/public` (no auth required)',
     '- **OpenAPI 3.1 Spec:** `https://openpo.dev/openapi.json` · **Agent Card:** `https://openpo.dev/.well-known/agent-card.json`',
     '',
     '## Procurement & AP Workflow (Authenticated MCP)',
@@ -128,7 +131,7 @@ export function buildSkillMd(brand: VerificationBrand): string {
     '4. **Submit Requisition:** Call `requisition_create` with a deterministic `idempotency_key`. Never split orders to evade caps (24h/7d anti-smurfing velocity checks escalate splits). If `pending_approval`, stop and wait for human approval; poll with `approval_get_status`.',
     '5. **Issue PO & Spend Lease:** Call `po_issue_to_vendor` for a gapless `PO-YYYY-NNNNN` and supplier portal URL. Call `lease_mint_for_po` for a single-use Ed25519 Spend Lease.',
     '6. **Close the Loop & Export:** Log deliveries via `receipt_log_delivery`, run 6-gate EN 16931 matching via `invoice_run_three_way_match`, then export matched payables via `voucher_export_approved` (`format`: `datev_extf_v700` with `SKR03`/`SKR04`, `datev_csv`, `sepa_pain001`, or `json`).',
-    '7. **Stateless E-Invoice Utilities:** Use `einvoice_inspect`, `einvoice_render_report_pdf`, `einvoice_verify_receipt`, `einvoice_generate`, and `einvoice_list_samples` directly inside the same MCP connection (or keyless at `/v1/mcp/public`).',
+    '7. **Stateless E-Invoice Utilities:** Use `einvoice_inspect`, `einvoice_verify_three_way`, `einvoice_render_report_pdf`, `einvoice_verify_receipt`, `einvoice_generate`, and `einvoice_list_samples` directly inside the same MCP connection (or keyless at `/v1/mcp/public`).',
     '',
   ].join('\n');
 }
@@ -160,6 +163,7 @@ export function buildProtocolManifest(
         'einvoice_verify_receipt',
         'einvoice_generate',
         'einvoice_render_report_pdf',
+        'einvoice_verify_three_way',
       ],
       authenticated_streamable_http: 'https://api.openpo.dev/v1/mcp',
       authenticated_auth_scheme: 'Bearer',
@@ -177,6 +181,7 @@ export function buildProtocolManifest(
     public_tools: {
       einvoice_inspector_ui: `${webBase}/check`,
       einvoice_inspector_api: `${webBase}/api/inspect-einvoice`,
+      three_way_verifier_api: `${apiBase}/api/v1/public/verify-three-way`,
       einvoice_generator_ui: `${webBase}/generate`,
       einvoice_generator_api: `${webBase}/api/generate-xrechnung`,
       batch_verifier_api: `${webBase}/api/verify-batch`,
@@ -306,6 +311,14 @@ export function buildAgentCard(brand: VerificationBrand): Record<string, unknown
           'Generate valid EN 16931 CII XML (380/381/384; standard, § 19 UStG Kleinunternehmer Category E, or § 13b UStG Reverse Charge Category AE; BT-113/115, BR-DE-18 Skonto) or ZUGFeRD Hybrid PDF with golden seal and field-level diagnostics.',
         inputModes: ['application/json'],
         outputModes: ['application/json', 'application/xml', 'application/pdf'],
+      },
+      {
+        id: 'einvoice_verify_three_way',
+        name: 'Stateless 6-Gate 3-Way PO / Goods-Receipt / IBAN Verification',
+        description:
+          'Run deterministic zero-database 6-gate EN 16931 3-way matching against an approved vendor (BT-31/BT-32/IBAN) and Purchase Order / Goods Receipt lines (BT-132/SKU, qty-over-receipt, price tolerance, BG-23 VAT regimes, BT-115 payable, BR-DE-18 Skonto).',
+        inputModes: ['application/json', 'application/xml', 'application/pdf'],
+        outputModes: ['application/json'],
       },
       ...(!isBeleg
         ? [
@@ -542,6 +555,51 @@ export function buildOpenApiSpec(brand: VerificationBrand): Record<string, unkno
           },
         },
       },
+      '/api/v1/public/verify-three-way': {
+        post: {
+          operationId: 'verifyThreeWayStateless',
+          summary: 'Stateless 6-gate EN 16931 3-way PO, goods-receipt & IBAN verification (api host)',
+          description: `Served at ${apiBase}/api/v1/public/verify-three-way. Runs deterministic zero-database 6-gate matching (vendor status/BT-31/BT-32/IBAN, PO/goods-receipt line matching, BG-23 tax exemptions, BT-115 due payable, BR-DE-18 Skonto) in memory (max 2 MB, zero storage).`,
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    xml: { type: 'string', description: 'Raw UTF-8 EN 16931 XML' },
+                    fileBase64: { type: 'string', description: 'Base64 ZUGFeRD PDF or XML (max 2 MB)' },
+                    mimeType: { type: 'string', enum: ['application/xml', 'application/pdf'] },
+                    approvedVendor: {
+                      type: 'object',
+                      properties: {
+                        status: { type: 'string', enum: ['approved', 'blocked', 'pending'] },
+                        vatId: { type: 'string' },
+                        iban: { type: 'string' },
+                      },
+                    },
+                    order: {
+                      type: 'object',
+                      properties: {
+                        poNumber: { type: 'string' },
+                        currency: { type: 'string' },
+                        lines: { type: 'array', items: { type: 'object' } },
+                      },
+                    },
+                    toleranceBps: { type: 'integer', default: 100, minimum: 0, maximum: 2500 },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': { description: 'Deterministic 6-gate 3-way verification decision & findings' },
+            '400': { description: 'Missing XML/fileBase64 or invalid request bounds' },
+            '422': { description: 'Unparseable or blocked invoice document' },
+            '429': { description: 'Rate limit exceeded' },
+          },
+        },
+      },
       '/.well-known/openbeleg-jwks.json': {
         get: {
           operationId: 'getEd25519Jwks',
@@ -555,7 +613,7 @@ export function buildOpenApiSpec(brand: VerificationBrand): Record<string, unkno
         post: {
           operationId: 'callPublicMcp',
           summary: 'Keyless Streamable HTTP MCP endpoint (JSON-RPC 2.0 on api host)',
-          description: `Served at ${apiBase}/v1/mcp/public. Exposes einvoice_list_samples, einvoice_inspect, einvoice_verify_receipt, einvoice_generate, einvoice_render_report_pdf, and resources openbeleg://jwks + openbeleg://criteria.`,
+          description: `Served at ${apiBase}/v1/mcp/public. Exposes einvoice_list_samples, einvoice_inspect, einvoice_verify_receipt, einvoice_generate, einvoice_render_report_pdf, einvoice_verify_three_way, and resources openbeleg://jwks + openbeleg://criteria.`,
           responses: {
             '200': { description: 'JSON-RPC 2.0 MCP response' },
             '429': { description: 'Rate limit exceeded' },
