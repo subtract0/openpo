@@ -78,7 +78,7 @@ async function main(): Promise<void> {
         'Usage:',
         '  check <invoice.xml|pdf> [--iban IBAN] [--po PO-NO] [--net 1000.00]',
         '  verify <invoice.xml|pdf> [--context reference.json]',
-        '  verify-batch <folder> [--context batch.json] [--html report.html] [--lang de|en]',
+        '  verify-batch <folder> [--context batch.json] [--html report.html] [--lang de|en] [--brand openpo|openbeleg]',
         '  verify-receipt <receipt.json|pruefbericht.pdf> [--key pub.pem | --jwks file.json|https://... | --online]',
         '  render-report <receipt.json> --out <pruefbericht.pdf> [--lang de|en] [--key pub.pem | --jwks file.json|https://... | --online]',
         '  generate <invoice.json> [--out invoice.xml] [--pdf invoice.pdf] [--lang de|en] [--brand openpo|openbeleg]',
@@ -149,8 +149,10 @@ async function main(): Promise<void> {
     const batch = await verifyInvoiceBatchLocally(files, context);
     const htmlPath = readFlag(args, '--html');
     const lang = readFlag(args, '--lang') === 'en' ? 'en' : 'de';
+    const brandArg = readFlag(args, '--brand');
+    const brand: VerificationBrand = brandArg === 'openbeleg' ? 'openbeleg' : 'openpo';
     if (htmlPath) {
-      await writeFile(htmlPath, renderBatchHtmlReport(batch, lang), 'utf8');
+      await writeFile(htmlPath, renderBatchHtmlReport(batch, lang, brand), 'utf8');
     }
     console.log(JSON.stringify(batch, null, 2));
     if (batch.totals.fraudCount > 0) process.exitCode = 3;

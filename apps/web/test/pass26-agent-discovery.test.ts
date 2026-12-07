@@ -16,6 +16,7 @@ describe('Pass 26: Host-Aware Agent-Native Discovery (/llms.txt, /SKILL.md, /ope
     expect(llms).toContain('https://openbeleg.de/zugferd-pruefen');
     expect(llms).toContain('https://openbeleg.de/xrechnung-pruefen');
     expect(llms).toContain('https://openbeleg.de/kleinunternehmer-erechnung');
+    expect(llms).toContain('https://openbeleg.de/reverse-charge-erechnung');
     expect(llms).toContain('https://openbeleg.de/en16931-fehlercodes');
     expect(llms).toContain('https://openbeleg.de/SKILL.md');
     expect(llms).toContain('https://openbeleg.de/openapi.json');

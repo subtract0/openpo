@@ -5,6 +5,7 @@ import {
   type LocalBatchInvoiceInput,
   type LocalBatchVerifyContext,
 } from '@openpo/einvoice';
+import { detectBrandFromHost, getHeaderHost } from '../../_lib/brand';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -98,11 +99,12 @@ export async function POST(req: NextRequest) {
       };
     }
 
+    const brand = detectBrandFromHost(getHeaderHost(req.headers));
     const batch = await verifyInvoiceBatchLocally(inputs, context);
-    const htmlReport = renderBatchHtmlReport(batch, lang);
+    const htmlReport = renderBatchHtmlReport(batch, lang, brand);
 
     return NextResponse.json(
-      { ok: true, batch, htmlReport },
+      { ok: true, brand, batch, htmlReport },
       { status: 200, headers: { 'cache-control': 'no-store' } }
     );
   } catch (err) {

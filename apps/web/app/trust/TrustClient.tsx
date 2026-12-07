@@ -149,8 +149,13 @@ export function TrustClient({ initialBrand }: { initialBrand: 'openbeleg' | 'ope
                 </li>
                 <li>
                   {de
-                    ? 'Pflichtfelder nach EN 16931 / XRechnung 3.0.2: Postanschriften (BR-08/BR-10), Verkäuferkontakt (BR-DE-2), elektronische Adressen (BT-34/BT-49), Belegarten 380/381/384 mit Bezug (BT-25) und Skonto (BR-DE-18).'
-                    : 'Mandatory EN 16931 / XRechnung 3.0.2 fields: postal addresses (BR-08/BR-10), seller contact (BR-DE-2), electronic addresses (BT-34/BT-49), Types 380/381/384 with BT-25 reference, and Skonto (BR-DE-18).'}
+                    ? 'Pflichtfelder nach EN 16931 / XRechnung 3.0.2: Postanschriften (BR-08/BR-10), Verkäuferkontakt (BR-DE-2), elektronische Adressen (BT-34/BT-49), Belegarten 380/381/384 mit Bezug (BT-25) und maschinenlesbares Skonto (BR-DE-18 inkl. exakter Skonto-Zahlbetragsberechnung).'
+                    : 'Mandatory EN 16931 / XRechnung 3.0.2 fields: postal addresses (BR-08/BR-10), seller contact (BR-DE-2), electronic addresses (BT-34/BT-49), Types 380/381/384 with BT-25 reference, and machine-readable Skonto (BR-DE-18 with exact cash-discount payable math).'}
+                </li>
+                <li>
+                  {de
+                    ? 'Steuerbefreiungen & BG-23-Sonderregeln: Kleinunternehmer (§ 19 UStG, Kategorie E, BR-E-05/10, getrennte Steuernummer BT-32 / schemeID="FC") sowie Reverse Charge (§ 13b UStG, Kategorie AE, VATEX-EU-AE, BR-AE-02/05/10 mit Pflicht-USt-IdNr. BT-31 & BT-48) — durchgängig in Einzelprüfung, Stapelprüfung, MCP & CLI.'
+                    : 'Tax exemptions & BG-23 regimes: German Kleinunternehmer (§ 19 UStG, Category E, BR-E-05/10, distinct tax number BT-32 / schemeID="FC") and Reverse Charge (§ 13b UStG, Category AE, VATEX-EU-AE, BR-AE-02/05/10 requiring BT-31 & BT-48) — consistently enforced across single checks, batch audits, MCP & CLI.'}
                 </li>
                 <li>
                   {de
@@ -192,7 +197,7 @@ export function TrustClient({ initialBrand }: { initialBrand: 'openbeleg' | 'ope
         {/* Live Standards & Version Radar (December 2026) */}
         <section className="rounded-xl border bg-white p-6 shadow-sm">
           <h2 className="text-base font-bold text-neutral-950">
-            {de ? 'Normen- & Versionsradar (Stand: 6. Dezember 2026)' : 'Standards & Version Radar (as of December 6, 2026)'}
+            {de ? 'Normen- & Versionsradar (Stand: 7. Dezember 2026)' : 'Standards & Version Radar (as of December 7, 2026)'}
           </h2>
           <div className="mt-4 overflow-x-auto">
             <table className="w-full text-left text-xs">
@@ -209,7 +214,7 @@ export function TrustClient({ initialBrand }: { initialBrand: 'openbeleg' | 'ope
                   <td className="py-3 pr-4 font-semibold">EN 16931-1 / XRechnung</td>
                   <td className="py-3 pr-4 font-mono">3.0.2 (KoSIT v2026-08-31)</td>
                   <td className="py-3 pr-4"><span className="rounded bg-emerald-100 px-2 py-0.5 font-mono font-semibold text-emerald-800">{de ? 'PRODUKTIV' : 'LIVE'}</span></td>
-                  <td className="py-3">{de ? 'CII-Erzeugung (Typ 380/381/384, BT-113/115, BR-DE-18 Skonto) & UBL/CII-Prüfung; Musterbelege extern mit KoSIT 1.6.3 & drafthorse 2025.2.0 geprüft.' : 'CII generation (Types 380/381/384, BT-113/115, BR-DE-18 Skonto) & UBL/CII inspection; synthetic samples verified with KoSIT 1.6.3 & drafthorse 2025.2.0.'}</td>
+                  <td className="py-3">{de ? 'CII-Erzeugung (Typ 380/381/384, § 19 UStG Kat. E, § 13b UStG Kat. AE, BT-113/115, BR-DE-18 Skonto) & UBL/CII-Prüfung inkl. BG-23 & Stapelbericht; Musterbelege extern mit KoSIT 1.6.3 & drafthorse 2025.2.0 geprüft.' : 'CII generation (Types 380/381/384, § 19 UStG Cat E, § 13b UStG Cat AE, BT-113/115, BR-DE-18 Skonto) & UBL/CII single + batch verification incl. BG-23; synthetic samples verified with KoSIT 1.6.3 & drafthorse 2025.2.0.'}</td>
                 </tr>
                 <tr>
                   <td className="py-3 pr-4 font-semibold">ZUGFeRD / Factur-X</td>

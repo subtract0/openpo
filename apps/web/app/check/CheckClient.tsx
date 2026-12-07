@@ -195,7 +195,13 @@ export function CheckClient({ initialBrand }: { initialBrand: 'openbeleg' | 'ope
           decision: string;
           payableFormatted: string;
           currency: string;
-          invoice: { invoiceNumber: string; invoiceTypeCode: string };
+          invoice: {
+            invoiceNumber: string;
+            invoiceTypeCode: string;
+            sellerTaxNumber?: string | null;
+            vatBreakdown?: Array<{ categoryCode: string; exemptionReasonCode: string | null }>;
+            skontoTerms?: Array<{ days: number; percent: string; payableWithSkontoFormatted: string }>;
+          };
         };
       }>;
     };
@@ -980,13 +986,46 @@ export function CheckClient({ initialBrand }: { initialBrand: 'openbeleg' | 'ope
                       <tr key={item.filename}>
                         <td className="py-2 pr-3 font-mono">{item.filename}</td>
                         <td className="py-2 pr-3 font-mono">
-                          {item.result ? `${item.result.invoice.invoiceNumber} (${item.result.invoice.invoiceTypeCode})` : '—'}
+                          {item.result ? (
+                            <div>
+                              <div>
+                                {item.result.invoice.invoiceNumber} ({item.result.invoice.invoiceTypeCode})
+                              </div>
+                              {(item.result.invoice.vatBreakdown ?? []).some((v) =>
+                                ['E', 'AE', 'K', 'G', 'O'].includes(v.categoryCode)
+                              ) && (
+                                <div className="text-[11px] text-emerald-800">
+                                  {(item.result.invoice.vatBreakdown ?? [])
+                                    .filter((v) => ['E', 'AE', 'K', 'G', 'O'].includes(v.categoryCode))
+                                    .map((v) => `Kat. ${v.categoryCode}${v.exemptionReasonCode ? ` · ${v.exemptionReasonCode}` : ''}`)
+                                    .join(', ')}
+                                  {item.result.invoice.sellerTaxNumber ? ` · BT-32 ${item.result.invoice.sellerTaxNumber}` : ''}
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            '—'
+                          )}
                         </td>
                         <td className="py-2 pr-3 font-mono font-semibold">
                           {item.result ? item.result.decision : `PARSE_ERROR: ${item.parseError}`}
                         </td>
                         <td className="py-2 text-right font-mono font-semibold">
-                          {item.result ? `${item.result.payableFormatted} ${item.result.currency}` : '0.00'}
+                          {item.result ? (
+                            <div>
+                              <div>
+                                {item.result.payableFormatted} {item.result.currency}
+                              </div>
+                              {(item.result.invoice.skontoTerms ?? []).length > 0 && (
+                                <div className="text-[11px] font-normal text-emerald-800">
+                                  Skonto {item.result.invoice.skontoTerms![0].percent}%/{item.result.invoice.skontoTerms![0].days}d →{' '}
+                                  {item.result.invoice.skontoTerms![0].payableWithSkontoFormatted} {item.result.currency}
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            '0.00'
+                          )}
                         </td>
                       </tr>
                     ))}

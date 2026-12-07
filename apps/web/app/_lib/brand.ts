@@ -125,7 +125,8 @@ export type BrandedRouteKey =
   | 'zugferdPruefen'
   | 'xrechnungPruefen'
   | 'en16931Fehlercodes'
-  | 'kleinunternehmerErechnung';
+  | 'kleinunternehmerErechnung'
+  | 'reverseChargeErechnung';
 
 export function getRouteMetadataForHost(
   rawHost: string | null | undefined,
@@ -206,6 +207,11 @@ export function getRouteMetadataForHost(
           description:
             'XRechnung 3.0.2 & ZUGFeRD-PDF für Kleinunternehmer (§ 19 UStG, Kategorie E, BT-120, Steuernummer BT-32) kostenlos ohne Login erstellen und eingehende E-Rechnungen prüfen.',
         },
+        reverseChargeErechnung: {
+          title: 'Reverse-Charge-E-Rechnung (§ 13b UStG / EU-B2B) erstellen & prüfen | OpenBeleg',
+          description:
+            'XRechnung 3.0.2 & ZUGFeRD-PDF für Reverse Charge (§ 13b UStG, Kategorie AE, VATEX-EU-AE, BT-31 & BT-48) kostenlos ohne Login erstellen und auf BR-AE-02/10 prüfen.',
+        },
       }
     : {
         verify: {
@@ -278,6 +284,11 @@ export function getRouteMetadataForHost(
           description:
             'XRechnung 3.0.2 & ZUGFeRD-PDF für Kleinunternehmer (§ 19 UStG, Kategorie E, BT-120, Steuernummer BT-32) deterministisch erstellen und eingehende E-Rechnungen prüfen.',
         },
+        reverseChargeErechnung: {
+          title: 'Reverse-Charge-E-Rechnung (§ 13b UStG / EU-B2B) erstellen & prüfen | OpenPO',
+          description:
+            'XRechnung 3.0.2 & ZUGFeRD-PDF für Reverse Charge (§ 13b UStG, Kategorie AE, VATEX-EU-AE, BT-31 & BT-48) deterministisch erstellen und auf BR-AE-02/10 prüfen.',
+        },
       };
 
   const entry = map[route];
@@ -315,6 +326,7 @@ export function getRobotsForHost(rawHost: string | null | undefined): MetadataRo
             '/xrechnung-pruefen',
             '/en16931-fehlercodes',
             '/kleinunternehmer-erechnung',
+            '/reverse-charge-erechnung',
             '/docs',
             '/developers',
             '/billing',
@@ -380,6 +392,7 @@ export function getSitemapForHost(rawHost: string | null | undefined): MetadataR
       '/xrechnung-pruefen',
       '/en16931-fehlercodes',
       '/kleinunternehmer-erechnung',
+      '/reverse-charge-erechnung',
       '/docs',
       '/developers',
       '/billing',

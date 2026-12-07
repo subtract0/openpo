@@ -175,7 +175,7 @@ export default function OpenBelegHomePage() {
           <h2 className="text-lg font-bold text-neutral-950">
             Praxis-Leitfäden &amp; EN-16931-Fehlercodes
           </h2>
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             <a
               href="/zugferd-pruefen"
               className="rounded-xl border bg-white p-5 shadow-sm transition hover:border-emerald-700"
@@ -207,6 +207,16 @@ export default function OpenBelegHomePage() {
               </p>
             </a>
             <a
+              href="/reverse-charge-erechnung"
+              className="rounded-xl border bg-white p-5 shadow-sm transition hover:border-emerald-700"
+            >
+              <div className="font-mono text-[11px] font-bold text-emerald-800">§ 13B USTG · REVERSE CHARGE</div>
+              <h3 className="mt-1 text-sm font-bold text-neutral-950">Reverse-Charge-E-Rechnung (EU-B2B)</h3>
+              <p className="mt-1.5 text-xs leading-relaxed text-neutral-600">
+                Kategorie <code>AE</code>, <code>VATEX-EU-AE</code>, Pflicht-USt-IdNr. (<code>BT-31</code> &amp; <code>BT-48</code>) und <code>BR-AE-02/10</code>-Prüfung.
+              </p>
+            </a>
+            <a
               href="/en16931-fehlercodes"
               className="rounded-xl border bg-white p-5 shadow-sm transition hover:border-emerald-700"
             >
@@ -214,6 +224,16 @@ export default function OpenBelegHomePage() {
               <h3 className="mt-1 text-sm font-bold text-neutral-950">EN 16931 Fehlercodes lösen</h3>
               <p className="mt-1.5 text-xs leading-relaxed text-neutral-600">
                 Konkrete Behebung für <code>BR-CO-10/13/15/16</code>, <code>BT-115</code>, <code>BR-E-10</code>, <code>BR-AE-02</code> &amp; <code>BT-25</code>.
+              </p>
+            </a>
+            <a
+              href="/kriterien"
+              className="rounded-xl border bg-white p-5 shadow-sm transition hover:border-emerald-700"
+            >
+              <div className="font-mono text-[11px] font-bold text-emerald-800">OFFENE PRÜFKRITERIEN</div>
+              <h3 className="mt-1 text-sm font-bold text-neutral-950">Prüfregeln, Normenradar &amp; Goldsiegel</h3>
+              <p className="mt-1.5 text-xs leading-relaxed text-neutral-600">
+                Alle EN-16931-Regeln, §-5a-UWG-Abgrenzung, öffentlicher Ed25519-JWKS-Schlüssel &amp; einbettbare Siegel.
               </p>
             </a>
           </div>

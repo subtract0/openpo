@@ -2,7 +2,8 @@ export type SeoGuideSlug =
   | 'zugferd-pruefen'
   | 'xrechnung-pruefen'
   | 'en16931-fehlercodes'
-  | 'kleinunternehmer-erechnung';
+  | 'kleinunternehmer-erechnung'
+  | 'reverse-charge-erechnung';
 
 export interface SeoFaqItem {
   question: string;
@@ -28,7 +29,8 @@ export interface SeoGuideDefinition {
     | 'zugferdPruefen'
     | 'xrechnungPruefen'
     | 'en16931Fehlercodes'
-    | 'kleinunternehmerErechnung';
+    | 'kleinunternehmerErechnung'
+    | 'reverseChargeErechnung';
   h1: string;
   intro: string;
   primaryCtaHref: string;
@@ -417,7 +419,82 @@ https://api.openbeleg.de/v1/mcp/public  ->  einvoice_generate (tax_regime: "klei
     ],
     related: [
       { href: '/generate?lang=de&preset=kleinunternehmer', label: '§-19-Generator direkt öffnen (vorbefüllt)' },
-      { href: '/zugferd-pruefen', label: 'ZUGFeRD PDF prüfen (2.4 / 2.5)' },
+      { href: '/reverse-charge-erechnung', label: 'Reverse-Charge-E-Rechnung (§ 13b UStG / EU-B2B)' },
+      { href: '/en16931-fehlercodes', label: 'EN 16931 Fehlercodes & Lösungen' },
+    ],
+  },
+
+  'reverse-charge-erechnung': {
+    slug: 'reverse-charge-erechnung',
+    routeKey: 'reverseChargeErechnung',
+    h1: 'Reverse-Charge-E-Rechnung (§ 13b UStG / EU-B2B) kostenlos erstellen & prüfen',
+    intro:
+      'Erstelle normkonforme XRechnung-3.0.2-XMLs und ZUGFeRD-Hybrid-PDFs mit Steuerschuldnerschaft des Leistungsempfängers (EN 16931 Kategorie AE, VATEX-EU-AE, 0 % USt., USt-IdNr. BT-31 & BT-48) und prüfe eingehende EU-B2B- oder §-13b-Rechnungen kostenlos im Browser — ohne Login und ohne Dateispeicherung.',
+    primaryCtaHref: '/generate?lang=de&preset=reverse-charge',
+    primaryCtaLabel: 'Reverse-Charge-E-Rechnung (§ 13b UStG) kostenlos erstellen →',
+    secondaryCtaHref: '/check?lang=de',
+    secondaryCtaLabel: 'Eingehende §-13b-Rechnung kostenlos prüfen',
+    sections: [
+      {
+        heading: 'Wann Reverse Charge (§ 13b UStG) bei E-Rechnungen greift',
+        paragraphs: [
+          'Beim Reverse-Charge-Verfahren (§ 13b UStG bzw. Art. 196 MwStSystRL) schuldet nicht der leistende Unternehmer, sondern der unternehmerische Leistungsempfänger die Umsatzsteuer. Typische Fälle in der Praxis sind grenzüberschreitende B2B-Dienstleistungen innerhalb der EU (z. B. IT-Beratung, Agentur- oder SaaS-Leistungen an Firmen in Österreich, Frankreich oder den Niederlanden) sowie inländische Bauleistungen nach § 13b Abs. 2 Nr. 4 UStG.',
+          'Auf der Rechnung wird deshalb 0,00 € Umsatzsteuer ausgewiesen — ergänzt um den Pflichthinweis auf die Steuerschuldnerschaft des Leistungsempfängers und die Umsatzsteuer-Identifikationsnummern beider Unternehmen.',
+        ],
+      },
+      {
+        heading: 'Exakte EN-16931-Kodierung für Kategorie AE (BR-AE-02, BR-AE-05, BR-AE-10)',
+        paragraphs: [
+          'Standard-Fakturatools erzeugen bei „0 % MwSt.“ oft fälschlich Kategorie Z (Zero rated) oder S statt AE, wodurch Buchhaltungs- und Steuerberater-Importe die Rechnung abweisen. EN 16931 und XRechnung 3.0.2 verlangen vier exakte Angaben:',
+        ],
+        bullets: [
+          'Steuerkategorie AE („VAT Reverse Charge“, BT-118 / BT-151) mit genau 0,00 % Steuersatz und 0,00 € Steuerbetrag (BR-AE-05).',
+          'Verpflichtender Befreiungsgrund BT-120 („Steuerschuldnerschaft des Leistungsempfängers (§ 13b UStG)“) plus EU-Code BT-121 = VATEX-EU-AE (BR-AE-10).',
+          'Sowohl die USt-IdNr. des Verkäufers (BT-31, schemeID="VA") als auch die USt-IdNr. des Käufers (BT-48, schemeID="VA", z. B. ATU12345678) sind Pflicht (BR-AE-02).',
+          'Exakte UN/CEFACT-CII-Elementreihenfolge in ApplicableTradeTax (CalculatedAmount -> TypeCode -> ExemptionReason -> BasisAmount -> CategoryCode -> ExemptionReasonCode -> RateApplicablePercent), damit Schema- und Schematron-Prüfer das XML fehlerfrei akzeptieren.',
+        ],
+      },
+      {
+        heading: 'Vorbefüllte Vorlage, Stapelprüfung & ehrliche Abgrenzung (§ 5a UWG)',
+        paragraphs: [
+          'Über /generate?lang=de&preset=reverse-charge ist eine komplette EU-B2B-Vorlage (§ 13b UStG) mit BT-31, BT-48 und VATEX-EU-AE sofort einsatzbereit. In der Einzel- und Stapelprüfung (/check) sowie lokal über das Open-Source-CLI (verify / verify-batch) erkennt OpenBeleg fehlende Käufer-USt-IdNr. (BR-AE-02) oder fehlende Befreiungsgründe (BR-AE-10) deterministisch und weist fehlerhafte Belege vor dem Zahllauf ab.',
+          'Hinweis (§ 5a UWG): OpenBeleg führt eine offene technische EN-16931-Selbstprüfung mit Ed25519-Prüfnachweis durch — keine Steuerberatung, keine USt-IdNr.-Liveabfrage beim BZSt/VIES und kein amtliches DAkkS-/KoSIT-Zertifikat.',
+        ],
+      },
+    ],
+    cliTitle: 'Reverse-Charge-E-Rechnung (§ 13b UStG) per HTTP API oder schlüsselfreiem MCP erzeugen',
+    cliCode: `# 1. XRechnung 3.0.2 (§ 13b UStG, Kategorie AE, VATEX-EU-AE, BT-31 & BT-48) per API erzeugen
+curl -sS -X POST https://openbeleg.de/api/generate-xrechnung \\
+  -H "content-type: application/json" \\
+  -d '{"invoiceNumber":"RC-2027-001","buyerReference":"PO-EU-2027-09","taxRegime":"reverse_charge","sellerName":"Müller & Söhne GmbH","sellerVatId":"DE298765432","sellerIban":"DE89370400440532013000","sellerEmail":"rechnung@example.test","sellerContactName":"Buchhaltung","sellerContactPhone":"+49 30 000000","sellerAddress":{"street":"Musterweg 1","postalCode":"10115","city":"Berlin","countryCode":"DE"},"buyerName":"Alpenwerk Handel GmbH","buyerVatId":"ATU12345678","buyerEmail":"ap@alpenwerk.example","buyerAddress":{"street":"Ringstr. 14","postalCode":"1010","city":"Wien","countryCode":"AT"},"currency":"EUR","lines":[{"description":"IT-Beratung EU B2B (§ 13b UStG)","uomCode":"DAY","qtyMicro":"1000000","unitPriceMinor":"120000","vatRateBps":0}]}'
+
+# 2. Oder direkt über schlüsselfreien MCP (0 Auth):
+https://api.openbeleg.de/v1/mcp/public  ->  einvoice_generate (tax_regime: "reverse_charge")`,
+    faqs: [
+      {
+        question: 'Welcher EN-16931-Code gilt für Reverse Charge (§ 13b UStG) in XRechnung und ZUGFeRD?',
+        answer:
+          'Für Reverse Charge wird die Steuerkategorie AE („VAT Reverse Charge“) mit 0 % Steuersatz, dem Befreiungscode VATEX-EU-AE in BT-121 und dem gesetzlichen Hinweis „Steuerschuldnerschaft des Leistungsempfängers (§ 13b UStG)“ in BT-120 verwendet.',
+      },
+      {
+        question: 'Warum lehnt der Prüfer meine Reverse-Charge-Rechnung mit BR-AE-02 ab?',
+        answer:
+          'Regel BR-AE-02 schreibt bei Kategorie AE verpflichtend die USt-IdNr. des Verkäufers (BT-31) UND die USt-IdNr. des Käufers (BT-48) vor. Fehlt eine der beiden Nummern im XML, meldet OpenBeleg deterministisch FAIL_COMPLIANCE / REJECT_COMPLIANCE.',
+      },
+      {
+        question: 'Kann ich bei Reverse Charge auch Skonto (BR-DE-18) und ZUGFeRD-PDF kombinieren?',
+        answer:
+          'Ja. Im Generator (/generate?lang=de&preset=reverse-charge) lassen sich Reverse Charge (§ 13b UStG), maschinenlesbares Skonto (BR-DE-18) und mehrseitige ZUGFeRD-Hybrid-PDFs samt Ed25519-Prüfbericht frei kombinieren.',
+      },
+      {
+        question: 'Prüft OpenBeleg die Käufer-USt-IdNr. automatisch beim BZSt oder EU-VIES?',
+        answer:
+          'Nein. OpenBeleg prüft zustandslos und ohne Weitergabe an Dritte das Vorhandensein und die EN-16931-Strukturregeln (BR-AE-02/05/10). Eine qualifizierte USt-IdNr.-Bestätigung nach § 18e UStG erfolgt separat direkt über das BZSt oder EU-VIES.',
+      },
+    ],
+    related: [
+      { href: '/generate?lang=de&preset=reverse-charge', label: '§-13b-Generator direkt öffnen (vorbefüllt)' },
+      { href: '/kleinunternehmer-erechnung', label: 'E-Rechnung als Kleinunternehmer (§ 19 UStG)' },
       { href: '/en16931-fehlercodes', label: 'EN 16931 Fehlercodes & Lösungen' },
     ],
   },

@@ -71,6 +71,8 @@ export interface LocalVerificationResult {
     poReferenceRaw: string | null;
     buyerReference: string | null;
     sellerVatId: string | null;
+    sellerTaxNumber: string | null;
+    buyerVatId: string | null;
     sellerIbanSha256Prefix: string | null;
     rawXmlSha256: string;
     netMinor: string;
@@ -79,6 +81,22 @@ export interface LocalVerificationResult {
     prepaidMinor: string;
     roundingMinor: string;
     duePayableMinor: string | null;
+    vatBreakdown: Array<{
+      categoryCode: string;
+      ratePercent: string | null;
+      taxableAmountFormatted: string;
+      taxAmountFormatted: string;
+      exemptionReason: string | null;
+      exemptionReasonCode: string | null;
+    }>;
+    skontoTerms: Array<{
+      days: number;
+      percent: string;
+      discountMinor: string;
+      discountFormatted: string;
+      payableWithSkontoMinor: string;
+      payableWithSkontoFormatted: string;
+    }>;
   };
   matchedLines: LocalMatchedLine[];
   findings: LocalVerificationFinding[];
@@ -222,6 +240,87 @@ export function evaluateInvoiceLocally(
     });
   }
 
+  // Gate 0b: BG-23 VAT exemption & regime rules (BR-E-05/10 Kleinunternehmer, BR-AE-02/05/10 Reverse Charge, K/G/O)
+  const vatBreakdown = inv.vatBreakdown ?? [];
+  const specialVat = vatBreakdown.filter((v) => ['E', 'AE', 'K', 'G', 'O'].includes(v.categoryCode));
+  if (specialVat.length > 0) {
+    const failuresEn: string[] = [];
+    const failuresDe: string[] = [];
+    const summaryTags: string[] = [];
+    for (const entry of specialVat) {
+      const cat = entry.categoryCode;
+      if (entry.taxAmountMinor !== 0n) {
+        const rule = cat === 'E' ? 'BR-E-05' : cat === 'AE' ? 'BR-AE-05' : 'EN 16931';
+        failuresEn.push(`Category ${cat} (${rule}) requires 0.00 VAT, found ${formatMinorUnits(entry.taxAmountMinor)} ${inv.currency}`);
+        failuresDe.push(`Steuerkategorie ${cat} (${rule}) verlangt 0,00 USt., gefunden ${formatMinorUnits(entry.taxAmountMinor)} ${inv.currency}`);
+      }
+      if (!entry.exemptionReason && !entry.exemptionReasonCode) {
+        const rule = cat === 'E' ? 'BR-E-10' : cat === 'AE' ? 'BR-AE-10' : 'EN 16931';
+        failuresEn.push(`Category ${cat} (${rule}) requires VAT exemption reason (BT-120) or code (BT-121)`);
+        failuresDe.push(`Steuerkategorie ${cat} (${rule}) verlangt Befreiungsgrund (BT-120) oder Code (BT-121)`);
+      }
+      if (cat === 'AE' || cat === 'K') {
+        const rule = cat === 'AE' ? 'BR-AE-02' : 'BR-IC-02';
+        if (!inv.sellerVatId) {
+          failuresEn.push(`Category ${cat} (${rule}) requires Seller VAT ID (BT-31)`);
+          failuresDe.push(`Steuerkategorie ${cat} (${rule}) verlangt Verkäufer-USt-IdNr. (BT-31)`);
+        }
+        if (!inv.buyerVatId) {
+          failuresEn.push(`Category ${cat} (${rule}) requires Buyer VAT ID (BT-48)`);
+          failuresDe.push(`Steuerkategorie ${cat} (${rule}) verlangt Käufer-USt-IdNr. (BT-48)`);
+        }
+      }
+      summaryTags.push(
+        `Kat. ${cat} (${formatMinorUnits(entry.taxableAmountMinor)} ${inv.currency} @ 0%${entry.exemptionReasonCode ? `, ${entry.exemptionReasonCode}` : ''})`
+      );
+    }
+    if (failuresEn.length > 0) {
+      complianceFailed = true;
+      findings.push({
+        gate: 0,
+        code: 'VAT_EXEMPTION_AND_REGIME',
+        severity: 'fail',
+        field: 'vatBreakdown',
+        message: `${failuresEn.join('; ')}.`,
+        messageDe: `${failuresDe.join('; ')}.`,
+      });
+    } else {
+      findings.push({
+        gate: 0,
+        code: 'VAT_EXEMPTION_AND_REGIME',
+        severity: 'pass',
+        field: 'vatBreakdown',
+        message: `Validated BG-23 tax regime: ${summaryTags.join(' | ')}.`,
+        messageDe: `BG-23 Steuerbefreiung geprüft: ${summaryTags.join(' | ')}.`,
+      });
+    }
+  }
+
+  // Gate 0c: XRechnung BR-DE-18 structured cash discount (Skonto)
+  const skontoTerms = inv.skontoTerms ?? [];
+  if (skontoTerms.length > 0) {
+    const skontoSummaryEn = skontoTerms
+      .map(
+        (t) =>
+          `${t.percent}% within ${t.days}d (-${formatMinorUnits(t.discountMinor)} ${inv.currency} -> ${formatMinorUnits(t.payableWithSkontoMinor)} ${inv.currency})`
+      )
+      .join('; ');
+    const skontoSummaryDe = skontoTerms
+      .map(
+        (t) =>
+          `${t.percent} % innerhalb von ${t.days} Tagen (-${formatMinorUnits(t.discountMinor)} ${inv.currency} -> ${formatMinorUnits(t.payableWithSkontoMinor)} ${inv.currency})`
+      )
+      .join('; ');
+    findings.push({
+      gate: 0,
+      code: 'BR_DE_18_SKONTO',
+      severity: 'pass',
+      field: 'skontoTerms',
+      message: `Machine-readable BR-DE-18 Skonto parsed: ${skontoSummaryEn}.`,
+      messageDe: `Maschinenlesbares BR-DE-18-Skonto erkannt: ${skontoSummaryDe}.`,
+    });
+  }
+
   // ── Gate 1: Credit note (Type 381) & Corrected invoice (Type 384) handling ──
   if (isCreditNote || isCorrectedInvoice) {
     holdForReview = true;
@@ -324,14 +423,15 @@ export function evaluateInvoiceLocally(
     const expectedVat = vendor.vatId?.replace(/\s+/g, '').toUpperCase() ?? '';
     if (expectedVat) {
       const actualVat = inv.sellerVatId?.replace(/\s+/g, '').toUpperCase() ?? '';
-      if (actualVat === expectedVat) {
+      const actualTaxNo = inv.sellerTaxNumber?.replace(/\s+/g, '').toUpperCase() ?? '';
+      if (actualVat === expectedVat || (actualTaxNo && actualTaxNo === expectedVat)) {
         findings.push({
           gate: 2,
           code: 'VENDOR_VAT_VERIFIED',
           severity: 'pass',
-          field: 'sellerVatId',
-          message: `Seller VAT ID (${actualVat}) matches vendor record.`,
-          messageDe: `USt-IdNr. des Verkäufers (${actualVat}) stimmt mit Stammdaten überein.`,
+          field: actualVat === expectedVat ? 'sellerVatId' : 'sellerTaxNumber',
+          message: `Seller tax identifier (${expectedVat}) matches vendor record.`,
+          messageDe: `Steuerkennung des Verkäufers (${expectedVat}) stimmt mit Stammdaten überein.`,
         });
       } else {
         holdForReview = true;
@@ -341,9 +441,9 @@ export function evaluateInvoiceLocally(
           severity: 'fail',
           field: 'sellerVatId',
           expected: expectedVat,
-          actual: actualVat || 'missing',
-          message: `Seller VAT ID (${actualVat || 'missing'}) does not match expected ${expectedVat}.`,
-          messageDe: `USt-IdNr. (${actualVat || 'fehlt'}) weicht von ${expectedVat} ab.`,
+          actual: actualVat || actualTaxNo || 'missing',
+          message: `Seller VAT/Tax ID (${actualVat || actualTaxNo || 'missing'}) does not match expected ${expectedVat}.`,
+          messageDe: `USt-IdNr./Steuernummer (${actualVat || actualTaxNo || 'fehlt'}) weicht von ${expectedVat} ab.`,
         });
       }
     }
@@ -574,6 +674,8 @@ export function evaluateInvoiceLocally(
       poReferenceRaw: inv.poReferenceRaw,
       buyerReference: inv.buyerReference,
       sellerVatId: inv.sellerVatId,
+      sellerTaxNumber: inv.sellerTaxNumber ?? null,
+      buyerVatId: inv.buyerVatId ?? null,
       sellerIbanSha256Prefix: inv.sellerIbanHash ? inv.sellerIbanHash.slice(0, 16) : null,
       rawXmlSha256: inv.rawXmlSha256,
       netMinor: inv.totalNetMinor.toString(),
@@ -582,6 +684,22 @@ export function evaluateInvoiceLocally(
       prepaidMinor: inv.prepaidMinor.toString(),
       roundingMinor: inv.roundingMinor.toString(),
       duePayableMinor: inv.duePayableMinor?.toString() ?? null,
+      vatBreakdown: vatBreakdown.map((v) => ({
+        categoryCode: v.categoryCode,
+        ratePercent: v.ratePercent,
+        taxableAmountFormatted: formatMinorUnits(v.taxableAmountMinor),
+        taxAmountFormatted: formatMinorUnits(v.taxAmountMinor),
+        exemptionReason: v.exemptionReason,
+        exemptionReasonCode: v.exemptionReasonCode,
+      })),
+      skontoTerms: skontoTerms.map((s) => ({
+        days: s.days,
+        percent: s.percent,
+        discountMinor: s.discountMinor.toString(),
+        discountFormatted: formatMinorUnits(s.discountMinor),
+        payableWithSkontoMinor: s.payableWithSkontoMinor.toString(),
+        payableWithSkontoFormatted: formatMinorUnits(s.payableWithSkontoMinor),
+      })),
     },
     matchedLines,
     findings,

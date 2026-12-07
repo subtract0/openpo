@@ -1,5 +1,6 @@
 import { parseEn16931Document } from './parser';
 import { formatMinorUnits } from './inspector';
+import type { VerificationBrand } from './receipt';
 import {
   evaluateInvoiceLocally,
   type LocalOrderReference,
@@ -76,6 +77,7 @@ export async function verifyInvoiceBatchLocally(
       const parsed = await parseEn16931Document(file.bytes, file.mimeType);
       const vendor =
         (parsed.sellerVatId ? vendorsMap.get(normalizeKey(parsed.sellerVatId)) : undefined) ??
+        (parsed.sellerTaxNumber ? vendorsMap.get(normalizeKey(parsed.sellerTaxNumber)) : undefined) ??
         context.defaultVendor;
       const order = parsed.poReferenceRaw
         ? ordersMap.get(parsed.poReferenceRaw.trim().toUpperCase())
@@ -148,9 +150,12 @@ function escHtml(raw: string): string {
  */
 export function renderBatchHtmlReport(
   batch: LocalBatchVerificationResult,
-  locale: 'de' | 'en' = 'de'
+  locale: 'de' | 'en' = 'de',
+  brand: VerificationBrand = 'openpo'
 ): string {
   const de = locale === 'de';
+  const brandName = brand === 'openbeleg' ? 'OpenBeleg' : 'OpenPO';
+  const brandUrl = brand === 'openbeleg' ? 'https://openbeleg.de/kriterien' : 'https://openpo.dev/trust';
   const currencySummary = Object.entries(batch.totals.approvedPayableByCurrency)
     .map(([cur, v]) => `${v.formatted} ${cur}`)
     .join(' · ') || '0.00 EUR';
@@ -162,7 +167,7 @@ export function renderBatchHtmlReport(
           <td><code>${escHtml(item.filename)}</code></td>
           <td><span class="badge fail">${de ? 'LESEFEHLER' : 'PARSE ERROR'}</span></td>
           <td>—</td>
-          <td>0.00</td>
+          <td class="num">0.00</td>
           <td>${escHtml(item.parseError ?? 'Unknown error')}</td>
         </tr>`;
       }
@@ -179,11 +184,35 @@ export function renderBatchHtmlReport(
         .filter((f) => f.severity !== 'pass')
         .map((f) => `<code>${escHtml(f.code)}</code>: ${escHtml(de ? f.messageDe : f.message)}`)
         .join('<br>') || (de ? 'Alle geprüften Regeln bestanden.' : 'All evaluated rules passed.');
+
+      const taxMetaParts: string[] = [];
+      if (r.invoice.sellerVatId) taxMetaParts.push(`BT-31 ${r.invoice.sellerVatId}`);
+      if (r.invoice.sellerTaxNumber) taxMetaParts.push(`BT-32 ${r.invoice.sellerTaxNumber}`);
+      if (r.invoice.buyerVatId) taxMetaParts.push(`BT-48 ${r.invoice.buyerVatId}`);
+      const specialCats = (r.invoice.vatBreakdown ?? [])
+        .filter((v) => ['E', 'AE', 'K', 'G', 'O'].includes(v.categoryCode))
+        .map((v) => `<span class="tag">Kat. ${escHtml(v.categoryCode)}${v.exemptionReasonCode ? ` · ${escHtml(v.exemptionReasonCode)}` : ''}</span>`)
+        .join(' ');
+      const taxMetaHtml =
+        taxMetaParts.length > 0 || specialCats
+          ? `<br><small>${escHtml(taxMetaParts.join(' · '))}${taxMetaParts.length > 0 && specialCats ? ' ' : ''}${specialCats}</small>`
+          : '';
+
+      const skontoHtml =
+        (r.invoice.skontoTerms ?? []).length > 0
+          ? `<br><small class="skonto">${r.invoice.skontoTerms
+              .map(
+                (s) =>
+                  `Skonto ${escHtml(s.percent)}%/${s.days}d → ${escHtml(s.payableWithSkontoFormatted)} ${escHtml(r.currency)}`
+              )
+              .join('<br>')}</small>`
+          : '';
+
       return `<tr>
-        <td><code>${escHtml(item.filename)}</code><br><small>${escHtml(r.invoice.invoiceNumber)} · BT-3 ${escHtml(r.invoice.invoiceTypeCode)}</small></td>
+        <td><code>${escHtml(item.filename)}</code><br><small>${escHtml(r.invoice.invoiceNumber)} · BT-3 ${escHtml(r.invoice.invoiceTypeCode)}</small>${taxMetaHtml}</td>
         <td><span class="badge ${cls}">${escHtml(r.decision)}</span></td>
         <td>${escHtml(r.invoice.poReferenceRaw ?? '—')}</td>
-        <td class="num"><strong>${escHtml(r.payableFormatted)} ${escHtml(r.currency)}</strong></td>
+        <td class="num"><strong>${escHtml(r.payableFormatted)} ${escHtml(r.currency)}</strong>${skontoHtml}</td>
         <td>${issueSummary}</td>
       </tr>`;
     })
@@ -194,9 +223,9 @@ export function renderBatchHtmlReport(
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${de ? 'OpenPO · Lokaler Rechnungsprüfbericht' : 'OpenPO · Local Invoice Batch Report'}</title>
+<title>${escHtml(brandName)} · ${de ? 'Lokaler Rechnungsprüfbericht' : 'Local Invoice Batch Report'}</title>
 <style>
-body{margin:0 auto;max-width:980px;padding:28px 20px 64px;font:15px/1.5 system-ui,sans-serif;color:#142620;background:#fff}
+body{margin:0 auto;max-width:1020px;padding:28px 20px 64px;font:15px/1.5 system-ui,sans-serif;color:#142620;background:#fff}
 h1{font-size:1.9rem;margin:.2em 0}
 small{color:#4d625a}
 .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:18px 0 24px}
@@ -211,15 +240,19 @@ code{font-size:12px;background:#eef3f1;padding:1px 4px;border-radius:3px}
 .badge.ok{background:#d1fae5;color:#065f46}
 .badge.hold{background:#fef3c7;color:#92400e}
 .badge.fraud,.badge.fail{background:#fee2e2;color:#991b1b}
+.tag{display:inline-block;padding:1px 5px;border-radius:4px;background:#e6f4ee;color:#0b5d44;font:600 11px/1.3 monospace}
+.skonto{display:inline-block;margin-top:2px;color:#0b5d44;font-weight:600}
+footer{margin-top:28px;padding-top:14px;border-top:1px solid #dce6e1;font-size:12px;color:#4d625a}
 </style>
 </head>
 <body>
-<small>OpenPO · ${escHtml(batch.ruleSetVersion)} · ${escHtml(batch.generatedAtIso)}</small>
+<small>${escHtml(brandName)} · ${escHtml(batch.ruleSetVersion)} · ${escHtml(batch.generatedAtIso)}</small>
 <h1>${de ? 'Lokaler Rechnungsprüfbericht' : 'Local Invoice Batch Verification Report'}</h1>
 <div class="kpis">
   <div class="kpi"><small>${de ? 'Belege geprüft' : 'Files checked'}</small><b>${batch.totals.fileCount}</b></div>
   <div class="kpi"><small>${de ? 'Freigegeben (BT-115)' : 'Approved (BT-115)'}</small><b>${batch.totals.approvedCount}</b></div>
   <div class="kpi"><small>${de ? 'Zur Klärung' : 'Hold for review'}</small><b>${batch.totals.holdCount}</b></div>
+  <div class="kpi"><small>${de ? 'Compliance-Fehler' : 'Compliance fail'}</small><b>${batch.totals.complianceFailCount}</b></div>
   <div class="kpi"><small>${de ? 'Betrugs-/IBAN-Stopp' : 'Fraud / IBAN halt'}</small><b>${batch.totals.fraudCount}</b></div>
   <div class="kpi"><small>${de ? 'Freigegebener Zahlbetrag' : 'Approved payable'}</small><b>${escHtml(currencySummary)}</b></div>
 </div>
@@ -237,6 +270,11 @@ code{font-size:12px;background:#eef3f1;padding:1px 4px;border-radius:3px}
     ${rows}
   </tbody>
 </table>
+<footer>${
+    de
+      ? `Automatisierte technische EN-16931-Eigenprüfung (inkl. BG-23 Steuerbefreiung & BR-DE-18 Skonto) — kein amtliches oder akkreditiertes DAkkS-/eIDAS-/KoSIT-Drittzertifikat (§ 5a UWG). Offene Prüfkriterien: ${escHtml(brandUrl)}`
+      : `Automated technical EN 16931 self-check (incl. BG-23 tax exemptions & BR-DE-18 Skonto) — not an accredited DAkkS/eIDAS/KoSIT third-party certification. Open criteria: ${escHtml(brandUrl)}`
+  }</footer>
 </body>
 </html>`;
 }

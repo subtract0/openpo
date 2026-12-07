@@ -29,6 +29,7 @@ export function buildLlmsTxt(brand: VerificationBrand): string {
       '- [ZUGFeRD PDF prüfen (2.4 / 2.5 / Factur-X)](https://openbeleg.de/zugferd-pruefen): Praxis-Leitfaden zu Hybrid-PDF/A-3, verlorenem `factur-x.xml`, BT-115 & IBAN-Abgleich.',
       '- [XRechnung 3.0.2 prüfen (UBL & CII)](https://openbeleg.de/xrechnung-pruefen): Leitweg-ID (`BT-10`), `BR-DE-2`, Skonto (`BR-DE-18`) & ehrliche B2G-KoSIT-Abgrenzung.',
       '- [E-Rechnung als Kleinunternehmer (§ 19 UStG)](https://openbeleg.de/kleinunternehmer-erechnung): Empfangspflicht 2025 vs. § 34a UStDV, Kategorie `E`, `BT-120`, Steuernummer `BT-32` & vorbefüllter Generator.',
+      '- [Reverse-Charge-E-Rechnung (§ 13b UStG / EU-B2B)](https://openbeleg.de/reverse-charge-erechnung): Kategorie `AE`, `VATEX-EU-AE`, Pflicht-USt-IdNr. `BT-31` & `BT-48`, `BR-AE-02/10`-Prüfung & vorbefüllter Generator.',
       '- [EN 16931 & XRechnung Fehlercodes lösen](https://openbeleg.de/en16931-fehlercodes): Kompakte Fehlercode-Referenz (`BR-CO-10/13/15/16`, `BT-115`, `BR-E-10`, `BR-AE-02`, `BR-08/10`, `BT-25`) mit Behebung.',
       '- [Entwickler & Zero-DB CLI](https://openbeleg.de/developers): Lokale CLI (`check`, `verify`, `verify-batch`, `verify-receipt`, `render-report`, `generate`) & MCP-Brücke (`@openpo/mcp --public`).',
       '- [Tarife für Volumen, API & Enterprise](https://openbeleg.de/billing): Self-Serve-Übergang für Kanzleien, ERP-Plattformen & Konzerne.',
@@ -187,6 +188,7 @@ export function buildProtocolManifest(
               zugferd_pruefen: 'https://openbeleg.de/zugferd-pruefen',
               xrechnung_pruefen: 'https://openbeleg.de/xrechnung-pruefen',
               kleinunternehmer_erechnung: 'https://openbeleg.de/kleinunternehmer-erechnung',
+              reverse_charge_erechnung: 'https://openbeleg.de/reverse-charge-erechnung',
               en16931_fehlercodes: 'https://openbeleg.de/en16931-fehlercodes',
             },
           }

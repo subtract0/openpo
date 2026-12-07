@@ -54,6 +54,7 @@ describe('Pass 24 — Dual-Brand Host-Aware Metadata, Robots & Sitemap', () => {
       'xrechnungPruefen',
       'en16931Fehlercodes',
       'kleinunternehmerErechnung',
+      'reverseChargeErechnung',
     ] as const) {
       const belegMeta = getRouteMetadataForHost('openbeleg.de', route);
       expect(String(belegMeta.title)).toContain('OpenBeleg');
@@ -81,6 +82,7 @@ describe('Pass 24 — Dual-Brand Host-Aware Metadata, Robots & Sitemap', () => {
     expect(belegMap).toContain('https://openbeleg.de/xrechnung-pruefen');
     expect(belegMap).toContain('https://openbeleg.de/en16931-fehlercodes');
     expect(belegMap).toContain('https://openbeleg.de/kleinunternehmer-erechnung');
+    expect(belegMap).toContain('https://openbeleg.de/reverse-charge-erechnung');
     expect(belegMap).toContain('https://verify.openbeleg.de/');
     expect(belegMap.every((u) => u.includes('openbeleg.de'))).toBe(true);
 
@@ -115,6 +117,7 @@ describe('Pass 24 — Dual-Brand Host-Aware Metadata, Robots & Sitemap', () => {
       'xrechnung-pruefen',
       'en16931-fehlercodes',
       'kleinunternehmer-erechnung',
+      'reverse-charge-erechnung',
     ] as const) {
       const guide = SEO_GUIDES[slug];
       expect(guide.faqs.length).toBeGreaterThanOrEqual(4);
@@ -131,6 +134,9 @@ describe('Pass 24 — Dual-Brand Host-Aware Metadata, Robots & Sitemap', () => {
     }
     expect(SEO_GUIDES['kleinunternehmer-erechnung'].primaryCtaHref).toBe(
       '/generate?lang=de&preset=kleinunternehmer'
+    );
+    expect(SEO_GUIDES['reverse-charge-erechnung'].primaryCtaHref).toBe(
+      '/generate?lang=de&preset=reverse-charge'
     );
     const codes = EN16931_ERROR_CODE_ROWS.map((r) => r.code);
     expect(codes).toEqual(
