@@ -2,7 +2,12 @@ import crypto from 'node:crypto';
 import { describe, it, expect } from 'vitest';
 import {
   SDK_PROTOCOL,
+  OPENBELEG_OFFICIAL_JWKS,
   verifyOpenPoSpendLease,
+  verifyOpenBelegReceipt,
+  fetchOpenBelegJwks,
+  inspectEinvoicePublic,
+  verifyThreeWayPublic,
   fetchSupplierPo,
   acknowledgeSupplierPo,
   submitSupplierInvoice,
@@ -111,5 +116,85 @@ describe('@openpo/sdk (MIT, zero AGPL deps)', () => {
     expect(upload.status).toBe(200);
     expect(upload.fast_track_payment_approved).toBe(true);
     expect(calls.map((c) => c.method)).toEqual(['GET', 'POST', 'POST']);
+  });
+
+  it('fetches pinned OpenBeleg JWKS, rejects non-HTTPS JWKS, and calls stateless public inspect & 3-way endpoints', async () => {
+    expect(OPENBELEG_OFFICIAL_JWKS.openbeleg).toBe('https://openbeleg.de/.well-known/openbeleg-jwks.json');
+    expect(OPENBELEG_OFFICIAL_JWKS.openpo).toBe('https://openpo.dev/.well-known/openbeleg-jwks.json');
+
+    await expect(fetchOpenBelegJwks('http://insecure.example/jwks.json')).rejects.toThrow(
+      'OPENBELEG_JWKS_REQUIRES_HTTPS'
+    );
+
+    const seen: Array<{ url: string; method: string; contentType: string | null }> = [];
+    const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      const headers = new Headers(init?.headers);
+      seen.push({ url, method, contentType: headers.get('content-type') });
+
+      if (url === OPENBELEG_OFFICIAL_JWKS.openbeleg) {
+        return new Response(
+          JSON.stringify({
+            issuer: 'https://openbeleg.de',
+            keys: [{ kty: 'OKP', crv: 'Ed25519', alg: 'EdDSA', use: 'sig', kid: 'abc', x: 'xyz' }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url === 'https://openbeleg.de/api/inspect-einvoice') {
+        return new Response(
+          JSON.stringify({
+            verdict: 'PASS',
+            fraudRisk: false,
+            sourceFormat: 'xrechnung_cii',
+            invoiceNumber: 'INV-1',
+            totals: { duePayableFormatted: '19.00' },
+            checks: [],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url === 'https://api.openbeleg.de/api/v1/public/verify-three-way') {
+        return new Response(
+          JSON.stringify({
+            ruleSetVersion: 'openpo-en16931-local-v1',
+            decision: 'APPROVE_FOR_PAYMENT',
+            payableMinor: '1900',
+            payableFormatted: '19.00',
+            currency: 'EUR',
+            findings: [],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as typeof fetch;
+
+    const jwks = await fetchOpenBelegJwks('openbeleg', mockFetch);
+    expect(jwks.issuer).toBe('https://openbeleg.de');
+    expect(verifyOpenBelegReceipt({ schema: 'wrong' }, jwks)).toEqual({
+      valid: false,
+      reason: 'UNSUPPORTED_RECEIPT_SCHEMA',
+    });
+
+    const inspected = await inspectEinvoicePublic({ sampleId: 'prepaid-xrechnung' }, { fetchImpl: mockFetch });
+    expect(inspected.verdict).toBe('PASS');
+
+    const matched = await verifyThreeWayPublic(
+      {
+        xml: '<Invoice/>',
+        approvedVendor: { status: 'approved', iban: 'DE89370400440532013000' },
+        order: { poNumber: 'PO-1' },
+      },
+      { fetchImpl: mockFetch }
+    );
+    expect(matched.decision).toBe('APPROVE_FOR_PAYMENT');
+    expect(matched.payableFormatted).toBe('19.00');
+    expect(seen.map((s) => s.url)).toEqual([
+      'https://openbeleg.de/.well-known/openbeleg-jwks.json',
+      'https://openbeleg.de/api/inspect-einvoice',
+      'https://api.openbeleg.de/api/v1/public/verify-three-way',
+    ]);
   });
 });

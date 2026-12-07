@@ -72,8 +72,21 @@ export function validateEn16931Arithmetic(invoice: CanonicalInvoice): MatchExcep
       });
       continue;
     }
+    const lineAllow = line.lineAllowancesMinor ?? 0n;
+    const lineCharge = line.lineChargesMinor ?? 0n;
+    if (lineAllow < 0n || lineCharge < 0n) {
+      errors.push({
+        gate: 5,
+        code: 'NEGATIVE_LINE_ALLOWANCE_OR_CHARGE',
+        invoiceLineId: line.invoiceLineId,
+        expected: '>=0',
+        actual: `allowances=${lineAllow},charges=${lineCharge}`,
+      });
+      continue;
+    }
     if (!isCreditNote) {
-      const derivedLineNet = computeLineNetMinor(line.qtyInvoicedMicro, line.unitPriceMinor);
+      const derivedLineNet =
+        computeLineNetMinor(line.qtyInvoicedMicro, line.unitPriceMinor) - lineAllow + lineCharge;
       if (absBigInt(derivedLineNet - line.lineNetMinor) > 1n) {
         errors.push({
           gate: 5,
@@ -125,8 +138,31 @@ export function validateEn16931Arithmetic(invoice: CanonicalInvoice): MatchExcep
     });
   }
 
+  // Pass 33 BR-CO-14 BG-23 VAT breakdown sum reconciliation
+  const vatBreakdown = invoice.vatBreakdown ?? [];
+  if (vatBreakdown.length > 0) {
+    const sumTaxable = vatBreakdown.reduce((acc, v) => acc + v.taxableAmountMinor, 0n);
+    const sumVat = vatBreakdown.reduce((acc, v) => acc + v.taxAmountMinor, 0n);
+    if (absBigInt(sumTaxable - invoice.totalNetMinor) > 1n) {
+      errors.push({
+        gate: 5,
+        code: 'BG23_TAXABLE_SUM_MISMATCH',
+        expected: invoice.totalNetMinor.toString(),
+        actual: sumTaxable.toString(),
+      });
+    }
+    if (absBigInt(sumVat - invoice.totalVatMinor) > 1n) {
+      errors.push({
+        gate: 5,
+        code: 'BG23_VAT_SUM_MISMATCH',
+        expected: invoice.totalVatMinor.toString(),
+        actual: sumVat.toString(),
+      });
+    }
+  }
+
   // Pass 32 BG-23 VAT exemption & regime parity (BR-E-05/10 Kleinunternehmer, BR-AE-02/05/10 Reverse Charge, K/G/O)
-  for (const entry of invoice.vatBreakdown ?? []) {
+  for (const entry of vatBreakdown) {
     const cat = entry.categoryCode;
     if (!['E', 'AE', 'K', 'G', 'O'].includes(cat)) continue;
     if (entry.taxAmountMinor !== 0n) {

@@ -14,6 +14,7 @@ describe('Pass 26: Host-Aware Agent-Native Discovery (/llms.txt, /SKILL.md, /ope
     expect(llms).toContain('https://api.openbeleg.de/v1/mcp/public');
     expect(llms).toContain('einvoice_render_report_pdf');
     expect(llms).toContain('einvoice_verify_three_way');
+    expect(llms).toContain('verifyOpenBelegReceipt');
     expect(llms).toContain('https://api.openbeleg.de/api/v1/public/verify-three-way');
     expect(llms).toContain('https://openbeleg.de/zugferd-pruefen');
     expect(llms).toContain('https://openbeleg.de/xrechnung-pruefen');
@@ -30,6 +31,8 @@ describe('Pass 26: Host-Aware Agent-Native Discovery (/llms.txt, /SKILL.md, /ope
     expect(skill).toContain('einvoice_verify_receipt');
     expect(skill).toContain('einvoice_render_report_pdf');
     expect(skill).toContain('einvoice_verify_three_way');
+    expect(skill).toContain('verifyOpenBelegReceipt');
+    expect(skill).toContain('BR-CO-10/13/14/15/16');
     expect(skill).toContain('https://api.openbeleg.de/api/v1/public/verify-three-way');
     expect(skill).toContain('kleinunternehmer');
     expect(skill).toContain('skontoTerms');

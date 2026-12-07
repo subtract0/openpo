@@ -240,8 +240,34 @@ export function evaluateInvoiceLocally(
     });
   }
 
-  // Gate 0b: BG-23 VAT exemption & regime rules (BR-E-05/10 Kleinunternehmer, BR-AE-02/05/10 Reverse Charge, K/G/O)
+  // Gate 0b: BG-23 VAT breakdown sum reconciliation (BR-CO-14) + exemption & regime rules (BR-E / BR-AE)
   const vatBreakdown = inv.vatBreakdown ?? [];
+  if (vatBreakdown.length > 0) {
+    const bg23TaxableSum = vatBreakdown.reduce((acc, v) => acc + v.taxableAmountMinor, 0n);
+    const bg23VatSum = vatBreakdown.reduce((acc, v) => acc + v.taxAmountMinor, 0n);
+    if (absBigInt(bg23TaxableSum - inv.totalNetMinor) <= 1n && absBigInt(bg23VatSum - inv.totalVatMinor) <= 1n) {
+      findings.push({
+        gate: 0,
+        code: 'BR_CO_14_VAT_BREAKDOWN_SUM',
+        severity: 'pass',
+        field: 'vatBreakdown',
+        message: `${vatBreakdown.length} BG-23 VAT bucket(s) reconcile with header net (${formatMinorUnits(inv.totalNetMinor)}) and VAT (${formatMinorUnits(inv.totalVatMinor)} ${inv.currency}).`,
+        messageDe: `${vatBreakdown.length} BG-23-Steueraufschlüsselung(en) stimmen mit Netto (${formatMinorUnits(inv.totalNetMinor)}) und USt. (${formatMinorUnits(inv.totalVatMinor)} ${inv.currency}) überein.`,
+      });
+    } else {
+      complianceFailed = true;
+      findings.push({
+        gate: 0,
+        code: 'BR_CO_14_VAT_BREAKDOWN_SUM',
+        severity: 'fail',
+        field: 'vatBreakdown',
+        expected: `${formatMinorUnits(inv.totalNetMinor)} / ${formatMinorUnits(inv.totalVatMinor)}`,
+        actual: `${formatMinorUnits(bg23TaxableSum)} / ${formatMinorUnits(bg23VatSum)}`,
+        message: `BR-CO-14 mismatch: BG-23 sum (${formatMinorUnits(bg23TaxableSum)} net / ${formatMinorUnits(bg23VatSum)} VAT) differs from header BT-109/BT-110 (${formatMinorUnits(inv.totalNetMinor)} / ${formatMinorUnits(inv.totalVatMinor)} ${inv.currency}).`,
+        messageDe: `BR-CO-14-Abweichung: BG-23-Summe (${formatMinorUnits(bg23TaxableSum)} Netto / ${formatMinorUnits(bg23VatSum)} USt.) weicht von Kopfsumme BT-109/BT-110 (${formatMinorUnits(inv.totalNetMinor)} / ${formatMinorUnits(inv.totalVatMinor)} ${inv.currency}) ab.`,
+      });
+    }
+  }
   const specialVat = vatBreakdown.filter((v) => ['E', 'AE', 'K', 'G', 'O'].includes(v.categoryCode));
   if (specialVat.length > 0) {
     const failuresEn: string[] = [];

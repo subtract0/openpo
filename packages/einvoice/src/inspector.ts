@@ -88,6 +88,8 @@ export interface InvoiceInspectionReport {
     uomCode: string | null;
     qtyFormatted: string;
     unitPriceFormatted: string;
+    lineAllowancesFormatted?: string;
+    lineChargesFormatted?: string;
     lineNetFormatted: string;
   }>;
   checks: InspectionCheck[];
@@ -182,31 +184,42 @@ function evaluateChecks(
     });
   }
 
-  // 3. Per-line qty * unitPrice sanity check
+  // 3. Per-line EN 16931 math: (qty × unitPrice) - BG-27 line allowances + BG-28 line charges == BT-131 line net
   const suspiciousLines: string[] = [];
+  let linesWithAllowancesOrCharges = 0;
   for (const line of inv.lines) {
-    const calc = roundHalfUpLineNet(line.qtyInvoicedMicro, line.unitPriceMinor);
+    const lineAllow = line.lineAllowancesMinor ?? 0n;
+    const lineCharge = line.lineChargesMinor ?? 0n;
+    if (lineAllow !== 0n || lineCharge !== 0n) linesWithAllowancesOrCharges += 1;
+    const calc = roundHalfUpLineNet(line.qtyInvoicedMicro, line.unitPriceMinor) - lineAllow + lineCharge;
     const diff = line.lineNetMinor - calc;
     const absDiff = diff < 0n ? -diff : diff;
     if (absDiff > 2n) {
+      const adj =
+        lineAllow !== 0n || lineCharge !== 0n
+          ? ` − ${formatMinorUnits(lineAllow)} + ${formatMinorUnits(lineCharge)}`
+          : '';
       suspiciousLines.push(
-        `Line ${line.invoiceLineId}: qty ${formatMicroUnits(line.qtyInvoicedMicro)} × ${formatMinorUnits(line.unitPriceMinor)} = ${formatMinorUnits(calc)}, stated ${formatMinorUnits(line.lineNetMinor)}`
+        `Line ${line.invoiceLineId}: qty ${formatMicroUnits(line.qtyInvoicedMicro)} × ${formatMinorUnits(line.unitPriceMinor)}${adj} = ${formatMinorUnits(calc)}, stated ${formatMinorUnits(line.lineNetMinor)}`
       );
     }
   }
   if (suspiciousLines.length === 0) {
     checks.push({
       code: 'LINE_UNIT_MATH',
-      title: 'Deterministic Line Quantity × Unit Price Check',
+      title: 'Deterministic Line Quantity × Unit Price Check (incl. BG-27/28)',
       status: 'pass',
-      detail: `All ${inv.lines.length} invoice line(s) reconcile within €0.02 rounding tolerance.`,
+      detail:
+        linesWithAllowancesOrCharges > 0
+          ? `All ${inv.lines.length} invoice line(s) reconcile within €0.02 rounding tolerance (including ${linesWithAllowancesOrCharges} line(s) with BG-27/BG-28 allowances or charges).`
+          : `All ${inv.lines.length} invoice line(s) reconcile within €0.02 rounding tolerance.`,
     });
   } else {
     checks.push({
       code: 'LINE_UNIT_MATH',
-      title: 'Deterministic Line Quantity × Unit Price Check',
+      title: 'Deterministic Line Quantity × Unit Price Check (incl. BG-27/28)',
       status: 'warn',
-      detail: `Line-level arithmetic difference (check line allowances/charges): ${suspiciousLines.slice(0, 3).join('; ')}.`,
+      detail: `Line-level arithmetic difference: ${suspiciousLines.slice(0, 3).join('; ')}.`,
     });
   }
 
@@ -241,8 +254,32 @@ function evaluateChecks(
       `Stated ${formatMinorUnits(inv.duePayableMinor)} ${inv.currency}. Calculated ${formatMinorUnits(expectedDue)} ${inv.currency}.`,
   });
 
-  // 4c. BG-23 VAT exemption & regime rules (BR-E-05/10 Kleinunternehmer, BR-AE-02/05/10 Reverse Charge, K/G/O)
+  // 4c. BG-23 VAT breakdown sum reconciliation (BR-CO-14) + VAT exemption & regime rules (BR-E / BR-AE)
   const vatBreakdown = inv.vatBreakdown ?? [];
+  if (vatBreakdown.length > 0) {
+    const bg23TaxableSum = vatBreakdown.reduce((acc, v) => acc + v.taxableAmountMinor, 0n);
+    const bg23VatSum = vatBreakdown.reduce((acc, v) => acc + v.taxAmountMinor, 0n);
+    const taxableDiff = bg23TaxableSum - inv.totalNetMinor;
+    const vatDiff = bg23VatSum - inv.totalVatMinor;
+    const absTaxableDiff = taxableDiff < 0n ? -taxableDiff : taxableDiff;
+    const absVatDiff = vatDiff < 0n ? -vatDiff : vatDiff;
+    if (absTaxableDiff <= 1n && absVatDiff <= 1n) {
+      checks.push({
+        code: 'BR_CO_14_VAT_BREAKDOWN_SUM',
+        title: 'BR-CO-14 BG-23 VAT Breakdown Reconciliation',
+        status: 'pass',
+        detail: `${vatBreakdown.length} BG-23 VAT bucket(s) sum to ${formatMinorUnits(bg23TaxableSum)} net and ${formatMinorUnits(bg23VatSum)} VAT (${inv.currency}), matching BT-109 / BT-110.`,
+      });
+    } else {
+      complianceFailed = true;
+      checks.push({
+        code: 'BR_CO_14_VAT_BREAKDOWN_SUM',
+        title: 'BR-CO-14 BG-23 VAT Breakdown Reconciliation',
+        status: 'fail',
+        detail: `BG-23 sum (${formatMinorUnits(bg23TaxableSum)} taxable / ${formatMinorUnits(bg23VatSum)} VAT) does not match header BT-109/BT-110 (${formatMinorUnits(inv.totalNetMinor)} net / ${formatMinorUnits(inv.totalVatMinor)} VAT ${inv.currency}).`,
+      });
+    }
+  }
   const specialVatCategories = vatBreakdown.filter((v) =>
     ['E', 'AE', 'K', 'G', 'O'].includes(v.categoryCode)
   );
@@ -529,6 +566,12 @@ export async function inspectEn16931Invoice(
       uomCode: l.uomCode,
       qtyFormatted: formatMicroUnits(l.qtyInvoicedMicro),
       unitPriceFormatted: formatMinorUnits(l.unitPriceMinor),
+      ...(l.lineAllowancesMinor && l.lineAllowancesMinor !== 0n
+        ? { lineAllowancesFormatted: formatMinorUnits(l.lineAllowancesMinor) }
+        : {}),
+      ...(l.lineChargesMinor && l.lineChargesMinor !== 0n
+        ? { lineChargesFormatted: formatMinorUnits(l.lineChargesMinor) }
+        : {}),
       lineNetFormatted: formatMinorUnits(l.lineNetMinor),
     })),
     checks,

@@ -144,8 +144,8 @@ export function TrustClient({ initialBrand }: { initialBrand: 'openbeleg' | 'ope
               <ul className="mt-2 list-disc space-y-1.5 pl-5 text-xs leading-relaxed">
                 <li>
                   {de
-                    ? 'Exakte Cent- und Mengenarithmetik ohne Gleitkommafehler (BigInt): BR-CO-10, BR-CO-13, BR-CO-15 und BR-CO-16 (inkl. Anzahlung BT-113 & Zahlbetrag BT-115).'
-                    : 'Exact integer math with zero float drift (BigInt): BR-CO-10, BR-CO-13, BR-CO-15, and BR-CO-16 (including BT-113 prepaid & BT-115 due payable).'}
+                    ? 'Exakte Cent- und Mengenarithmetik ohne Gleitkommafehler (BigInt): BR-CO-10, BR-CO-13, BR-CO-14 (BG-23 Steueraufschlüsselungssumme), BR-CO-15 und BR-CO-16 (inkl. Zeilenrabatte/-zuschläge BG-27/BG-28, Anzahlung BT-113 & Zahlbetrag BT-115).'
+                    : 'Exact integer math with zero float drift (BigInt): BR-CO-10, BR-CO-13, BR-CO-14 (BG-23 VAT breakdown sum), BR-CO-15, and BR-CO-16 (including BG-27/BG-28 line allowances/charges, BT-113 prepaid & BT-115 due payable).'}
                 </li>
                 <li>
                   {de

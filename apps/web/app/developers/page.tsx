@@ -104,14 +104,14 @@ node packages/mcp-cli/dist/index.js --public`}</code></pre>
         </p>
       </section>
       <section>
-        <h2>Verify a spend lease or integrate a supplier portal</h2>
+        <h2>MIT Node SDK: offline Ed25519 verification, stateless EN 16931 client &amp; supplier portal</h2>
         <p>
-          The Node SDK exposes <code>verifyOpenPoSpendLease</code> for signature and expiry checks and <code>fetchSupplierPo</code> for reading an order. Verify against the buyer&rsquo;s trusted public key. An offline verifier cannot determine whether a lease has already been consumed.
+          The MIT-licensed, zero-dependency <code>@openpo/sdk</code> lets any commercial app, ERP, or agent verify <code>openbeleg.receipt.v1</code> Ed25519 receipts offline (<code>verifyOpenBelegReceipt</code> + pinned <code>fetchOpenBelegJwks</code>), call the stateless EN 16931 inspector and 6-gate 3-way verifier (<code>inspectEinvoicePublic</code>, <code>verifyThreeWayPublic</code>), verify Ed25519 Spend Leases (<code>verifyOpenPoSpendLease</code>), and integrate supplier portals (<code>fetchSupplierPo</code>, <code>acknowledgeSupplierPo</code>, <code>submitSupplierInvoice</code>) — with zero AGPLv3 dependencies.
         </p>
         <pre><code>{`pnpm --filter @openpo/sdk build
-node --input-type=module -e "import { SDK_PROTOCOL } from './packages/sdk/dist/index.js'; console.log(SDK_PROTOCOL)"`}</code></pre>
+node --input-type=module -e "import { SDK_PROTOCOL, fetchOpenBelegJwks, verifyOpenBelegReceipt } from './packages/sdk/dist/index.js'; console.log(SDK_PROTOCOL, typeof fetchOpenBelegJwks, typeof verifyOpenBelegReceipt)"`}</code></pre>
         <p>
-          The SDK check prints <code>openpo-v2</code>. The SDK and MCP bridge carry the MIT license. The e-invoice engine, ledger, web app, and API carry the AGPLv3 license. <a href="https://github.com/subtract0/openpo">Browse the source and licenses.</a>
+          The SDK check prints <code>openpo-v2 function function</code>. Always verify against a trusted public key or pinned official JWKS. The SDK and MCP bridge carry the MIT license. The e-invoice engine, ledger, web app, and API carry the AGPLv3 license. <a href="https://github.com/subtract0/openpo">Browse the source and licenses.</a>
         </p>
       </section>
     </Guide>

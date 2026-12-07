@@ -29,6 +29,8 @@ export interface CanonicalInvoiceLine {
   uomCode: string | null;
   qtyInvoicedMicro: bigint;
   unitPriceMinor: bigint;
+  lineAllowancesMinor?: bigint; // BG-27 (BT-136) line-level allowances/discounts
+  lineChargesMinor?: bigint; // BG-28 (BT-141) line-level charges/surcharges
   lineNetMinor: bigint;
 }
 
@@ -479,6 +481,13 @@ function parseUbl21(
     const qtyInvoicedMicro = decimalToScaledBigInt(textVal(qtyNode) ?? '0', 6);
     const rawUnitPriceMinor = decimalToScaledBigInt(textVal(line.Price?.PriceAmount) ?? '0', 2);
     const unitPriceMinor = scaleUnitPriceByBaseQty(rawUnitPriceMinor, textVal(line.Price?.BaseQuantity));
+    let lineAllowancesMinor = 0n;
+    let lineChargesMinor = 0n;
+    for (const ac of asArray(line.AllowanceCharge)) {
+      const amt = decimalToScaledBigInt(textVal(ac?.Amount) ?? '0', 2);
+      if (String(textVal(ac?.ChargeIndicator)).toLowerCase() === 'true') lineChargesMinor += amt;
+      else lineAllowancesMinor += amt;
+    }
     const lineNetMinor = decimalToScaledBigInt(textVal(line.LineExtensionAmount) ?? '0', 2);
     const sku = textVal(line.Item?.SellersItemIdentification?.ID);
     const description = sanitizeProse(textVal(line.Item?.Name) ?? textVal(line.Item?.Description));
@@ -491,6 +500,8 @@ function parseUbl21(
       uomCode,
       qtyInvoicedMicro,
       unitPriceMinor,
+      lineAllowancesMinor,
+      lineChargesMinor,
       lineNetMinor,
     };
   });
@@ -662,6 +673,14 @@ function parseCii(
       rawUnitPriceMinor,
       textVal(netPriceNode?.BasisQuantity)
     );
+    let lineAllowancesMinor = 0n;
+    let lineChargesMinor = 0n;
+    for (const ac of asArray(item.SpecifiedLineTradeSettlement?.SpecifiedTradeAllowanceCharge)) {
+      const amt = decimalToScaledBigInt(textVal(ac?.ActualAmount) ?? '0', 2);
+      const isCharge = String(textVal(ac?.ChargeIndicator?.Indicator)).toLowerCase() === 'true';
+      if (isCharge) lineChargesMinor += amt;
+      else lineAllowancesMinor += amt;
+    }
     const lineNetMinor = decimalToScaledBigInt(
       textVal(item.SpecifiedLineTradeSettlement?.SpecifiedTradeSettlementLineMonetarySummation?.LineTotalAmount) ??
         '0',
@@ -678,6 +697,8 @@ function parseCii(
       uomCode,
       qtyInvoicedMicro,
       unitPriceMinor,
+      lineAllowancesMinor,
+      lineChargesMinor,
       lineNetMinor,
     };
   });

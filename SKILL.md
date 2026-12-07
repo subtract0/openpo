@@ -9,6 +9,7 @@ description: Safely check department budgets, submit spend requisitions, issue P
 - **Keyless Public EN 16931 MCP (6 tools + 2 resources, zero auth):** `https://api.openbeleg.de/v1/mcp/public` (DE/OpenBeleg) or `https://api.openpo.dev/v1/mcp/public` (EN/OpenPO)
 - **Authenticated Workspace MCP (16 tools, Bearer token):** `https://api.openpo.dev/v1/mcp`
 - **Machine-Readable Discovery:** `/llms.txt`, `/SKILL.md`, `/openapi.json`, `/.well-known/agent-card.json`, `/.well-known/openbeleg-jwks.json`
+- **Zero-AGPL MIT Node SDK (`@openpo/sdk`):** `verifyOpenBelegReceipt`, `fetchOpenBelegJwks`, `inspectEinvoicePublic`, `verifyThreeWayPublic`, `verifyOpenPoSpendLease`
 
 ## Stateless E-Invoice & Ed25519 Receipt Workflow (Keyless or Authenticated)
 1. **Smoke Test / Fixtures:** Call `einvoice_list_samples` to inspect the 5 deterministic test fixtures.
