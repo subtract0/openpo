@@ -6,6 +6,7 @@
  *   verify <invoice.xml|pdf> [--context context.json]
  *   verify-batch <folder> [--context batch.json] [--html report.html] [--lang de|en]
  *   verify-receipt <receipt.json|pruefbericht.pdf> [--key pub.pem | --jwks jwks.json|url | --online]
+ *   render-report <receipt.json> --out <pruefbericht.pdf> [--lang de|en] [--key pub.pem | --jwks jwks.json|url | --online]
  *   generate <input.json> [--out out.xml] [--pdf out.pdf] [--lang de|en] [--brand openpo|openbeleg]
  */
 import { readdir, readFile, writeFile } from 'node:fs/promises';
@@ -29,7 +30,11 @@ import {
   type OpenBelegVerificationReceipt,
   type VerificationBrand,
 } from './receipt';
-import { extractEmbeddedReceiptFromPdf } from './receipt-pdf';
+import {
+  buildVerificationReportPdf,
+  extractEmbeddedReceiptFromPdf,
+  type VerificationReportCheckRow,
+} from './receipt-pdf';
 
 function readFlag(args: string[], flag: string): string | undefined {
   const idx = args.indexOf(flag);
@@ -75,6 +80,7 @@ async function main(): Promise<void> {
         '  verify <invoice.xml|pdf> [--context reference.json]',
         '  verify-batch <folder> [--context batch.json] [--html report.html] [--lang de|en]',
         '  verify-receipt <receipt.json|pruefbericht.pdf> [--key pub.pem | --jwks file.json|https://... | --online]',
+        '  render-report <receipt.json> --out <pruefbericht.pdf> [--lang de|en] [--key pub.pem | --jwks file.json|https://... | --online]',
         '  generate <invoice.json> [--out invoice.xml] [--pdf invoice.pdf] [--lang de|en] [--brand openpo|openbeleg]',
       ].join('\n')
     );
@@ -227,6 +233,118 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (cmd === 'render-report') {
+    const outPath = readFlag(args, '--out');
+    if (!outPath) {
+      console.error(
+        JSON.stringify(
+          {
+            ok: false,
+            error: 'MISSING_OUT_PATH',
+            hint: 'Pass --out <pruefbericht.pdf> along with --key, --jwks, or --online.',
+          },
+          null,
+          2
+        )
+      );
+      process.exitCode = 1;
+      return;
+    }
+
+    const keyPath = readFlag(args, '--key');
+    const jwksSource = readFlag(args, '--jwks');
+    const online = hasFlag(args, '--online');
+    if (!keyPath && !jwksSource && !online) {
+      console.error(
+        JSON.stringify(
+          {
+            ok: false,
+            error: 'MISSING_TRUST_ANCHOR',
+            hint: 'Security invariant: render-report verifies the Ed25519 signature first. Provide --key <pub.pem>, --jwks <file.json|https://...>, or --online.',
+          },
+          null,
+          2
+        )
+      );
+      process.exitCode = 1;
+      return;
+    }
+
+    let rawParsed: Record<string, unknown>;
+    try {
+      rawParsed = JSON.parse(await readFile(inputPath, 'utf8')) as Record<string, unknown>;
+    } catch {
+      console.error(JSON.stringify({ ok: false, error: 'INVALID_JSON_SYNTAX' }, null, 2));
+      process.exitCode = 2;
+      return;
+    }
+
+    // Accepts either a standalone openbeleg.receipt.v1 JSON or an /api/inspect-einvoice envelope { receipt, checks }
+    const candidate = (
+      rawParsed && typeof rawParsed === 'object' && 'receipt' in rawParsed
+        ? rawParsed.receipt
+        : rawParsed
+    ) as Partial<OpenBelegVerificationReceipt>;
+    const checks = Array.isArray(rawParsed?.checks)
+      ? (rawParsed.checks.slice(0, 32) as VerificationReportCheckRow[])
+      : undefined;
+
+    let verifierKey: string | OpenBelegJwksDocument;
+    let trustSource: string;
+    if (keyPath) {
+      verifierKey = await readFile(keyPath, 'utf8');
+      trustSource = `pem:${keyPath}`;
+    } else if (jwksSource) {
+      verifierKey = await loadJwksFromSource(jwksSource);
+      trustSource = `jwks:${jwksSource}`;
+    } else {
+      const brand: VerificationBrand = candidate?.brand === 'openpo' ? 'openpo' : 'openbeleg';
+      const pinnedUrl = PINNED_OFFICIAL_JWKS[brand];
+      verifierKey = await loadJwksFromSource(pinnedUrl);
+      trustSource = `pinned:${pinnedUrl}`;
+    }
+
+    const verified = verifyVerificationReceipt(candidate, verifierKey);
+    if (!verified.valid) {
+      console.error(
+        JSON.stringify(
+          {
+            ok: false,
+            error: 'INVALID_OR_TAMPERED_RECEIPT',
+            reason: verified.reason ?? 'SIGNATURE_INVALID',
+            trustSource,
+          },
+          null,
+          2
+        )
+      );
+      process.exitCode = 2;
+      return;
+    }
+
+    const validReceipt = candidate as OpenBelegVerificationReceipt;
+    const lang = readFlag(args, '--lang') === 'en' ? 'en' : 'de';
+    const built = await buildVerificationReportPdf(validReceipt, { locale: lang, checks });
+    await writeFile(outPath, built.pdfBytes);
+    console.log(
+      JSON.stringify(
+        {
+          ok: true,
+          outPath,
+          filename: built.filename,
+          byteLength: built.pdfBytes.byteLength,
+          receiptId: validReceipt.receiptId,
+          qrUrl: built.qrUrl,
+          embeddedReceiptFilename: built.embeddedReceiptFilename,
+          trustSource,
+        },
+        null,
+        2
+      )
+    );
+    return;
+  }
+
   if (cmd === 'generate') {
     const raw = JSON.parse(await readFile(inputPath, 'utf8')) as XRechnungPoFlipInput;
     const validation = validateXRechnungInput(raw);
@@ -297,7 +415,9 @@ async function main(): Promise<void> {
     return;
   }
 
-  console.error(`Unknown command "${cmd}". Use check, verify, verify-batch, verify-receipt, or generate.`);
+  console.error(
+    `Unknown command "${cmd}". Use check, verify, verify-batch, verify-receipt, render-report, or generate.`
+  );
   process.exitCode = 1;
 }
 

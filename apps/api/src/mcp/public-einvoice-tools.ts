@@ -356,13 +356,24 @@ export function registerStatelessEinvoiceMcpTools(
   // ── Tool 4: einvoice_generate ───────────────────────────────────────────────
   server.tool(
     'einvoice_generate',
-    'Deterministically validates and generates an EN 16931 / XRechnung 3.0.2 CII XML invoice (Types 380, 381, 384 with BT-113/BT-115 prepayments, BT-25 credit-note reference, and BR-DE-18 Skonto) or a ZUGFeRD Hybrid PDF stamped with the OpenBeleg/OpenPO golden seal, round-trip verifies it, and optionally attaches a signed Ed25519 receipt.',
+    'Deterministically validates and generates an EN 16931 / XRechnung 3.0.2 CII XML invoice (Types 380, 381, 384; standard VAT, German Kleinunternehmer § 19 UStG Category E, or Reverse Charge § 13b UStG Category AE / VATEX-EU-AE; BT-113/BT-115 prepayments, BT-25 credit-note reference, and BR-DE-18 Skonto) or a ZUGFeRD Hybrid PDF stamped with the OpenBeleg/OpenPO golden seal, round-trip verifies it, and optionally attaches a signed Ed25519 receipt.',
     {
       invoice_number: z.string().min(1).max(64).describe('BT-1 unique invoice number'),
       document_type: z
         .enum(['380', '381', '384'])
         .default('380')
         .describe('380=Commercial Invoice, 381=Credit Note, 384=Corrected Invoice'),
+      tax_regime: z
+        .enum(['standard', 'kleinunternehmer', 'reverse_charge'])
+        .default('standard')
+        .describe(
+          'Tax regime: standard (S/Z), kleinunternehmer (§ 19 UStG Category E + BT-120, accepts seller_tax_number BT-32), or reverse_charge (§ 13b UStG Category AE + VATEX-EU-AE, requires seller_vat_id & buyer_vat_id)'
+        ),
+      vat_exemption_reason: z
+        .string()
+        .max(240)
+        .optional()
+        .describe('Optional custom BT-120 exemption reason text for kleinunternehmer or reverse_charge'),
       currency: z.string().length(3).default('EUR'),
       issue_date_iso: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
       due_date_iso: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
@@ -382,10 +393,21 @@ export function registerStatelessEinvoiceMcpTools(
       po_number: z.string().optional().describe('BT-13 purchase order reference'),
       buyer_reference: z.string().optional().describe('BT-10 Leitweg-ID or buyer reference'),
       buyer_name: z.string().min(1).describe('BT-44 buyer legal name (required)'),
+      buyer_vat_id: z
+        .string()
+        .optional()
+        .describe('BT-48 buyer VAT ID, e.g. ATU12345678 (required for reverse_charge / BR-AE-02)'),
       buyer_email: z.string().optional().describe('BT-49 buyer electronic address / email (required by PEPPOL-EN16931-R010)'),
       buyer_address: postalAddressSchema.describe('BG-8 buyer postal address: street, postal_code, city, country_code (required by BR-10/BR-11)'),
       seller_name: z.string().min(1).describe('BT-27 seller legal name (required)'),
-      seller_vat_id: z.string().min(4).describe('BT-31 seller VAT ID, e.g. DE123456789'),
+      seller_vat_id: z
+        .string()
+        .optional()
+        .describe('BT-31 seller VAT ID, e.g. DE123456789 (required for VAT > 0% and reverse_charge; optional for kleinunternehmer if seller_tax_number is set)'),
+      seller_tax_number: z
+        .string()
+        .optional()
+        .describe('BT-32 seller German tax number / Steuernummer (schemeID=FC, valid alternative for kleinunternehmer per BR-DE-16)'),
       seller_iban: z.string().min(15).describe('BT-84 seller IBAN (validated via Mod-97)'),
       seller_email: z.string().optional().describe('BT-34/BT-43 seller email (required by BR-DE-2)'),
       seller_contact_name: z.string().optional().describe('BT-41 seller contact person/department (required by BR-DE-2)'),
@@ -411,8 +433,8 @@ export function registerStatelessEinvoiceMcpTools(
               .int()
               .min(0)
               .max(10000)
-              .default(1900)
-              .describe('VAT rate in basis points (1900 = 19%, 700 = 7%, 0 = 0%)'),
+              .optional()
+              .describe('VAT rate in basis points (1900 = 19%, 700 = 7%, 0 = 0%; defaults to 1900 for standard and 0 for kleinunternehmer/reverse_charge)'),
           })
         )
         .min(1)
@@ -426,6 +448,8 @@ export function registerStatelessEinvoiceMcpTools(
       const payload: XRechnungPoFlipInput = {
         invoiceNumber: input.invoice_number,
         documentType: input.document_type,
+        taxRegime: input.tax_regime,
+        vatExemptionReason: input.vat_exemption_reason,
         currency: input.currency.toUpperCase(),
         issueDateIso: input.issue_date_iso,
         dueDateIso: input.due_date_iso,
@@ -438,6 +462,7 @@ export function registerStatelessEinvoiceMcpTools(
         poNumber: input.po_number,
         buyerReference: input.buyer_reference,
         buyerName: input.buyer_name,
+        buyerVatId: input.buyer_vat_id,
         buyerEmail: input.buyer_email,
         buyerAddress: input.buyer_address
           ? {
@@ -449,6 +474,7 @@ export function registerStatelessEinvoiceMcpTools(
           : undefined,
         sellerName: input.seller_name,
         sellerVatId: input.seller_vat_id,
+        sellerTaxNumber: input.seller_tax_number,
         sellerIban: input.seller_iban,
         sellerEmail: input.seller_email,
         sellerContactName: input.seller_contact_name,
@@ -505,6 +531,7 @@ export function registerStatelessEinvoiceMcpTools(
             ok: true,
             format: 'zugferd_pdf',
             brand: resolvedBrand,
+            tax_regime: input.tax_regime,
             filename: hybrid.filename,
             page_count: hybrid.pageCount,
             xml_sha256: hybrid.xmlSha256,
@@ -535,6 +562,7 @@ export function registerStatelessEinvoiceMcpTools(
           ok: true,
           format: 'xml',
           brand: resolvedBrand,
+          tax_regime: built.taxRegime,
           filename: built.filename,
           invoice_type_code: built.invoiceTypeCode,
           xml: built.xml,

@@ -25,6 +25,8 @@ describe('Pass 26: Host-Aware Agent-Native Discovery (/llms.txt, /SKILL.md, /ope
     expect(skill).toContain('https://api.openbeleg.de/v1/mcp/public');
     expect(skill).toContain('einvoice_verify_receipt');
     expect(skill).toContain('einvoice_render_report_pdf');
+    expect(skill).toContain('kleinunternehmer');
+    expect(skill).toContain('render-report');
 
     const card = buildAgentCard('openbeleg') as {
       name: string;
@@ -92,6 +94,8 @@ describe('Pass 26: Host-Aware Agent-Native Discovery (/llms.txt, /SKILL.md, /ope
         ])
       );
       expect(spec['x-mcp'].public_streamable_http).toContain('/v1/mcp/public');
+      expect(JSON.stringify(spec.paths['/api/generate-xrechnung'])).toContain('kleinunternehmer');
+      expect(JSON.stringify(spec.paths['/api/generate-xrechnung'])).toContain('reverse_charge');
     }
   });
 });

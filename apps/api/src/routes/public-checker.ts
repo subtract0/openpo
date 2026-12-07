@@ -123,6 +123,7 @@ export function createPublicCheckerRouter() {
       const body = (await c.req.json()) as XRechnungPoFlipInput & {
         format?: 'xml' | 'zugferd_pdf';
         locale?: 'de' | 'en';
+        brand?: 'openbeleg' | 'openpo';
       };
       const validation = validateXRechnungInput(body);
       if (!validation.ok) {
@@ -131,9 +132,17 @@ export function createPublicCheckerRouter() {
           422
         );
       }
+      const reqHost = (c.req.header('x-forwarded-host') ?? c.req.header('host') ?? '').toLowerCase();
+      const brand =
+        body.brand === 'openbeleg' || body.brand === 'openpo'
+          ? body.brand
+          : reqHost.includes('openbeleg.de')
+            ? 'openbeleg'
+            : 'openpo';
       if (body.format === 'zugferd_pdf') {
         const hybrid = await buildZugferdHybridPdf(body, {
           locale: body.locale === 'en' ? 'en' : 'de',
+          brand,
         });
         c.header('content-type', 'application/pdf');
         c.header('content-disposition', `attachment; filename="${hybrid.filename}"`);
@@ -154,6 +163,8 @@ export function createPublicCheckerRouter() {
       return c.json(
         {
           ok: true,
+          brand,
+          taxRegime: built.taxRegime,
           filename: built.filename,
           invoiceTypeCode: built.invoiceTypeCode,
           xml: built.xml,

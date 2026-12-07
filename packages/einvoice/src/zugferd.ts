@@ -3,6 +3,8 @@ import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from 'pdf
 import {
   buildXRechnungCiiXml,
   computeSkontoAmounts,
+  DEFAULT_KLEINUNTERNEHMER_REASON,
+  DEFAULT_REVERSE_CHARGE_REASON,
   formatMicroQty,
   formatMinorDecimal,
   type OutgoingDocumentType,
@@ -276,6 +278,9 @@ export async function buildZugferdHybridPdf(
     input.sellerAddress?.street?.trim() ?? '',
     `${input.sellerAddress?.postalCode?.trim() ?? ''} ${input.sellerAddress?.city?.trim() ?? ''} (${input.sellerAddress?.countryCode?.trim().toUpperCase() ?? ''})`,
     input.sellerVatId?.trim() ? `${de ? 'USt-IdNr.' : 'VAT ID'}: ${input.sellerVatId.trim()}` : '',
+    input.sellerTaxNumber?.trim()
+      ? `${de ? 'Steuernr. (BT-32)' : 'Tax No. (BT-32)'}: ${input.sellerTaxNumber.trim()}`
+      : '',
     `${de ? 'Kontakt' : 'Contact'}: ${input.sellerContactName?.trim() ?? ''} | ${input.sellerContactPhone?.trim() ?? ''}`,
     input.sellerEmail?.trim() ?? '',
   ].filter(Boolean);
@@ -284,6 +289,9 @@ export async function buildZugferdHybridPdf(
     input.buyerName.trim(),
     input.buyerAddress?.street?.trim() ?? '',
     `${input.buyerAddress?.postalCode?.trim() ?? ''} ${input.buyerAddress?.city?.trim() ?? ''} (${input.buyerAddress?.countryCode?.trim().toUpperCase() ?? ''})`,
+    input.buyerVatId?.trim()
+      ? `${de ? 'USt-IdNr. (BT-48)' : 'VAT ID (BT-48)'}: ${input.buyerVatId.trim()}`
+      : '',
     input.buyerEmail?.trim() ?? '',
     input.buyerReference?.trim() ? `${de ? 'Käuferreferenz (BT-10)' : 'Buyer Ref (BT-10)'}: ${input.buyerReference.trim()}` : '',
     input.poNumber?.trim() ? `${de ? 'Bestellnummer (BT-13)' : 'PO Number (BT-13)'}: ${input.poNumber.trim()}` : '',
@@ -333,7 +341,8 @@ export async function buildZugferdHybridPdf(
     const qtyMicro = typeof line.qtyMicro === 'bigint' ? line.qtyMicro : BigInt(line.qtyMicro);
     const priceMinor = typeof line.unitPriceMinor === 'bigint' ? line.unitPriceMinor : BigInt(line.unitPriceMinor);
     const lineNetMinor = (qtyMicro * priceMinor + 500_000n) / 1_000_000n;
-    const vatPct = ((line.vatRateBps ?? 1900) / 100).toFixed(0);
+    const defaultVatBps = built.taxRegime === 'standard' ? 1900 : 0;
+    const vatPct = ((line.vatRateBps ?? defaultVatBps) / 100).toFixed(0);
 
     page.drawText(String(i + 1), { x: left, y, size: 9, font, color: ink });
     page.drawText(descLines[0], { x: left + 30, y, size: 9, font, color: ink });
@@ -366,8 +375,16 @@ export async function buildZugferdHybridPdf(
   ]);
 
   const hasSkonto = input.skontoDays !== undefined && input.skontoPercent !== undefined;
+  const taxNoticeText =
+    built.taxRegime === 'kleinunternehmer'
+      ? `${de ? 'Steuerhinweis (Kat. E / BT-120)' : 'Tax Exemption (Cat. E / BT-120)'}: ${input.vatExemptionReason?.trim() || DEFAULT_KLEINUNTERNEHMER_REASON}`
+      : built.taxRegime === 'reverse_charge'
+        ? `${de ? 'Steuerhinweis (Kat. AE / VATEX-EU-AE)' : 'Reverse Charge (Cat. AE / VATEX-EU-AE)'}: ${input.vatExemptionReason?.trim() || DEFAULT_REVERSE_CHARGE_REASON}`
+        : '';
+  const hasTaxNotice = taxNoticeText.length > 0;
   const totalsBlockHeight = 28 + (summaryRows.length - 1) * 15 + 20;
-  const paymentAndSealFloor = hasSkonto ? 156 : 140;
+  const paymentAndSealFloor =
+    140 + (hasSkonto ? 16 : 0) + (hasTaxNotice ? 22 : 0);
   if (y - totalsBlockHeight < paymentAndSealFloor) {
     addContinuationPage(false);
   }
@@ -385,8 +402,9 @@ export async function buildZugferdHybridPdf(
     y -= highlight ? 20 : 15;
   }
 
-  // Payment instructions & optional Skonto block (guaranteed above footer seal)
-  const payY = Math.max(Math.min(y - 16, hasSkonto ? 182 : 170), hasSkonto ? 132 : 118);
+  // Payment instructions, statutory tax exemption/reverse-charge notice & optional Skonto block
+  const extraFooterLines = (hasSkonto ? 14 : 0) + (hasTaxNotice ? 18 : 0);
+  const payY = Math.max(Math.min(y - 16, 170 + extraFooterLines), 118 + extraFooterLines);
   page.drawLine({ start: { x: left, y: payY + 12 }, end: { x: right, y: payY + 12 }, thickness: 0.75, color: rule });
   page.drawText(
     toWinAnsiSafe(
@@ -394,6 +412,7 @@ export async function buildZugferdHybridPdf(
     ),
     { x: left, y: payY, size: 9, font: bold, color: ink }
   );
+  let nextPayLineY = payY - 14;
   if (hasSkonto) {
     const skontoPctFormatted = (Math.round(input.skontoPercent! * 100) / 100).toFixed(2);
     const { discountMinor, payableWithSkontoMinor } = computeSkontoAmounts(
@@ -405,10 +424,23 @@ export async function buildZugferdHybridPdf(
       : `Early-payment discount (BR-DE-18): ${skontoPctFormatted}% within ${Math.trunc(input.skontoDays!)} days (-${formatMinorDecimal(discountMinor)} ${currency} -> ${formatMinorDecimal(payableWithSkontoMinor)} ${currency})`;
     page.drawText(toWinAnsiSafe(skontoLine), {
       x: left,
-      y: payY - 14,
+      y: nextPayLineY,
       size: 8.5,
       font,
       color: accent,
+    });
+    nextPayLineY -= 14;
+  }
+  if (hasTaxNotice) {
+    const noticeLines = wrapTextLines(taxNoticeText, font, 8.2, right - left, 2);
+    noticeLines.forEach((nl, idx) => {
+      page.drawText(nl, {
+        x: left,
+        y: nextPayLineY - idx * 10.5,
+        size: 8.2,
+        font: idx === 0 ? bold : font,
+        color: accent,
+      });
     });
   }
 

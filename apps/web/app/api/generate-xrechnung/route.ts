@@ -3,12 +3,18 @@ import {
   buildXRechnungCiiXml,
   buildZugferdHybridPdf,
   inspectEn16931Invoice,
+  signVerificationReceipt,
   validateXRechnungInput,
   XRechnungValidationError,
   type VerificationBrand,
   type XRechnungPoFlipInput,
 } from '@openpo/einvoice';
-import { detectBrandFromHost, getHeaderHost } from '../../_lib/brand';
+import {
+  detectBrandFromHost,
+  getHeaderHost,
+  getIssuerBaseUrlForBrand,
+  getReceiptSigningKeyPem,
+} from '../../_lib/brand';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -67,11 +73,13 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const brand: VerificationBrand =
+      body.brand === 'openbeleg' || body.brand === 'openpo'
+        ? body.brand
+        : detectBrandFromHost(getHeaderHost(req.headers));
+    const issuerBaseUrl = getIssuerBaseUrlForBrand(brand);
+
     if (body.format === 'zugferd_pdf') {
-      const brand: VerificationBrand =
-        body.brand === 'openbeleg' || body.brand === 'openpo'
-          ? body.brand
-          : detectBrandFromHost(getHeaderHost(req.headers));
       const hybrid = await buildZugferdHybridPdf(body, {
         locale: body.locale === 'en' ? 'en' : 'de',
         brand,
@@ -98,9 +106,16 @@ export async function POST(req: NextRequest) {
       }
     );
 
+    const signingKeyPem = getReceiptSigningKeyPem();
+    const receipt = signingKeyPem
+      ? signVerificationReceipt(inspection, signingKeyPem, { brand, issuerBaseUrl })
+      : null;
+
     return NextResponse.json(
       {
         ok: true,
+        brand,
+        taxRegime: built.taxRegime,
         filename: built.filename,
         invoiceTypeCode: built.invoiceTypeCode,
         xml: built.xml,
@@ -118,6 +133,7 @@ export async function POST(req: NextRequest) {
           duePayableFormatted: built.totals.duePayableFormatted,
         },
         inspection,
+        ...(receipt ? { receipt, jwksUrl: `${issuerBaseUrl}/.well-known/openbeleg-jwks.json` } : {}),
       },
       { status: 200, headers: { 'cache-control': 'no-store' } }
     );

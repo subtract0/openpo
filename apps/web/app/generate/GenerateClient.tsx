@@ -13,8 +13,28 @@ interface FieldIssue {
   messageDe: string;
 }
 
+interface GeneratedReceipt {
+  schema: string;
+  brand: 'openbeleg' | 'openpo';
+  issuer: string;
+  receiptId: string;
+  issuedAt: string;
+  document: {
+    fileSha256: string;
+    embeddedXmlSha256?: string | null;
+  };
+  signature: {
+    alg: string;
+    kid: string;
+    sig: string;
+  };
+  [key: string]: unknown;
+}
+
 interface GeneratedResponse {
   ok: true;
+  brand?: 'openbeleg' | 'openpo';
+  taxRegime?: 'standard' | 'kleinunternehmer' | 'reverse_charge';
   filename: string;
   invoiceTypeCode: '380' | '381' | '384';
   xml: string;
@@ -32,6 +52,8 @@ interface GeneratedResponse {
     sourceFormat: string;
     checks: Array<{ code: string; title: string; status: string; detail: string }>;
   };
+  receipt?: GeneratedReceipt;
+  jwksUrl?: string;
 }
 
 interface LineItemDraft {
@@ -42,9 +64,14 @@ interface LineItemDraft {
   uomCode: 'C62' | 'HUR' | 'DAY';
 }
 
+type TaxRegimeValue = 'standard' | 'kleinunternehmer' | 'reverse_charge';
+type PresetKey = 'standard' | 'prepaid' | 'kleinunternehmer' | 'reverseCharge' | 'credit' | 'correction';
+
 interface FormState {
   invoiceNumber: string;
   docType: '380' | '381' | '384';
+  taxRegime: TaxRegimeValue;
+  vatExemptionReason: string;
   creditNoteFor: string;
   issueDateIso: string;
   paymentTermsDays: string;
@@ -56,6 +83,7 @@ interface FormState {
   prepaidEur: string;
   sellerName: string;
   sellerVatId: string;
+  sellerTaxNumber: string;
   sellerIban: string;
   sellerContactName: string;
   sellerContactPhone: string;
@@ -65,6 +93,7 @@ interface FormState {
   sellerCity: string;
   sellerCountry: string;
   buyerName: string;
+  buyerVatId: string;
   buyerEmail: string;
   buyerStreet: string;
   buyerPostalCode: string;
@@ -75,10 +104,12 @@ interface FormState {
 
 const SELLER_STORAGE_KEY = 'openpo_saved_seller_profile_v1';
 
-const PRESETS: Record<'standard' | 'prepaid' | 'credit' | 'correction', FormState> = {
+const PRESETS: Record<PresetKey, FormState> = {
   standard: {
     invoiceNumber: 'MUSTER-001',
     docType: '380',
+    taxRegime: 'standard',
+    vatExemptionReason: '',
     creditNoteFor: '',
     issueDateIso: '2027-01-15',
     paymentTermsDays: '30',
@@ -90,6 +121,7 @@ const PRESETS: Record<'standard' | 'prepaid' | 'credit' | 'correction', FormStat
     prepaidEur: '0.00',
     sellerName: 'Müller & Söhne GmbH & Co. KG',
     sellerVatId: 'DE298765432',
+    sellerTaxNumber: '',
     sellerIban: 'DE89370400440532013000',
     sellerContactName: 'Buchhaltung',
     sellerContactPhone: '+49 30 000000',
@@ -99,6 +131,7 @@ const PRESETS: Record<'standard' | 'prepaid' | 'credit' | 'correction', FormStat
     sellerCity: 'Berlin',
     sellerCountry: 'DE',
     buyerName: 'Nordlicht Handel GmbH',
+    buyerVatId: '',
     buyerEmail: 'einkauf@example.test',
     buyerStreet: 'Friedrichstr. 100',
     buyerPostalCode: '10117',
@@ -117,6 +150,8 @@ const PRESETS: Record<'standard' | 'prepaid' | 'credit' | 'correction', FormStat
   prepaid: {
     invoiceNumber: 'MUSTER-002',
     docType: '380',
+    taxRegime: 'standard',
+    vatExemptionReason: '',
     creditNoteFor: '',
     issueDateIso: '2027-01-18',
     paymentTermsDays: '14',
@@ -128,6 +163,7 @@ const PRESETS: Record<'standard' | 'prepaid' | 'credit' | 'correction', FormStat
     prepaidEur: '100.00',
     sellerName: 'Müller & Söhne GmbH & Co. KG',
     sellerVatId: 'DE298765432',
+    sellerTaxNumber: '',
     sellerIban: 'DE89370400440532013000',
     sellerContactName: 'Buchhaltung',
     sellerContactPhone: '+49 30 000000',
@@ -137,6 +173,7 @@ const PRESETS: Record<'standard' | 'prepaid' | 'credit' | 'correction', FormStat
     sellerCity: 'Berlin',
     sellerCountry: 'DE',
     buyerName: 'Nordlicht Handel GmbH',
+    buyerVatId: '',
     buyerEmail: 'einkauf@example.test',
     buyerStreet: 'Friedrichstr. 100',
     buyerPostalCode: '10117',
@@ -152,9 +189,95 @@ const PRESETS: Record<'standard' | 'prepaid' | 'credit' | 'correction', FormStat
       },
     ],
   },
+  kleinunternehmer: {
+    invoiceNumber: 'KU-2027-001',
+    docType: '380',
+    taxRegime: 'kleinunternehmer',
+    vatExemptionReason: '',
+    creditNoteFor: '',
+    issueDateIso: '2027-01-19',
+    paymentTermsDays: '14',
+    skontoDays: '',
+    skontoPercent: '',
+    poNumber: '',
+    buyerReference: 'KUNDEN-REF-01',
+    currency: 'EUR',
+    prepaidEur: '0.00',
+    sellerName: 'Studio Beispiel Design (Einzelunternehmen)',
+    sellerVatId: '',
+    sellerTaxNumber: '12/345/67890',
+    sellerIban: 'DE89370400440532013000',
+    sellerContactName: 'Alex Beispiel',
+    sellerContactPhone: '+49 30 000001',
+    sellerEmail: 'studio@example.test',
+    sellerStreet: 'Atelierstr. 8',
+    sellerPostalCode: '10115',
+    sellerCity: 'Berlin',
+    sellerCountry: 'DE',
+    buyerName: 'Nordlicht Handel GmbH',
+    buyerVatId: '',
+    buyerEmail: 'einkauf@example.test',
+    buyerStreet: 'Friedrichstr. 100',
+    buyerPostalCode: '10117',
+    buyerCity: 'Berlin',
+    buyerCountry: 'DE',
+    lines: [
+      {
+        description: 'Konzeption & Gestaltung (Kleinunternehmer nach § 19 UStG)',
+        qty: '5',
+        unitPriceEur: '95.00',
+        vatPct: '0',
+        uomCode: 'HUR',
+      },
+    ],
+  },
+  reverseCharge: {
+    invoiceNumber: 'RC-2027-001',
+    docType: '380',
+    taxRegime: 'reverse_charge',
+    vatExemptionReason: '',
+    creditNoteFor: '',
+    issueDateIso: '2027-01-19',
+    paymentTermsDays: '30',
+    skontoDays: '',
+    skontoPercent: '',
+    poNumber: 'PO-EU-2027-09',
+    buyerReference: 'PO-EU-2027-09',
+    currency: 'EUR',
+    prepaidEur: '0.00',
+    sellerName: 'Müller & Söhne GmbH & Co. KG',
+    sellerVatId: 'DE298765432',
+    sellerTaxNumber: '',
+    sellerIban: 'DE89370400440532013000',
+    sellerContactName: 'Buchhaltung',
+    sellerContactPhone: '+49 30 000000',
+    sellerEmail: 'rechnung@example.test',
+    sellerStreet: 'Musterweg 1',
+    sellerPostalCode: '10115',
+    sellerCity: 'Berlin',
+    sellerCountry: 'DE',
+    buyerName: 'Alpenwerk Handel GmbH',
+    buyerVatId: 'ATU12345678',
+    buyerEmail: 'ap@alpenwerk.example',
+    buyerStreet: 'Ringstr. 14',
+    buyerPostalCode: '1010',
+    buyerCity: 'Wien',
+    buyerCountry: 'AT',
+    lines: [
+      {
+        description: 'IT-Beratung EU B2B (Reverse Charge § 13b UStG / VATEX-EU-AE)',
+        qty: '1',
+        unitPriceEur: '1200.00',
+        vatPct: '0',
+        uomCode: 'DAY',
+      },
+    ],
+  },
   credit: {
     invoiceNumber: 'GS-001',
     docType: '381',
+    taxRegime: 'standard',
+    vatExemptionReason: '',
     creditNoteFor: 'MUSTER-001',
     issueDateIso: '2027-01-20',
     paymentTermsDays: '14',
@@ -166,6 +289,7 @@ const PRESETS: Record<'standard' | 'prepaid' | 'credit' | 'correction', FormStat
     prepaidEur: '0.00',
     sellerName: 'Müller & Söhne GmbH & Co. KG',
     sellerVatId: 'DE298765432',
+    sellerTaxNumber: '',
     sellerIban: 'DE89370400440532013000',
     sellerContactName: 'Buchhaltung',
     sellerContactPhone: '+49 30 000000',
@@ -175,6 +299,7 @@ const PRESETS: Record<'standard' | 'prepaid' | 'credit' | 'correction', FormStat
     sellerCity: 'Berlin',
     sellerCountry: 'DE',
     buyerName: 'Nordlicht Handel GmbH',
+    buyerVatId: '',
     buyerEmail: 'einkauf@example.test',
     buyerStreet: 'Friedrichstr. 100',
     buyerPostalCode: '10117',
@@ -193,6 +318,8 @@ const PRESETS: Record<'standard' | 'prepaid' | 'credit' | 'correction', FormStat
   correction: {
     invoiceNumber: 'KORR-001',
     docType: '384',
+    taxRegime: 'standard',
+    vatExemptionReason: '',
     creditNoteFor: 'MUSTER-001',
     issueDateIso: '2027-01-22',
     paymentTermsDays: '14',
@@ -204,6 +331,7 @@ const PRESETS: Record<'standard' | 'prepaid' | 'credit' | 'correction', FormStat
     prepaidEur: '0.00',
     sellerName: 'Müller & Söhne GmbH & Co. KG',
     sellerVatId: 'DE298765432',
+    sellerTaxNumber: '',
     sellerIban: 'DE89370400440532013000',
     sellerContactName: 'Buchhaltung',
     sellerContactPhone: '+49 30 000000',
@@ -213,6 +341,7 @@ const PRESETS: Record<'standard' | 'prepaid' | 'credit' | 'correction', FormStat
     sellerCity: 'Berlin',
     sellerCountry: 'DE',
     buyerName: 'Nordlicht Handel GmbH',
+    buyerVatId: '',
     buyerEmail: 'einkauf@example.test',
     buyerStreet: 'Friedrichstr. 100',
     buyerPostalCode: '10117',
@@ -247,6 +376,7 @@ export function GenerateClient({ initialBrand }: { initialBrand: 'openbeleg' | '
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [result, setResult] = useState<GeneratedResponse | null>(null);
   const [copied, setCopied] = useState(false);
+  const [pdfReportBusy, setPdfReportBusy] = useState(false);
   const [sellerSavedNotice, setSellerSavedNotice] = useState<string | null>(null);
   const [hasSavedSeller, setHasSavedSeller] = useState(false);
 
@@ -268,7 +398,8 @@ export function GenerateClient({ initialBrand }: { initialBrand: 'openbeleg' | '
           setForm((prev) => ({
             ...prev,
             ...(saved.sellerName ? { sellerName: saved.sellerName } : {}),
-            ...(saved.sellerVatId ? { sellerVatId: saved.sellerVatId } : {}),
+            ...(saved.sellerVatId !== undefined ? { sellerVatId: saved.sellerVatId } : {}),
+            ...(saved.sellerTaxNumber !== undefined ? { sellerTaxNumber: saved.sellerTaxNumber } : {}),
             ...(saved.sellerIban ? { sellerIban: saved.sellerIban } : {}),
             ...(saved.sellerContactName ? { sellerContactName: saved.sellerContactName } : {}),
             ...(saved.sellerContactPhone ? { sellerContactPhone: saved.sellerContactPhone } : {}),
@@ -302,12 +433,34 @@ export function GenerateClient({ initialBrand }: { initialBrand: 'openbeleg' | '
     }));
   }
 
+  function handleTaxRegimeChange(next: TaxRegimeValue) {
+    setForm((prev) => ({
+      ...prev,
+      taxRegime: next,
+      lines: prev.lines.map((line) => ({
+        ...line,
+        vatPct:
+          next === 'standard'
+            ? line.vatPct === '0' && prev.taxRegime !== 'standard'
+              ? '19'
+              : line.vatPct
+            : '0',
+      })),
+    }));
+  }
+
   function addLine() {
     setForm((prev) => ({
       ...prev,
       lines: [
         ...prev.lines,
-        { description: '', qty: '1', unitPriceEur: '0.00', vatPct: '19', uomCode: 'C62' },
+        {
+          description: '',
+          qty: '1',
+          unitPriceEur: '0.00',
+          vatPct: prev.taxRegime === 'standard' ? '19' : '0',
+          uomCode: 'C62',
+        },
       ],
     }));
   }
@@ -324,6 +477,7 @@ export function GenerateClient({ initialBrand }: { initialBrand: 'openbeleg' | '
     const profile = {
       sellerName: form.sellerName,
       sellerVatId: form.sellerVatId,
+      sellerTaxNumber: form.sellerTaxNumber,
       sellerIban: form.sellerIban,
       sellerContactName: form.sellerContactName,
       sellerContactPhone: form.sellerContactPhone,
@@ -353,6 +507,8 @@ export function GenerateClient({ initialBrand }: { initialBrand: 'openbeleg' | '
     return {
       invoiceNumber: state.invoiceNumber,
       documentType: state.docType,
+      taxRegime: state.taxRegime,
+      vatExemptionReason: state.vatExemptionReason.trim() || undefined,
       issueDateIso: state.issueDateIso,
       paymentTermsDays: Number(state.paymentTermsDays) || 30,
       ...(rawSkontoDays || rawSkontoPct
@@ -367,7 +523,8 @@ export function GenerateClient({ initialBrand }: { initialBrand: 'openbeleg' | '
       prepaidMinor: state.docType === '381' ? '0' : decimalToScaledString(state.prepaidEur || '0', 2),
       precedingInvoiceNumber: state.docType === '381' || state.docType === '384' ? state.creditNoteFor : undefined,
       sellerName: state.sellerName,
-      sellerVatId: state.sellerVatId,
+      sellerVatId: state.sellerVatId.trim() || undefined,
+      sellerTaxNumber: state.sellerTaxNumber.trim() || undefined,
       sellerIban: state.sellerIban,
       sellerContactName: state.sellerContactName,
       sellerContactPhone: state.sellerContactPhone,
@@ -379,6 +536,7 @@ export function GenerateClient({ initialBrand }: { initialBrand: 'openbeleg' | '
         countryCode: state.sellerCountry,
       },
       buyerName: state.buyerName,
+      buyerVatId: state.buyerVatId.trim() || undefined,
       buyerEmail: state.buyerEmail,
       buyerAddress: {
         street: state.buyerStreet,
@@ -426,10 +584,56 @@ export function GenerateClient({ initialBrand }: { initialBrand: 'openbeleg' | '
     }
   }
 
-  function handlePreset(kind: 'standard' | 'prepaid' | 'credit' | 'correction') {
+  function handlePreset(kind: PresetKey) {
     const next = PRESETS[kind];
     setForm(next);
     void submitForm(next);
+  }
+
+  function downloadReceiptJson() {
+    if (!result?.receipt) return;
+    const blob = new Blob([JSON.stringify(result.receipt, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${result.receipt.receiptId}-receipt.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function downloadVerificationReportPdf() {
+    if (!result?.receipt) return;
+    setPdfReportBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await fetch('/api/receipt-pdf', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          receipt: result.receipt,
+          checks: result.inspection.checks,
+          locale,
+        }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setErrorMsg(data.reason || data.error || 'RECEIPT_PDF_FAILED');
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${result.receipt.receiptId}-pruefbericht.pdf`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Network error');
+    } finally {
+      setPdfReportBusy(false);
+    }
   }
 
   async function downloadZugferdPdf() {
@@ -545,7 +749,7 @@ export function GenerateClient({ initialBrand }: { initialBrand: 'openbeleg' | '
               {de ? 'Fiktive Musterdaten · sofort herunterladbar' : 'Fictional sample records · instant XML download'}
             </span>
           </div>
-          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             <button
               type="button"
               disabled={loading}
@@ -556,7 +760,7 @@ export function GenerateClient({ initialBrand }: { initialBrand: 'openbeleg' | '
                 {de ? 'Standardrechnung (380)' : 'Standard invoice (380)'}
               </div>
               <div className="mt-1 text-xs text-neutral-600">
-                {de ? 'MUSTER-001 · 100,00 € netto · 119,00 € offen' : 'MUSTER-001 · €100.00 net · €119.00 due'}
+                {de ? 'MUSTER-001 · 19 % USt · Skonto BR-DE-18' : 'MUSTER-001 · 19% VAT · BR-DE-18 Skonto'}
               </div>
             </button>
             <button
@@ -570,6 +774,32 @@ export function GenerateClient({ initialBrand }: { initialBrand: 'openbeleg' | '
               </div>
               <div className="mt-1 text-xs text-neutral-600">
                 {de ? 'MUSTER-002 · 119 € brutto − 100 € bezahlt = 19 € offen' : 'MUSTER-002 · €119 gross − €100 paid = €19 due'}
+              </div>
+            </button>
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => handlePreset('kleinunternehmer')}
+              className="rounded-lg border border-emerald-200 bg-emerald-50/50 p-4 text-left transition hover:border-emerald-800 hover:bg-white"
+            >
+              <div className="text-sm font-semibold text-emerald-950">
+                {de ? 'Kleinunternehmer (§ 19 UStG)' : 'Small business (§ 19 UStG · Cat. E)'}
+              </div>
+              <div className="mt-1 text-xs text-emerald-900/80">
+                {de ? 'KU-2027-001 · 0 % USt (Kat. E) · Steuernr. BT-32' : 'KU-2027-001 · 0% VAT (Cat. E) · Tax No. BT-32'}
+              </div>
+            </button>
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => handlePreset('reverseCharge')}
+              className="rounded-lg border border-emerald-200 bg-emerald-50/50 p-4 text-left transition hover:border-emerald-800 hover:bg-white"
+            >
+              <div className="text-sm font-semibold text-emerald-950">
+                {de ? 'Reverse Charge (§ 13b UStG)' : 'Reverse Charge (§ 13b UStG · AE)'}
+              </div>
+              <div className="mt-1 text-xs text-emerald-900/80">
+                {de ? 'RC-2027-001 · EU B2B · VATEX-EU-AE + BT-48' : 'RC-2027-001 · EU B2B · VATEX-EU-AE + BT-48'}
               </div>
             </button>
             <button
@@ -674,10 +904,49 @@ export function GenerateClient({ initialBrand }: { initialBrand: 'openbeleg' | '
             </div>
             <p className="text-xs text-emerald-900/80">
               {de
-                ? 'Direkt über den OpenPO-Eingangsparser rückgeprüft (Syntax, Adresspflichtfelder und BigInt-Summen). Für verbindliche Freigaben zusätzlich mit dem offiziellen KoSIT-Validator und im Empfängersystem testen.'
-                : 'Round-trip verified by OpenPO parser (syntax, mandatory postal fields, and exact BigInt math). Run the official KoSIT validator and receiver import test before production use.'}
+                ? `Direkt über den ${brandName}-Eingangsparser rückgeprüft (Syntax, Adresspflichtfelder und BigInt-Summen). Für verbindliche B2G-Freigaben zusätzlich mit dem offiziellen KoSIT-Validator und im Empfängersystem testen.`
+                : `Round-trip verified by ${brandName} parser (syntax, mandatory postal fields, and exact BigInt math). Run the official KoSIT validator and receiver import test before formal B2G submissions.`}
             </p>
-            {result.xmlSha256 && (
+            {result.receipt && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300/80 bg-white px-4 py-3 text-xs">
+                <div className="space-y-0.5">
+                  <div className="font-mono text-[11px] font-bold uppercase text-emerald-900">
+                    {de ? 'Signierter Ed25519-Prüfnachweis' : 'Signed Ed25519 Verification Receipt'} ·{' '}
+                    {result.receipt.receiptId}
+                  </div>
+                  <div className="font-mono text-[11px] text-neutral-600">
+                    Key ID: {result.receipt.signature.kid} · XML SHA-256:{' '}
+                    <strong>{(result.xmlSha256 ?? '').slice(0, 16)}…</strong>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={pdfReportBusy}
+                    onClick={downloadVerificationReportPdf}
+                    className="rounded-md bg-emerald-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-60"
+                  >
+                    {pdfReportBusy
+                      ? de ? 'Erzeuge PDF…' : 'Rendering PDF…'
+                      : de ? 'PDF-Prüfbericht mit QR-Code ↓' : 'PDF Report with QR Code ↓'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={downloadReceiptJson}
+                    className="rounded-md border border-emerald-800/30 bg-emerald-50 px-3 py-1.5 font-mono text-xs font-semibold text-emerald-900 hover:bg-emerald-100"
+                  >
+                    {de ? 'Prüfnachweis (.json) ↓' : 'Receipt (.json) ↓'}
+                  </button>
+                  <a
+                    href={`/verify?lang=${locale}&sha256=${(result.xmlSha256 ?? '').slice(0, 16)}&receipt=${encodeURIComponent(result.receipt.receiptId)}`}
+                    className="font-semibold text-emerald-800 underline"
+                  >
+                    {de ? 'Auf /verify öffnen →' : 'Open on /verify →'}
+                  </a>
+                </div>
+              </div>
+            )}
+            {!result.receipt && result.xmlSha256 && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-white/80 px-3 py-2 text-xs">
                 <span className="font-mono text-[11px] text-neutral-700">
                   XML SHA-256: <strong>{result.xmlSha256.slice(0, 16)}…</strong>
@@ -707,7 +976,7 @@ export function GenerateClient({ initialBrand }: { initialBrand: 'openbeleg' | '
             {de ? 'Rechnungsdaten anpassen' : 'Edit invoice fields'}
           </h2>
 
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
             <label className="block space-y-1">
               <span className="text-xs font-medium text-neutral-700">{de ? 'Rechnungsnummer (BT-1)' : 'Invoice # (BT-1)'}</span>
               <input value={form.invoiceNumber} onChange={(e) => updateField('invoiceNumber', e.target.value)} className="w-full rounded-md border border-neutral-300 px-3 py-2 font-mono text-xs" />
@@ -718,6 +987,18 @@ export function GenerateClient({ initialBrand }: { initialBrand: 'openbeleg' | '
                 <option value="380">{de ? '380 · Rechnung' : '380 · Commercial invoice'}</option>
                 <option value="381">{de ? '381 · Gutschrift' : '381 · Credit note'}</option>
                 <option value="384">{de ? '384 · Rechnungskorrektur' : '384 · Corrected invoice'}</option>
+              </select>
+            </label>
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-neutral-700">{de ? 'Steuerregelung (BT-118)' : 'Tax regime (BT-118)'}</span>
+              <select
+                value={form.taxRegime}
+                onChange={(e) => handleTaxRegimeChange(e.target.value as TaxRegimeValue)}
+                className="w-full rounded-md border border-neutral-300 bg-white px-3 py-2 text-xs"
+              >
+                <option value="standard">{de ? 'Regelbesteuerung (19 % / 7 %)' : 'Standard VAT (S / Z)'}</option>
+                <option value="kleinunternehmer">{de ? 'Kleinunternehmer (§ 19 UStG · Kat. E)' : 'Small business (§ 19 UStG · Cat. E)'}</option>
+                <option value="reverse_charge">{de ? 'Reverse Charge (§ 13b UStG · Kat. AE)' : 'Reverse Charge (§ 13b UStG · Cat. AE)'}</option>
               </select>
             </label>
             <label className="block space-y-1">
@@ -791,9 +1072,10 @@ export function GenerateClient({ initialBrand }: { initialBrand: 'openbeleg' | '
               )}
               <input value={form.sellerName} onChange={(e) => updateField('sellerName', e.target.value)} placeholder={de ? 'Firmenname' : 'Company name'} className="w-full rounded-md border border-neutral-300 px-3 py-2 text-xs" />
               <div className="grid grid-cols-2 gap-2">
-                <input value={form.sellerVatId} onChange={(e) => updateField('sellerVatId', e.target.value)} placeholder="USt-IdNr. (DE…)" className="rounded-md border border-neutral-300 px-3 py-2 font-mono text-xs" />
-                <input value={form.sellerIban} onChange={(e) => updateField('sellerIban', e.target.value)} placeholder="IBAN" className="rounded-md border border-neutral-300 px-3 py-2 font-mono text-xs" />
+                <input value={form.sellerVatId} onChange={(e) => updateField('sellerVatId', e.target.value)} placeholder={de ? 'USt-IdNr. (BT-31, DE…)' : 'VAT ID (BT-31, DE…)'} className="rounded-md border border-neutral-300 px-3 py-2 font-mono text-xs" />
+                <input value={form.sellerTaxNumber} onChange={(e) => updateField('sellerTaxNumber', e.target.value)} placeholder={de ? 'Steuernr. (BT-32, § 19 UStG)' : 'Tax No. (BT-32, opt.)'} className="rounded-md border border-neutral-300 px-3 py-2 font-mono text-xs" />
               </div>
+              <input value={form.sellerIban} onChange={(e) => updateField('sellerIban', e.target.value)} placeholder="IBAN (BT-84)" className="w-full rounded-md border border-neutral-300 px-3 py-2 font-mono text-xs" />
               <div className="grid grid-cols-2 gap-2">
                 <input value={form.sellerContactName} onChange={(e) => updateField('sellerContactName', e.target.value)} placeholder={de ? 'Kontaktname' : 'Contact name'} className="rounded-md border border-neutral-300 px-3 py-2 text-xs" />
                 <input value={form.sellerContactPhone} onChange={(e) => updateField('sellerContactPhone', e.target.value)} placeholder={de ? 'Telefon' : 'Phone'} className="rounded-md border border-neutral-300 px-3 py-2 font-mono text-xs" />
@@ -812,7 +1094,10 @@ export function GenerateClient({ initialBrand }: { initialBrand: 'openbeleg' | '
                 {de ? 'Käufer (BG-7)' : 'Buyer (BG-7)'}
               </h3>
               <input value={form.buyerName} onChange={(e) => updateField('buyerName', e.target.value)} placeholder={de ? 'Firmenname' : 'Company name'} className="w-full rounded-md border border-neutral-300 px-3 py-2 text-xs" />
-              <input value={form.buyerEmail} onChange={(e) => updateField('buyerEmail', e.target.value)} placeholder="E-Mail (BT-49)" className="w-full rounded-md border border-neutral-300 px-3 py-2 font-mono text-xs" />
+              <div className="grid grid-cols-2 gap-2">
+                <input value={form.buyerEmail} onChange={(e) => updateField('buyerEmail', e.target.value)} placeholder="E-Mail (BT-49)" className="rounded-md border border-neutral-300 px-3 py-2 font-mono text-xs" />
+                <input value={form.buyerVatId} onChange={(e) => updateField('buyerVatId', e.target.value)} placeholder={de ? 'Käufer USt-IdNr. (BT-48, § 13b)' : 'Buyer VAT ID (BT-48, opt.)'} className="rounded-md border border-neutral-300 px-3 py-2 font-mono text-xs" />
+              </div>
               <input value={form.buyerStreet} onChange={(e) => updateField('buyerStreet', e.target.value)} placeholder={de ? 'Straße' : 'Street'} className="w-full rounded-md border border-neutral-300 px-3 py-2 text-xs" />
               <div className="grid grid-cols-3 gap-2">
                 <input value={form.buyerPostalCode} onChange={(e) => updateField('buyerPostalCode', e.target.value)} placeholder="PLZ" className="rounded-md border border-neutral-300 px-3 py-2 font-mono text-xs" />

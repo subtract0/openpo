@@ -52,7 +52,11 @@ export default async function DocsPage({
             öffentlichen Schlüssel (<a href="/.well-known/openbeleg-jwks.json">/.well-known/openbeleg-jwks.json</a>):
           </p>
           <pre>
-            <code>{`node packages/einvoice/dist/cli.js verify-receipt pruefbericht.pdf --online`}</code>
+            <code>{`# Prüfnachweis oder Prüfbericht-PDF lokal verifizieren (gepinnter JWKS-Schlüssel)
+node packages/einvoice/dist/cli.js verify-receipt pruefbericht.pdf --online
+
+# Signiertes receipt.json lokal prüfen & als A4-PDF-Prüfbericht rendern
+node packages/einvoice/dist/cli.js render-report receipt.json --out pruefbericht.pdf --online`}</code>
           </pre>
         </section>
 
@@ -175,7 +179,11 @@ node packages/mcp-cli/dist/index.js --public`}</code>
           via CLI against <a href="/.well-known/openbeleg-jwks.json">/.well-known/openbeleg-jwks.json</a>:
         </p>
         <pre>
-          <code>{`node packages/einvoice/dist/cli.js verify-receipt pruefbericht.pdf --online`}</code>
+          <code>{`# Verify a receipt or Prüfbericht PDF locally (pinned official JWKS)
+node packages/einvoice/dist/cli.js verify-receipt pruefbericht.pdf --online
+
+# Verify a signed receipt.json and render a printable A4 QR PDF report locally
+node packages/einvoice/dist/cli.js render-report receipt.json --out pruefbericht.pdf --online`}</code>
         </pre>
       </section>
 

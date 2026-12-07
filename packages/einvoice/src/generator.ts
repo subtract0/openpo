@@ -24,9 +24,19 @@ export interface XRechnungPostalAddress {
 
 export type OutgoingDocumentType = '380' | '381' | '384';
 
+export type OutgoingTaxRegime = 'standard' | 'kleinunternehmer' | 'reverse_charge';
+
+export const DEFAULT_KLEINUNTERNEHMER_REASON =
+  'Kein Ausweis von Umsatzsteuer, da Kleinunternehmer gemäß § 19 UStG.';
+
+export const DEFAULT_REVERSE_CHARGE_REASON =
+  'Steuerschuldnerschaft des Leistungsempfängers gemäß § 13b UStG (Reverse Charge).';
+
 export interface XRechnungPoFlipInput {
   invoiceNumber: string; // BT-1
   documentType?: OutgoingDocumentType; // 380 = Invoice, 381 = Credit Note, 384 = Corrected Invoice (Rechnungskorrektur)
+  taxRegime?: OutgoingTaxRegime; // standard (S/Z), kleinunternehmer (§ 19 UStG, Category E), reverse_charge (§ 13b UStG, Category AE)
+  vatExemptionReason?: string; // Optional custom BT-120 exemption reason for kleinunternehmer / reverse_charge
   prepaidMinor?: string | bigint; // BT-113, in minor units of the invoice currency
   creditNoteFor?: string; // Shorthand: issue a type 381 credit note referencing this original invoice (BT-25)
   precedingInvoiceNumber?: string; // BT-25 preceding invoice reference (required for 381 & 384)
@@ -38,11 +48,13 @@ export interface XRechnungPoFlipInput {
   skontoPercent?: number; // Optional early-payment discount % (e.g. 2 or 2.5, XRechnung BR-DE-18)
   poNumber?: string; // BT-13 (optional when buyerReference is provided)
   buyerName: string;
+  buyerVatId?: string; // BT-48 buyer VAT ID (required for reverse_charge / BR-AE-02)
   buyerReference?: string; // BT-10 (Leitweg-ID, cost center, or PO fallback)
   buyerEmail?: string; // BT-49 electronic address
   buyerAddress?: XRechnungPostalAddress; // BG-8 (BR-10 / BR-11)
   sellerName: string;
-  sellerVatId: string;
+  sellerVatId?: string; // BT-31 seller VAT ID (schemeID="VA", required when VAT > 0% or reverse_charge)
+  sellerTaxNumber?: string; // BT-32 seller tax registration / Steuernummer (schemeID="FC", valid alternative for Kleinunternehmer per BR-DE-16)
   sellerIban: string;
   sellerEmail?: string; // BT-34 electronic address & BR-DE-2 contact email
   sellerContactName?: string; // BR-DE-2 contact name
@@ -80,6 +92,7 @@ export interface XRechnungPoFlipResult {
   xml: string;
   filename: string;
   invoiceTypeCode: OutgoingDocumentType;
+  taxRegime: OutgoingTaxRegime;
   totals: {
     netMinor: bigint;
     vatMinor: bigint;
@@ -257,6 +270,20 @@ export function validateXRechnungInput(input: XRechnungPoFlipInput): XRechnungVa
   const currency = input.currency?.trim().toUpperCase() ?? '';
   const sellerIban = normalizeIbanCompact(input.sellerIban ?? '');
   const sellerVatId = (input.sellerVatId ?? '').replace(/\s+/g, '').toUpperCase();
+  const sellerTaxNumber = (input.sellerTaxNumber ?? '').trim();
+  const buyerVatId = (input.buyerVatId ?? '').replace(/\s+/g, '').toUpperCase();
+  const taxRegime: OutgoingTaxRegime = input.taxRegime ?? 'standard';
+
+  if (!['standard', 'kleinunternehmer', 'reverse_charge'].includes(taxRegime)) {
+    issues.push({
+      field: 'taxRegime',
+      code: 'UNSUPPORTED_TAX_REGIME',
+      btCode: 'BT-118',
+      rule: 'EN16931-VAT-CATEGORY',
+      message: 'Tax regime must be "standard", "kleinunternehmer" (§ 19 UStG), or "reverse_charge" (§ 13b UStG).',
+      messageDe: 'Steuerregelung muss „standard“, „kleinunternehmer“ (§ 19 UStG) oder „reverse_charge“ (§ 13b UStG) sein.',
+    });
+  }
 
   if (!invoiceNumber) {
     issues.push({
@@ -444,7 +471,8 @@ export function validateXRechnungInput(input: XRechnungPoFlipInput): XRechnungVa
           messageDe: `Position ${idx + 1}: Leistungsbeschreibung (BT-153) fehlt.`,
         });
       }
-      const vatBps = Math.round(line.vatRateBps ?? 1900);
+      const defaultVatBps = taxRegime === 'standard' ? 1900 : 0;
+      const vatBps = Math.round(line.vatRateBps ?? defaultVatBps);
       if (!Number.isFinite(vatBps) || vatBps < 0 || vatBps > 10000) {
         issues.push({
           field: `lines[${idx}].vatRateBps`,
@@ -453,6 +481,24 @@ export function validateXRechnungInput(input: XRechnungPoFlipInput): XRechnungVa
           rule: 'BR-S-05',
           message: `Line ${idx + 1}: VAT rate must be between 0% and 100%.`,
           messageDe: `Position ${idx + 1}: Steuersatz muss zwischen 0 % und 100 % liegen.`,
+        });
+      } else if (taxRegime === 'kleinunternehmer' && vatBps !== 0) {
+        issues.push({
+          field: `lines[${idx}].vatRateBps`,
+          code: `KLEINUNTERNEHMER_REQUIRES_ZERO_VAT:line=${idx + 1}`,
+          btCode: 'BT-152',
+          rule: 'BR-E-05',
+          message: `Line ${idx + 1}: Kleinunternehmer (§ 19 UStG, Category E) requires 0% VAT on every line.`,
+          messageDe: `Position ${idx + 1}: Bei Kleinunternehmer (§ 19 UStG, Kategorie E) muss der Steuersatz 0 % betragen.`,
+        });
+      } else if (taxRegime === 'reverse_charge' && vatBps !== 0) {
+        issues.push({
+          field: `lines[${idx}].vatRateBps`,
+          code: `REVERSE_CHARGE_REQUIRES_ZERO_VAT:line=${idx + 1}`,
+          btCode: 'BT-152',
+          rule: 'BR-AE-05',
+          message: `Line ${idx + 1}: Reverse Charge (§ 13b UStG, Category AE) requires 0% VAT on every line.`,
+          messageDe: `Position ${idx + 1}: Bei Reverse Charge (§ 13b UStG, Kategorie AE) muss der Steuersatz 0 % betragen.`,
         });
       } else if (vatBps > 0) {
         hasPositiveVat = true;
@@ -466,7 +512,39 @@ export function validateXRechnungInput(input: XRechnungPoFlipInput): XRechnungVa
     });
   }
 
-  if (hasPositiveVat && !sellerVatId) {
+  if (taxRegime === 'kleinunternehmer') {
+    if (!sellerVatId && !sellerTaxNumber) {
+      issues.push({
+        field: 'sellerTaxNumber',
+        code: 'MISSING_SELLER_TAX_IDENTIFIER',
+        btCode: 'BT-31 / BT-32',
+        rule: 'BR-DE-16',
+        message: 'Provide either seller tax number (BT-32, Steuernummer) or VAT ID (BT-31) for Kleinunternehmer (§ 19 UStG).',
+        messageDe: 'Für Kleinunternehmer (§ 19 UStG) bitte Steuernummer (BT-32) oder USt-IdNr. (BT-31) angeben.',
+      });
+    }
+  } else if (taxRegime === 'reverse_charge') {
+    if (!sellerVatId) {
+      issues.push({
+        field: 'sellerVatId',
+        code: 'MISSING_SELLER_VAT_ID',
+        btCode: 'BT-31',
+        rule: 'BR-AE-02',
+        message: 'Seller VAT ID (BT-31) is required for Reverse Charge (Category AE).',
+        messageDe: 'USt-IdNr. des Verkäufers (BT-31) ist bei Reverse Charge (§ 13b UStG) Pflicht.',
+      });
+    }
+    if (!buyerVatId) {
+      issues.push({
+        field: 'buyerVatId',
+        code: 'MISSING_BUYER_VAT_ID',
+        btCode: 'BT-48',
+        rule: 'BR-AE-02',
+        message: 'Buyer VAT ID (BT-48, e.g. ATU12345678 or DE123456789) is required for Reverse Charge (Category AE).',
+        messageDe: 'USt-IdNr. des Käufers (BT-48, z. B. ATU12345678 oder DE123456789) ist bei Reverse Charge Pflicht.',
+      });
+    }
+  } else if (hasPositiveVat && !sellerVatId) {
     issues.push({
       field: 'sellerVatId',
       code: 'MISSING_SELLER_VAT_ID',
@@ -618,8 +696,18 @@ export function buildXRechnungCiiXml(input: XRechnungPoFlipInput): XRechnungPoFl
 
   const invoiceNumber = input.invoiceNumber.trim();
   const poNumber = input.poNumber?.trim() ?? '';
-  const sellerVatId = input.sellerVatId.replace(/\s+/g, '').toUpperCase();
+  const taxRegime: OutgoingTaxRegime = input.taxRegime ?? 'standard';
+  const sellerVatId = (input.sellerVatId ?? '').replace(/\s+/g, '').toUpperCase();
+  const sellerTaxNumber = (input.sellerTaxNumber ?? '').trim();
+  const buyerVatId = (input.buyerVatId ?? '').replace(/\s+/g, '').toUpperCase();
   const sellerIban = normalizeIbanCompact(input.sellerIban);
+  const exemptionReason =
+    taxRegime === 'kleinunternehmer'
+      ? input.vatExemptionReason?.trim() || DEFAULT_KLEINUNTERNEHMER_REASON
+      : taxRegime === 'reverse_charge'
+        ? input.vatExemptionReason?.trim() || DEFAULT_REVERSE_CHARGE_REASON
+        : '';
+  const exemptionReasonCode = taxRegime === 'reverse_charge' ? 'VATEX-EU-AE' : '';
   const currency = input.currency.trim().toUpperCase() || 'EUR';
   const issueDateIso = input.issueDateIso ?? new Date().toISOString().slice(0, 10);
   const issueDate102 = toCiiDate102(issueDateIso);
@@ -643,8 +731,16 @@ export function buildXRechnungCiiXml(input: XRechnungPoFlipInput): XRechnungPoFl
       typeof line.unitPriceMinor === 'bigint' ? line.unitPriceMinor : BigInt(line.unitPriceMinor);
 
     const lineNetMinor = (qtyMicro * unitPriceMinor + 500_000n) / 1_000_000n;
-    const vatRateBps = Math.max(0, Math.min(10000, Math.round(line.vatRateBps ?? 1900)));
-    const vatCategory = vatRateBps === 0 ? 'Z' : 'S';
+    const defaultVatBps = taxRegime === 'standard' ? 1900 : 0;
+    const vatRateBps = Math.max(0, Math.min(10000, Math.round(line.vatRateBps ?? defaultVatBps)));
+    const vatCategory =
+      taxRegime === 'kleinunternehmer'
+        ? 'E'
+        : taxRegime === 'reverse_charge'
+          ? 'AE'
+          : vatRateBps === 0
+            ? 'Z'
+            : 'S';
 
     totalNetMinor += lineNetMinor;
     vatGroups.set(vatRateBps, (vatGroups.get(vatRateBps) ?? 0n) + lineNetMinor);
@@ -684,12 +780,27 @@ export function buildXRechnungCiiXml(input: XRechnungPoFlipInput): XRechnungPoFl
     .map(([bps, basisMinor]) => {
       const taxMinor = (basisMinor * BigInt(bps) + 5_000n) / 10_000n;
       totalVatMinor += taxMinor;
-      const cat = bps === 0 ? 'Z' : 'S';
+      const cat =
+        taxRegime === 'kleinunternehmer'
+          ? 'E'
+          : taxRegime === 'reverse_charge'
+            ? 'AE'
+            : bps === 0
+              ? 'Z'
+              : 'S';
+      // Exact UN/CEFACT CII D16B TradeTaxType xsd:sequence:
+      // CalculatedAmount -> TypeCode -> ExemptionReason -> BasisAmount -> CategoryCode -> ExemptionReasonCode -> RateApplicablePercent
+      const exemptionReasonXml = exemptionReason
+        ? `\n        <ram:ExemptionReason>${escapeXml(exemptionReason)}</ram:ExemptionReason>`
+        : '';
+      const exemptionCodeXml = exemptionReasonCode
+        ? `\n        <ram:ExemptionReasonCode>${escapeXml(exemptionReasonCode)}</ram:ExemptionReasonCode>`
+        : '';
       return `      <ram:ApplicableTradeTax>
         <ram:CalculatedAmount>${formatMinorDecimal(taxMinor)}</ram:CalculatedAmount>
-        <ram:TypeCode>VAT</ram:TypeCode>
+        <ram:TypeCode>VAT</ram:TypeCode>${exemptionReasonXml}
         <ram:BasisAmount>${formatMinorDecimal(basisMinor)}</ram:BasisAmount>
-        <ram:CategoryCode>${cat}</ram:CategoryCode>
+        <ram:CategoryCode>${cat}</ram:CategoryCode>${exemptionCodeXml}
         <ram:RateApplicablePercent>${formatVatPercent(bps)}</ram:RateApplicablePercent>
       </ram:ApplicableTradeTax>`;
     })
@@ -714,8 +825,16 @@ export function buildXRechnungCiiXml(input: XRechnungPoFlipInput): XRechnungPoFl
   const prepaidFormatted = formatMinorDecimal(prepaidMinor);
   const duePayableFormatted = formatMinorDecimal(duePayableMinor);
 
-  const vatRegistrationXml = sellerVatId
-    ? `\n        <ram:SpecifiedTaxRegistration><ram:ID schemeID="VA">${escapeXml(sellerVatId)}</ram:ID></ram:SpecifiedTaxRegistration>`
+  const sellerTaxRegistrationsXml = [
+    sellerTaxNumber
+      ? `\n        <ram:SpecifiedTaxRegistration><ram:ID schemeID="FC">${escapeXml(sellerTaxNumber)}</ram:ID></ram:SpecifiedTaxRegistration>`
+      : '',
+    sellerVatId
+      ? `\n        <ram:SpecifiedTaxRegistration><ram:ID schemeID="VA">${escapeXml(sellerVatId)}</ram:ID></ram:SpecifiedTaxRegistration>`
+      : '',
+  ].join('');
+  const buyerVatRegistrationXml = buyerVatId
+    ? `\n        <ram:SpecifiedTaxRegistration><ram:ID schemeID="VA">${escapeXml(buyerVatId)}</ram:ID></ram:SpecifiedTaxRegistration>`
     : '';
 
   const paymentTermsDescription =
@@ -755,12 +874,12 @@ ${lineXmlBlocks.join('\n')}
           <ram:EmailURIUniversalCommunication><ram:URIID>${escapeXml(sellerEmail)}</ram:URIID></ram:EmailURIUniversalCommunication>
         </ram:DefinedTradeContact>
         ${sellerAddressXml}
-        <ram:URIUniversalCommunication><ram:URIID schemeID="EM">${escapeXml(sellerEmail)}</ram:URIID></ram:URIUniversalCommunication>${vatRegistrationXml}
+        <ram:URIUniversalCommunication><ram:URIID schemeID="EM">${escapeXml(sellerEmail)}</ram:URIID></ram:URIUniversalCommunication>${sellerTaxRegistrationsXml}
       </ram:SellerTradeParty>
       <ram:BuyerTradeParty>
         <ram:Name>${escapeXml(input.buyerName.trim() || 'Buyer')}</ram:Name>
         ${buyerAddressXml}
-        <ram:URIUniversalCommunication><ram:URIID schemeID="EM">${escapeXml(buyerEmail)}</ram:URIID></ram:URIUniversalCommunication>
+        <ram:URIUniversalCommunication><ram:URIID schemeID="EM">${escapeXml(buyerEmail)}</ram:URIID></ram:URIUniversalCommunication>${buyerVatRegistrationXml}
       </ram:BuyerTradeParty>${headerPoXml}
     </ram:ApplicableHeaderTradeAgreement>
     <ram:ApplicableHeaderTradeDelivery>
@@ -796,6 +915,7 @@ ${taxSummaryXml}
     xml,
     filename: `${safeFileSlug}-xrechnung-3.0.xml`,
     invoiceTypeCode,
+    taxRegime,
     totals: {
       netMinor: totalNetMinor,
       vatMinor: totalVatMinor,

@@ -357,6 +357,127 @@ describe('Pass 26: Agent-Native Public OpenBeleg MCP & Authenticated MCP Parity'
     const badJson = JSON.parse(badResult.content[0].text) as { error: string; issues: Array<{ field: string }> };
     expect(badJson.error).toBe('XRECHNUNG_VALIDATION_FAILED');
     expect(badJson.issues.length).toBeGreaterThan(0);
+
+    // Kleinunternehmer (§ 19 UStG) via MCP using Steuernummer (no seller_vat_id)
+    const kuRes = await mcpRpc(router, '/v1/mcp/public', {
+      jsonrpc: '2.0',
+      id: 22,
+      method: 'tools/call',
+      params: {
+        name: 'einvoice_generate',
+        arguments: {
+          invoice_number: 'MCP-KU-2027-1',
+          tax_regime: 'kleinunternehmer',
+          currency: 'EUR',
+          buyer_name: 'Musterwerk Handel AG',
+          buyer_email: 'einkauf@musterwerk.example',
+          buyer_reference: 'REF-KU-1',
+          buyer_address: {
+            street: 'Kundenweg 1',
+            postal_code: '10115',
+            city: 'Berlin',
+            country_code: 'DE',
+          },
+          seller_name: 'Atelier Beispiel',
+          seller_tax_number: '12/345/67890',
+          seller_iban: 'DE89370400440532013000',
+          seller_email: 'info@atelier.example',
+          seller_contact_name: 'Alex',
+          seller_contact_phone: '+49 30 123456',
+          seller_address: {
+            street: 'Atelierstr. 8',
+            postal_code: '10115',
+            city: 'Berlin',
+            country_code: 'DE',
+          },
+          lines: [
+            {
+              description: 'Beratung Kleinunternehmer § 19 UStG',
+              uom_code: 'HUR',
+              qty_micro: '3000000',
+              unit_price_minor: '10000',
+            },
+          ],
+          format: 'xml',
+        },
+      },
+    });
+    const kuPayload = JSON.parse(
+      (kuRes.body.result as { content: Array<{ text: string }> }).content[0].text
+    ) as {
+      ok: boolean;
+      tax_regime: string;
+      xml: string;
+      totals: { vat_formatted: string; due_payable_formatted: string };
+      inspection: { verdict: string };
+    };
+    expect(kuPayload.ok).toBe(true);
+    expect(kuPayload.tax_regime).toBe('kleinunternehmer');
+    expect(kuPayload.totals.vat_formatted).toBe('0.00');
+    expect(kuPayload.totals.due_payable_formatted).toBe('300.00');
+    expect(kuPayload.xml).toContain('<ram:CategoryCode>E</ram:CategoryCode>');
+    expect(kuPayload.xml).toContain('schemeID="FC"');
+    expect(kuPayload.inspection.verdict).toBe('PASS');
+
+    // Reverse Charge (§ 13b UStG) via MCP with buyer_vat_id
+    const rcRes = await mcpRpc(router, '/v1/mcp/public', {
+      jsonrpc: '2.0',
+      id: 23,
+      method: 'tools/call',
+      params: {
+        name: 'einvoice_generate',
+        arguments: {
+          invoice_number: 'MCP-RC-2027-1',
+          tax_regime: 'reverse_charge',
+          currency: 'EUR',
+          buyer_name: 'Alpenwerk Handel GmbH',
+          buyer_vat_id: 'ATU12345678',
+          buyer_email: 'ap@alpenwerk.example',
+          buyer_reference: 'REF-RC-1',
+          buyer_address: {
+            street: 'Ringstr. 14',
+            postal_code: '1010',
+            city: 'Wien',
+            country_code: 'AT',
+          },
+          seller_name: 'Nordlicht Beratung GmbH',
+          seller_vat_id: 'DE298765432',
+          seller_iban: 'DE89370400440532013000',
+          seller_email: 'billing@nordlicht.example',
+          seller_contact_name: 'Buchhaltung',
+          seller_contact_phone: '+49 30 987654',
+          seller_address: {
+            street: 'Musterstr. 12',
+            postal_code: '20095',
+            city: 'Hamburg',
+            country_code: 'DE',
+          },
+          lines: [
+            {
+              description: 'EU B2B Consulting § 13b UStG',
+              uom_code: 'DAY',
+              qty_micro: '1000000',
+              unit_price_minor: '90000',
+            },
+          ],
+          format: 'xml',
+        },
+      },
+    });
+    const rcPayload = JSON.parse(
+      (rcRes.body.result as { content: Array<{ text: string }> }).content[0].text
+    ) as {
+      ok: boolean;
+      tax_regime: string;
+      xml: string;
+      inspection: { verdict: string };
+    };
+    expect(rcPayload.ok).toBe(true);
+    expect(rcPayload.tax_regime).toBe('reverse_charge');
+    expect(rcPayload.xml).toContain('<ram:CategoryCode>AE</ram:CategoryCode>');
+    expect(rcPayload.xml).toContain('<ram:ExemptionReasonCode>VATEX-EU-AE</ram:ExemptionReasonCode>');
+    expect(rcPayload.xml).toContain('<ram:ID schemeID="VA">ATU12345678</ram:ID>');
+    expect(rcPayload.inspection.verdict).toBe('PASS');
   });
 
   it('enforces DNS-rebinding Origin/Host guards on /v1/mcp/public and exposes 15 tools + DATEV EXTF v700 on /v1/mcp', async () => {
