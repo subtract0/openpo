@@ -35,6 +35,7 @@ describe('Pass 26: Host-Aware Agent-Native Discovery (/llms.txt, /SKILL.md, /ope
     expect(skill).toContain('BR-CO-10/13/14/15/16');
     expect(skill).toContain('https://api.openbeleg.de/api/v1/public/verify-three-way');
     expect(skill).toContain('kleinunternehmer');
+    expect(skill).toContain('intra_community');
     expect(skill).toContain('skontoTerms');
     expect(skill).toContain('sellerTaxNumber');
     expect(skill).toContain('render-report');
@@ -117,6 +118,7 @@ describe('Pass 26: Host-Aware Agent-Native Discovery (/llms.txt, /SKILL.md, /ope
       expect(JSON.stringify(spec.paths['/v1/mcp/public'])).toContain('einvoice_verify_three_way');
       expect(JSON.stringify(spec.paths['/api/generate-xrechnung'])).toContain('kleinunternehmer');
       expect(JSON.stringify(spec.paths['/api/generate-xrechnung'])).toContain('reverse_charge');
+      expect(JSON.stringify(spec.paths['/api/generate-xrechnung'])).toContain('intra_community');
     }
   });
 });

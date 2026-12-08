@@ -34,7 +34,7 @@ interface GeneratedReceipt {
 interface GeneratedResponse {
   ok: true;
   brand?: 'openbeleg' | 'openpo';
-  taxRegime?: 'standard' | 'kleinunternehmer' | 'reverse_charge';
+  taxRegime?: 'standard' | 'kleinunternehmer' | 'reverse_charge' | 'intra_community';
   filename: string;
   invoiceTypeCode: '380' | '381' | '384';
   xml: string;
@@ -64,8 +64,15 @@ interface LineItemDraft {
   uomCode: 'C62' | 'HUR' | 'DAY';
 }
 
-type TaxRegimeValue = 'standard' | 'kleinunternehmer' | 'reverse_charge';
-type PresetKey = 'standard' | 'prepaid' | 'kleinunternehmer' | 'reverseCharge' | 'credit' | 'correction';
+type TaxRegimeValue = 'standard' | 'kleinunternehmer' | 'reverse_charge' | 'intra_community';
+type PresetKey =
+  | 'standard'
+  | 'prepaid'
+  | 'kleinunternehmer'
+  | 'reverseCharge'
+  | 'intraCommunity'
+  | 'credit'
+  | 'correction';
 
 interface FormState {
   invoiceNumber: string;
@@ -273,6 +280,48 @@ const PRESETS: Record<PresetKey, FormState> = {
       },
     ],
   },
+  intraCommunity: {
+    invoiceNumber: 'IC-2027-001',
+    docType: '380',
+    taxRegime: 'intra_community',
+    vatExemptionReason: '',
+    creditNoteFor: '',
+    issueDateIso: '2027-01-19',
+    paymentTermsDays: '30',
+    skontoDays: '',
+    skontoPercent: '',
+    poNumber: 'PO-NL-2027-04',
+    buyerReference: 'PO-NL-2027-04',
+    currency: 'EUR',
+    prepaidEur: '0.00',
+    sellerName: 'Müller & Söhne GmbH & Co. KG',
+    sellerVatId: 'DE298765432',
+    sellerTaxNumber: '',
+    sellerIban: 'DE89370400440532013000',
+    sellerContactName: 'Buchhaltung',
+    sellerContactPhone: '+49 30 000000',
+    sellerEmail: 'rechnung@example.test',
+    sellerStreet: 'Musterweg 1',
+    sellerPostalCode: '10115',
+    sellerCity: 'Berlin',
+    sellerCountry: 'DE',
+    buyerName: 'Delta Systems B.V.',
+    buyerVatId: 'NL123456789B01',
+    buyerEmail: 'ap@deltasystems.example',
+    buyerStreet: 'Keizersgracht 420',
+    buyerPostalCode: '1016 GC',
+    buyerCity: 'Amsterdam',
+    buyerCountry: 'NL',
+    lines: [
+      {
+        description: 'Industriesteuerung Serie K (innergemeinschaftliche Lieferung § 4 Nr. 1b UStG)',
+        qty: '4',
+        unitPriceEur: '450.00',
+        vatPct: '0',
+        uomCode: 'C62',
+      },
+    ],
+  },
   credit: {
     invoiceNumber: 'GS-001',
     docType: '381',
@@ -399,6 +448,10 @@ export function GenerateClient({ initialBrand }: { initialBrand: 'openbeleg' | '
         reverseCharge: 'reverseCharge',
         'reverse-charge': 'reverseCharge',
         reverse_charge: 'reverseCharge',
+        intraCommunity: 'intraCommunity',
+        'intra-community': 'intraCommunity',
+        intra_community: 'intraCommunity',
+        'eu-lieferung': 'intraCommunity',
         credit: 'credit',
         correction: 'correction',
       };
@@ -824,6 +877,19 @@ export function GenerateClient({ initialBrand }: { initialBrand: 'openbeleg' | '
             <button
               type="button"
               disabled={loading}
+              onClick={() => handlePreset('intraCommunity')}
+              className="rounded-lg border border-emerald-200 bg-emerald-50/50 p-4 text-left transition hover:border-emerald-800 hover:bg-white"
+            >
+              <div className="text-sm font-semibold text-emerald-950">
+                {de ? 'EU-Warenlieferung (§ 4 Nr. 1b)' : 'EU Intra-Community (Cat. K)'}
+              </div>
+              <div className="mt-1 text-xs text-emerald-900/80">
+                {de ? 'IC-2027-001 · 0 % USt (Kat. K) · VATEX-EU-IC' : 'IC-2027-001 · 0% VAT (Cat. K) · VATEX-EU-IC'}
+              </div>
+            </button>
+            <button
+              type="button"
+              disabled={loading}
               onClick={() => handlePreset('credit')}
               className="rounded-lg border border-neutral-200 bg-neutral-50 p-4 text-left transition hover:border-emerald-800 hover:bg-white"
             >
@@ -1018,6 +1084,7 @@ export function GenerateClient({ initialBrand }: { initialBrand: 'openbeleg' | '
                 <option value="standard">{de ? 'Regelbesteuerung (19 % / 7 %)' : 'Standard VAT (S / Z)'}</option>
                 <option value="kleinunternehmer">{de ? 'Kleinunternehmer (§ 19 UStG · Kat. E)' : 'Small business (§ 19 UStG · Cat. E)'}</option>
                 <option value="reverse_charge">{de ? 'Reverse Charge (§ 13b UStG · Kat. AE)' : 'Reverse Charge (§ 13b UStG · Cat. AE)'}</option>
+                <option value="intra_community">{de ? 'Innergem. Lieferung (§ 4 Nr. 1b · Kat. K)' : 'EU Intra-Community Supply (Cat. K)'}</option>
               </select>
             </label>
             <label className="block space-y-1">

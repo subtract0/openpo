@@ -361,7 +361,7 @@ export function registerStatelessEinvoiceMcpTools(
   // ── Tool 4: einvoice_generate ───────────────────────────────────────────────
   server.tool(
     'einvoice_generate',
-    'Deterministically validates and generates an EN 16931 / XRechnung 3.0.2 CII XML invoice (Types 380, 381, 384; standard VAT, German Kleinunternehmer § 19 UStG Category E, or Reverse Charge § 13b UStG Category AE / VATEX-EU-AE; BT-113/BT-115 prepayments, BT-25 credit-note reference, and BR-DE-18 Skonto) or a ZUGFeRD Hybrid PDF stamped with the OpenBeleg/OpenPO golden seal, round-trip verifies it, and optionally attaches a signed Ed25519 receipt.',
+    'Deterministically validates and generates an EN 16931 / XRechnung 3.0.2 CII XML invoice (Types 380, 381, 384; standard VAT, German Kleinunternehmer § 19 UStG Category E, Reverse Charge § 13b UStG Category AE / VATEX-EU-AE, or EU Intra-Community Supply § 4 Nr. 1b UStG Category K / VATEX-EU-IC; BT-113/BT-115 prepayments, BT-25 credit-note reference, and BR-DE-18 Skonto) or a ZUGFeRD Hybrid PDF stamped with the OpenBeleg/OpenPO golden seal, round-trip verifies it, and optionally attaches a signed Ed25519 receipt.',
     {
       invoice_number: z.string().min(1).max(64).describe('BT-1 unique invoice number'),
       document_type: z
@@ -369,16 +369,16 @@ export function registerStatelessEinvoiceMcpTools(
         .default('380')
         .describe('380=Commercial Invoice, 381=Credit Note, 384=Corrected Invoice'),
       tax_regime: z
-        .enum(['standard', 'kleinunternehmer', 'reverse_charge'])
+        .enum(['standard', 'kleinunternehmer', 'reverse_charge', 'intra_community'])
         .default('standard')
         .describe(
-          'Tax regime: standard (S/Z), kleinunternehmer (§ 19 UStG Category E + BT-120, accepts seller_tax_number BT-32), or reverse_charge (§ 13b UStG Category AE + VATEX-EU-AE, requires seller_vat_id & buyer_vat_id)'
+          'Tax regime: standard (S/Z), kleinunternehmer (§ 19 UStG Category E + BT-120, accepts seller_tax_number BT-32), reverse_charge (§ 13b UStG Category AE + VATEX-EU-AE, requires seller_vat_id & buyer_vat_id), or intra_community (§ 4 Nr. 1b UStG Category K + VATEX-EU-IC, requires cross-border EU buyer_vat_id & seller_vat_id)'
         ),
       vat_exemption_reason: z
         .string()
         .max(240)
         .optional()
-        .describe('Optional custom BT-120 exemption reason text for kleinunternehmer or reverse_charge'),
+        .describe('Optional custom BT-120 exemption reason text for kleinunternehmer, reverse_charge, or intra_community'),
       currency: z.string().length(3).default('EUR'),
       issue_date_iso: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
       due_date_iso: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
@@ -401,14 +401,14 @@ export function registerStatelessEinvoiceMcpTools(
       buyer_vat_id: z
         .string()
         .optional()
-        .describe('BT-48 buyer VAT ID, e.g. ATU12345678 (required for reverse_charge / BR-AE-02)'),
+        .describe('BT-48 buyer VAT ID, e.g. ATU12345678 or NL123456789B01 (required for reverse_charge / BR-AE-02 and intra_community / BR-IC-02)'),
       buyer_email: z.string().optional().describe('BT-49 buyer electronic address / email (required by PEPPOL-EN16931-R010)'),
       buyer_address: postalAddressSchema.describe('BG-8 buyer postal address: street, postal_code, city, country_code (required by BR-10/BR-11)'),
       seller_name: z.string().min(1).describe('BT-27 seller legal name (required)'),
       seller_vat_id: z
         .string()
         .optional()
-        .describe('BT-31 seller VAT ID, e.g. DE123456789 (required for VAT > 0% and reverse_charge; optional for kleinunternehmer if seller_tax_number is set)'),
+        .describe('BT-31 seller VAT ID, e.g. DE123456789 (required for VAT > 0%, reverse_charge, and intra_community; optional for kleinunternehmer if seller_tax_number is set)'),
       seller_tax_number: z
         .string()
         .optional()
@@ -439,7 +439,7 @@ export function registerStatelessEinvoiceMcpTools(
               .min(0)
               .max(10000)
               .optional()
-              .describe('VAT rate in basis points (1900 = 19%, 700 = 7%, 0 = 0%; defaults to 1900 for standard and 0 for kleinunternehmer/reverse_charge)'),
+              .describe('VAT rate in basis points (1900 = 19%, 700 = 7%, 0 = 0%; defaults to 1900 for standard and 0 for kleinunternehmer/reverse_charge/intra_community)'),
           })
         )
         .min(1)

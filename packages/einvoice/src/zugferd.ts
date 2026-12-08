@@ -3,6 +3,7 @@ import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from 'pdf
 import {
   buildXRechnungCiiXml,
   computeSkontoAmounts,
+  DEFAULT_INTRA_COMMUNITY_REASON,
   DEFAULT_KLEINUNTERNEHMER_REASON,
   DEFAULT_REVERSE_CHARGE_REASON,
   formatMicroQty,
@@ -380,7 +381,9 @@ export async function buildZugferdHybridPdf(
       ? `${de ? 'Steuerhinweis (Kat. E / BT-120)' : 'Tax Exemption (Cat. E / BT-120)'}: ${input.vatExemptionReason?.trim() || DEFAULT_KLEINUNTERNEHMER_REASON}`
       : built.taxRegime === 'reverse_charge'
         ? `${de ? 'Steuerhinweis (Kat. AE / VATEX-EU-AE)' : 'Reverse Charge (Cat. AE / VATEX-EU-AE)'}: ${input.vatExemptionReason?.trim() || DEFAULT_REVERSE_CHARGE_REASON}`
-        : '';
+        : built.taxRegime === 'intra_community'
+          ? `${de ? 'Steuerhinweis (Kat. K / VATEX-EU-IC)' : 'Intra-Community Supply (Cat. K / VATEX-EU-IC)'}: ${input.vatExemptionReason?.trim() || DEFAULT_INTRA_COMMUNITY_REASON}`
+          : '';
   const hasTaxNotice = taxNoticeText.length > 0;
   const totalsBlockHeight = 28 + (summaryRows.length - 1) * 15 + 20;
   const paymentAndSealFloor =

@@ -43,8 +43,12 @@ export interface DatevExtfVoucherRow {
   expenseAccount?: string;
   /** Optional override for creditor account per line. */
   creditorAccount?: string;
-  /** Optional explicit DATEV BU-Schlüssel (e.g. "9" for 19% VSt, "8" for 7% VSt, "" for 0%). */
+  /** Optional EN 16931 BG-23 VAT category code (S, Z, E, AE = § 13b UStG, K = EU intra-community acquisition). */
+  taxCategory?: string;
+  /** Optional explicit DATEV BU-Schlüssel (e.g. "9" for 19% VSt, "8" for 7% VSt, "94" for § 13b, "19" for EU acquisition, "" for 0%). */
   buCode?: string;
+  /** Optional early-payment cash discount (Skonto) in minor units populated into DATEV column 13. */
+  skontoMinor?: bigint;
 }
 
 /**
@@ -73,7 +77,16 @@ function sanitizeAccount(raw: string | undefined, fallback: string): string {
   return fallback;
 }
 
-function inferGermanBuCode(netMinor: bigint, vatMinor: bigint): string {
+function inferGermanBuCode(netMinor: bigint, vatMinor: bigint, taxCategory?: string): string {
+  const cat = taxCategory?.trim().toUpperCase();
+  // Standard DATEV SKR03/SKR04 BU-Schlüssel for cross-border / reverse-charge regimes:
+  // AE (§ 13b UStG Reverse Charge with 19% VSt deduction) -> BU 94
+  // K (innergemeinschaftlicher Erwerb § 1a UStG 19% with VSt deduction) -> BU 19
+  // E / Z / G / O (Kleinunternehmer § 19 UStG or VAT-exempt) -> blank BU
+  if (cat === 'AE') return '94';
+  if (cat === 'K') return '19';
+  if (cat === 'E' || cat === 'Z' || cat === 'G' || cat === 'O') return '';
+
   const absNet = netMinor < 0n ? -netMinor : netMinor;
   const absVat = vatMinor < 0n ? -vatMinor : vatMinor;
   if (absNet <= 0n || absVat === 0n) return '';
@@ -239,7 +252,12 @@ export function buildDatevExtfV700Buchungsstapel(
     const belegDatum = `${dd.padStart(2, '0')}${mm.padStart(2, '0')}`;
     const konto = sanitizeAccount(row.expenseAccount, defaultExpense);
     const gegenkonto = sanitizeAccount(row.creditorAccount, defaultCreditor);
-    const bu = row.buCode !== undefined ? row.buCode : inferGermanBuCode(row.totalNetMinor, row.totalVatMinor);
+    const bu =
+      row.buCode !== undefined
+        ? row.buCode
+        : inferGermanBuCode(row.totalNetMinor, row.totalVatMinor, row.taxCategory);
+    const skontoCell =
+      row.skontoMinor !== undefined && row.skontoMinor > 0n ? formatMinorComma(row.skontoMinor) : '';
     const vatSuffix = row.vendorVatId ? ` (${row.vendorVatId})` : '';
     const text = `${row.vendorName}${vatSuffix}`;
     const belegLink = `BEDI "openpo-sha256:${row.rawXmlSha256.slice(0, 24)}"`;
@@ -257,7 +275,7 @@ export function buildDatevExtfV700Buchungsstapel(
       belegDatum, // 10: Belegdatum (DDMM)
       quoteDatev(row.invoiceNumber, 36), // 11: Belegfeld 1
       quoteDatev(row.poNumber ?? '', 12), // 12: Belegfeld 2
-      '', // 13: Skonto
+      skontoCell, // 13: Skonto
       quoteDatev(text, 60), // 14: Buchungstext
       '', // 15: Postensperre
       '', // 16: Diverse Adressnummer

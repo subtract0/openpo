@@ -24,13 +24,16 @@ export interface XRechnungPostalAddress {
 
 export type OutgoingDocumentType = '380' | '381' | '384';
 
-export type OutgoingTaxRegime = 'standard' | 'kleinunternehmer' | 'reverse_charge';
+export type OutgoingTaxRegime = 'standard' | 'kleinunternehmer' | 'reverse_charge' | 'intra_community';
 
 export const DEFAULT_KLEINUNTERNEHMER_REASON =
   'Kein Ausweis von Umsatzsteuer, da Kleinunternehmer gemäß § 19 UStG.';
 
 export const DEFAULT_REVERSE_CHARGE_REASON =
   'Steuerschuldnerschaft des Leistungsempfängers gemäß § 13b UStG (Reverse Charge).';
+
+export const DEFAULT_INTRA_COMMUNITY_REASON =
+  'Steuerfreie innergemeinschaftliche Lieferung gemäß § 4 Nr. 1b i. V. m. § 6a UStG (EU B2B).';
 
 export interface XRechnungPoFlipInput {
   invoiceNumber: string; // BT-1
@@ -274,14 +277,16 @@ export function validateXRechnungInput(input: XRechnungPoFlipInput): XRechnungVa
   const buyerVatId = (input.buyerVatId ?? '').replace(/\s+/g, '').toUpperCase();
   const taxRegime: OutgoingTaxRegime = input.taxRegime ?? 'standard';
 
-  if (!['standard', 'kleinunternehmer', 'reverse_charge'].includes(taxRegime)) {
+  if (!['standard', 'kleinunternehmer', 'reverse_charge', 'intra_community'].includes(taxRegime)) {
     issues.push({
       field: 'taxRegime',
       code: 'UNSUPPORTED_TAX_REGIME',
       btCode: 'BT-118',
       rule: 'EN16931-VAT-CATEGORY',
-      message: 'Tax regime must be "standard", "kleinunternehmer" (§ 19 UStG), or "reverse_charge" (§ 13b UStG).',
-      messageDe: 'Steuerregelung muss „standard“, „kleinunternehmer“ (§ 19 UStG) oder „reverse_charge“ (§ 13b UStG) sein.',
+      message:
+        'Tax regime must be "standard", "kleinunternehmer" (§ 19 UStG), "reverse_charge" (§ 13b UStG), or "intra_community" (§ 4 Nr. 1b UStG).',
+      messageDe:
+        'Steuerregelung muss „standard“, „kleinunternehmer“ (§ 19 UStG), „reverse_charge“ (§ 13b UStG) oder „intra_community“ (§ 4 Nr. 1b UStG) sein.',
     });
   }
 
@@ -500,6 +505,15 @@ export function validateXRechnungInput(input: XRechnungPoFlipInput): XRechnungVa
           message: `Line ${idx + 1}: Reverse Charge (§ 13b UStG, Category AE) requires 0% VAT on every line.`,
           messageDe: `Position ${idx + 1}: Bei Reverse Charge (§ 13b UStG, Kategorie AE) muss der Steuersatz 0 % betragen.`,
         });
+      } else if (taxRegime === 'intra_community' && vatBps !== 0) {
+        issues.push({
+          field: `lines[${idx}].vatRateBps`,
+          code: `INTRA_COMMUNITY_REQUIRES_ZERO_VAT:line=${idx + 1}`,
+          btCode: 'BT-152',
+          rule: 'BR-IC-05',
+          message: `Line ${idx + 1}: Intra-Community Supply (§ 4 Nr. 1b UStG, Category K) requires 0% VAT on every line.`,
+          messageDe: `Position ${idx + 1}: Bei innergemeinschaftlicher Lieferung (§ 4 Nr. 1b UStG, Kategorie K) muss der Steuersatz 0 % betragen.`,
+        });
       } else if (vatBps > 0) {
         hasPositiveVat = true;
       }
@@ -542,6 +556,39 @@ export function validateXRechnungInput(input: XRechnungPoFlipInput): XRechnungVa
         rule: 'BR-AE-02',
         message: 'Buyer VAT ID (BT-48, e.g. ATU12345678 or DE123456789) is required for Reverse Charge (Category AE).',
         messageDe: 'USt-IdNr. des Käufers (BT-48, z. B. ATU12345678 oder DE123456789) ist bei Reverse Charge Pflicht.',
+      });
+    }
+  } else if (taxRegime === 'intra_community') {
+    if (!sellerVatId) {
+      issues.push({
+        field: 'sellerVatId',
+        code: 'MISSING_SELLER_VAT_ID',
+        btCode: 'BT-31',
+        rule: 'BR-IC-02',
+        message: 'Seller VAT ID (BT-31) is required for Intra-Community Supply (Category K).',
+        messageDe: 'USt-IdNr. des Verkäufers (BT-31) ist bei innergemeinschaftlicher Lieferung (Kategorie K) Pflicht.',
+      });
+    }
+    if (!buyerVatId) {
+      issues.push({
+        field: 'buyerVatId',
+        code: 'MISSING_BUYER_VAT_ID',
+        btCode: 'BT-48',
+        rule: 'BR-IC-02',
+        message: 'Buyer EU VAT ID (BT-48, e.g. NL123456789B01 or FR12345678901) is required for Intra-Community Supply (Category K).',
+        messageDe: 'EU-USt-IdNr. des Käufers (BT-48, z. B. NL123456789B01 oder ATU12345678) ist bei innergemeinschaftlicher Lieferung Pflicht.',
+      });
+    }
+    const sellerCountry = input.sellerAddress?.countryCode?.trim().toUpperCase() ?? '';
+    const buyerCountry = input.buyerAddress?.countryCode?.trim().toUpperCase() ?? '';
+    if (/^[A-Z]{2}$/.test(sellerCountry) && /^[A-Z]{2}$/.test(buyerCountry) && sellerCountry === buyerCountry) {
+      issues.push({
+        field: 'buyerAddress.countryCode',
+        code: 'INTRA_COMMUNITY_REQUIRES_CROSS_BORDER_EU',
+        btCode: 'BT-55 / BT-40',
+        rule: 'BR-IC-02 / § 6a UStG',
+        message: `Intra-Community Supply (Category K) requires a cross-border EU buyer country different from seller country (${sellerCountry}).`,
+        messageDe: `Eine innergemeinschaftliche Lieferung (Kategorie K) erfordert ein anderes EU-Käuferland als das Verkäuferland (${sellerCountry}).`,
       });
     }
   } else if (hasPositiveVat && !sellerVatId) {
@@ -706,8 +753,15 @@ export function buildXRechnungCiiXml(input: XRechnungPoFlipInput): XRechnungPoFl
       ? input.vatExemptionReason?.trim() || DEFAULT_KLEINUNTERNEHMER_REASON
       : taxRegime === 'reverse_charge'
         ? input.vatExemptionReason?.trim() || DEFAULT_REVERSE_CHARGE_REASON
+        : taxRegime === 'intra_community'
+          ? input.vatExemptionReason?.trim() || DEFAULT_INTRA_COMMUNITY_REASON
+          : '';
+  const exemptionReasonCode =
+    taxRegime === 'reverse_charge'
+      ? 'VATEX-EU-AE'
+      : taxRegime === 'intra_community'
+        ? 'VATEX-EU-IC'
         : '';
-  const exemptionReasonCode = taxRegime === 'reverse_charge' ? 'VATEX-EU-AE' : '';
   const currency = input.currency.trim().toUpperCase() || 'EUR';
   const issueDateIso = input.issueDateIso ?? new Date().toISOString().slice(0, 10);
   const issueDate102 = toCiiDate102(issueDateIso);
@@ -738,9 +792,11 @@ export function buildXRechnungCiiXml(input: XRechnungPoFlipInput): XRechnungPoFl
         ? 'E'
         : taxRegime === 'reverse_charge'
           ? 'AE'
-          : vatRateBps === 0
-            ? 'Z'
-            : 'S';
+          : taxRegime === 'intra_community'
+            ? 'K'
+            : vatRateBps === 0
+              ? 'Z'
+              : 'S';
 
     totalNetMinor += lineNetMinor;
     vatGroups.set(vatRateBps, (vatGroups.get(vatRateBps) ?? 0n) + lineNetMinor);
@@ -785,9 +841,11 @@ export function buildXRechnungCiiXml(input: XRechnungPoFlipInput): XRechnungPoFl
           ? 'E'
           : taxRegime === 'reverse_charge'
             ? 'AE'
-            : bps === 0
-              ? 'Z'
-              : 'S';
+            : taxRegime === 'intra_community'
+              ? 'K'
+              : bps === 0
+                ? 'Z'
+                : 'S';
       // Exact UN/CEFACT CII D16B TradeTaxType xsd:sequence:
       // CalculatedAmount -> TypeCode -> ExemptionReason -> BasisAmount -> CategoryCode -> ExemptionReasonCode -> RateApplicablePercent
       const exemptionReasonXml = exemptionReason

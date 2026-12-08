@@ -90,6 +90,8 @@ interface InspectionReport {
     uomCode: string | null;
     qtyFormatted: string;
     unitPriceFormatted: string;
+    lineAllowancesFormatted?: string;
+    lineChargesFormatted?: string;
     lineNetFormatted: string;
   }>;
   checks: InspectionCheck[];
@@ -843,6 +845,24 @@ export function CheckClient({ initialBrand }: { initialBrand: 'openbeleg' | 'ope
                       <td className="py-2 pr-3">
                         <div className="font-medium text-neutral-900">{l.description}</div>
                         {l.sku && <div className="font-mono text-[11px] text-neutral-500">SKU: {l.sku}</div>}
+                        {(l.lineAllowancesFormatted || l.lineChargesFormatted) && (
+                          <div className="mt-0.5 flex flex-wrap gap-1.5 font-mono text-[10px]">
+                            {l.lineAllowancesFormatted && (
+                              <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-emerald-800">
+                                {de
+                                  ? `BG-27 Rabatt −${l.lineAllowancesFormatted}`
+                                  : `BG-27 Allowance −${l.lineAllowancesFormatted}`}
+                              </span>
+                            )}
+                            {l.lineChargesFormatted && (
+                              <span className="rounded bg-amber-50 px-1.5 py-0.5 text-amber-900">
+                                {de
+                                  ? `BG-28 Zuschlag +${l.lineChargesFormatted}`
+                                  : `BG-28 Charge +${l.lineChargesFormatted}`}
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </td>
                       <td className="py-2 pr-3 text-right font-mono">
                         {l.qtyFormatted} {l.uomCode ?? ''}

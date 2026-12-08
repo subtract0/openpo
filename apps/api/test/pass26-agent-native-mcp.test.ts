@@ -480,6 +480,115 @@ describe('Pass 26: Agent-Native Public OpenBeleg MCP & Authenticated MCP Parity'
     expect(rcPayload.xml).toContain('<ram:ExemptionReasonCode>VATEX-EU-AE</ram:ExemptionReasonCode>');
     expect(rcPayload.xml).toContain('<ram:ID schemeID="VA">ATU12345678</ram:ID>');
     expect(rcPayload.inspection.verdict).toBe('PASS');
+
+    // Pass 34: Intra-Community Supply (§ 4 Nr. 1b UStG · Cat. K · VATEX-EU-IC) via MCP
+    const icRes = await mcpRpc(router, '/v1/mcp/public', {
+      jsonrpc: '2.0',
+      id: 24,
+      method: 'tools/call',
+      params: {
+        name: 'einvoice_generate',
+        arguments: {
+          invoice_number: 'MCP-IC-2027-1',
+          tax_regime: 'intra_community',
+          currency: 'EUR',
+          buyer_name: 'Polder Industrie B.V.',
+          buyer_vat_id: 'NL123456789B01',
+          buyer_email: 'ap@polder-industrie.example',
+          buyer_reference: 'REF-IC-1',
+          buyer_address: {
+            street: 'Keizersgracht 100',
+            postal_code: '1015AA',
+            city: 'Amsterdam',
+            country_code: 'NL',
+          },
+          seller_name: 'Nordlicht Werkzeugbau GmbH',
+          seller_vat_id: 'DE298765432',
+          seller_iban: 'DE89370400440532013000',
+          seller_email: 'billing@nordlicht.example',
+          seller_contact_name: 'Buchhaltung',
+          seller_contact_phone: '+49 40 123456',
+          seller_address: {
+            street: 'Hafenstr. 12',
+            postal_code: '20457',
+            city: 'Hamburg',
+            country_code: 'DE',
+          },
+          lines: [
+            {
+              description: 'CNC Fräskopf (EU-Warenlieferung)',
+              uom_code: 'C62',
+              qty_micro: '2000000',
+              unit_price_minor: '45000',
+            },
+          ],
+          format: 'xml',
+        },
+      },
+    });
+    const icPayload = JSON.parse(
+      (icRes.body.result as { content: Array<{ text: string }> }).content[0].text
+    ) as {
+      ok: boolean;
+      tax_regime: string;
+      xml: string;
+      inspection: { verdict: string };
+    };
+    expect(icPayload.ok).toBe(true);
+    expect(icPayload.tax_regime).toBe('intra_community');
+    expect(icPayload.xml).toContain('<ram:CategoryCode>K</ram:CategoryCode>');
+    expect(icPayload.xml).toContain('<ram:ExemptionReasonCode>VATEX-EU-IC</ram:ExemptionReasonCode>');
+    expect(icPayload.xml).toContain('<ram:ID schemeID="VA">NL123456789B01</ram:ID>');
+    expect(icPayload.inspection.verdict).toBe('PASS');
+
+    // Domestic DE -> DE intra_community must be rejected cleanly
+    const icDomesticRes = await mcpRpc(router, '/v1/mcp/public', {
+      jsonrpc: '2.0',
+      id: 25,
+      method: 'tools/call',
+      params: {
+        name: 'einvoice_generate',
+        arguments: {
+          invoice_number: 'MCP-IC-DOMESTIC-1',
+          tax_regime: 'intra_community',
+          currency: 'EUR',
+          buyer_name: 'Inland GmbH',
+          buyer_vat_id: 'DE111222333',
+          buyer_email: 'ap@inland.example',
+          buyer_reference: 'REF-IC-DOM',
+          buyer_address: {
+            street: 'Kundenweg 1',
+            postal_code: '10115',
+            city: 'Berlin',
+            country_code: 'DE',
+          },
+          seller_name: 'Nordlicht Werkzeugbau GmbH',
+          seller_vat_id: 'DE298765432',
+          seller_iban: 'DE89370400440532013000',
+          seller_email: 'billing@nordlicht.example',
+          seller_contact_name: 'Buchhaltung',
+          seller_contact_phone: '+49 40 123456',
+          seller_address: {
+            street: 'Hafenstr. 12',
+            postal_code: '20457',
+            city: 'Hamburg',
+            country_code: 'DE',
+          },
+          lines: [
+            {
+              description: 'Domestic item',
+              uom_code: 'C62',
+              qty_micro: '1000000',
+              unit_price_minor: '10000',
+            },
+          ],
+          format: 'xml',
+        },
+      },
+    });
+    const icDomResult = icDomesticRes.body.result as { isError?: boolean; content: Array<{ text: string }> };
+    expect(icDomResult.isError).toBe(true);
+    expect(icDomResult.content[0].text).toContain('INTRA_COMMUNITY_REQUIRES_CROSS_BORDER_EU');
   });
 
   it('enforces DNS-rebinding Origin/Host guards on /v1/mcp/public and exposes 16 tools + DATEV EXTF v700 on /v1/mcp', async () => {
