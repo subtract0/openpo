@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { and, asc, eq, gte, inArray, isNotNull, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import * as schema from '@openpo/db';
@@ -567,14 +569,15 @@ async function eraseWorkspaceRecordsTx(
 /**
  * Owner-initiated self-service workspace erasure (AGB § 7(4) / AVV § 7(2)).
  * Marks deletion_requested_at inside an atomic transaction so trigger guards allow full erasure
- * without ever unlocking deletions on active workspaces. Refuses deletion while a paid Stripe
- * subscription is still active/trialing so customers are never billed for a deleted workspace.
+ * without ever unlocking deletions on active workspaces. Refuses deletion while any Stripe
+ * subscription is not terminally canceled/expired so customers are never billed for a deleted workspace.
+ * Also removes local_fs original invoice files strictly confined inside WORM_LOCAL_DIR.
  */
 export async function deleteWorkspaceSelfServe(
   db: PostgresJsDatabase<typeof schema>,
   workspaceId: string
-): Promise<{ deleted: true; workspaceName: string }> {
-  return db.transaction(async (tx) => {
+): Promise<{ deleted: true; workspaceName: string; deletedLocalFiles: number }> {
+  const result = await db.transaction(async (tx) => {
     const [ws] = await tx
       .select({
         id: schema.workspaces.id,
@@ -590,12 +593,15 @@ export async function deleteWorkspaceSelfServe(
       throw new Error('WORKSPACE_NOT_FOUND');
     }
 
-    if (
-      ws.stripeSubscriptionId &&
-      (ws.subscriptionStatus === 'active' || ws.subscriptionStatus === 'trialing')
-    ) {
+    const terminalSubStatuses = new Set(['canceled', 'incomplete_expired']);
+    if (ws.stripeSubscriptionId && !terminalSubStatuses.has(ws.subscriptionStatus)) {
       throw new Error('ACTIVE_SUBSCRIPTION_CANCEL_FIRST');
     }
+
+    const invoiceUris = await tx
+      .select({ uri: schema.inboundInvoices.wormArchiveUri })
+      .from(schema.inboundInvoices)
+      .where(eq(schema.inboundInvoices.workspaceId, workspaceId));
 
     await tx
       .update(schema.workspaces)
@@ -603,8 +609,41 @@ export async function deleteWorkspaceSelfServe(
       .where(eq(schema.workspaces.id, workspaceId));
 
     await eraseWorkspaceRecordsTx(tx, workspaceId);
-    return { deleted: true, workspaceName: ws.name };
+    return { workspaceName: ws.name, uris: invoiceUris.map((r) => r.uri) };
   });
+
+  // Best-effort cleanup of local_fs original files confined strictly inside WORM_LOCAL_DIR
+  let deletedLocalFiles = 0;
+  if ((process.env.WORM_PROVIDER ?? 'local_fs') === 'local_fs') {
+    const wormRoot = path.resolve(process.env.WORM_LOCAL_DIR || '/var/lib/openpo-worm');
+    for (const uri of result.uris) {
+      if (!uri.startsWith('file://')) continue;
+      const target = path.resolve(uri.slice('file://'.length));
+      if (!target.startsWith(`${wormRoot}${path.sep}`)) continue;
+      try {
+        await fs.chmod(target, 0o600).catch(() => {});
+        await fs.rm(target, { force: true });
+        deletedLocalFiles += 1;
+      } catch {
+        // Non-fatal: file already absent or read-only mount
+      }
+    }
+  }
+
+  return { deleted: true, workspaceName: result.workspaceName, deletedLocalFiles };
+}
+
+/** GDPR retention cleanup: purges Enterprise licence inquiries older than retentionDays (default 180). */
+export async function purgeExpiredEnterpriseInquiries(
+  db: PostgresJsDatabase<typeof schema>,
+  retentionDays = 180
+): Promise<number> {
+  const cutoff = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000);
+  const deleted = await db
+    .delete(schema.enterpriseInquiries)
+    .where(lt(schema.enterpriseInquiries.createdAt, cutoff))
+    .returning({ id: schema.enterpriseInquiries.id });
+  return deleted.length;
 }
 
 /** Safely purges expired demo sandbox workspaces (is_demo = true AND expires_at < NOW()). Never touches real tenants. */

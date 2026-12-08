@@ -8,6 +8,7 @@ export interface BenchmarkCaseSummary {
   labelEn: string;
   expectedOutcome: string;
   actualOutcome: string;
+  expectedCodes?: string[];
   detectedCodes: string[];
   passed: boolean;
   inputSha256: string;

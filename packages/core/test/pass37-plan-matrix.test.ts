@@ -37,7 +37,7 @@ describe('Pass 37: Single-source Plan Matrix, Legal Constants, Benchmark & Truth
       expect(tier.annualEur).toBe(tier.monthlyEur * 10);
       expect(tier.annualUsd).toBe(tier.monthlyUsd * 10);
     }
-    expect(PLAN_MATRIX_DIFF_ROWS.length).toBeGreaterThanOrEqual(6);
+    expect(PLAN_MATRIX_DIFF_ROWS.length).toBeGreaterThanOrEqual(5);
     expect(PLAN_MATRIX_ALL_TIERS.length).toBeGreaterThanOrEqual(8);
   });
 
@@ -99,6 +99,10 @@ describe('Pass 37: Single-source Plan Matrix, Legal Constants, Benchmark & Truth
       /14-tool/i,
       /4-business-hour/i,
       /nur die großen zahlen/i,
+      /Growth-\/Scale|Growth\/Scale/i,
+      /Portal & Belegen|portal & documents/i,
+      /siehe Block unten/i,
+      /OPENPO_CHECKOUT_ENABLED/i,
     ];
     const violations: string[] = [];
     for (const file of files) {

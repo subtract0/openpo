@@ -525,7 +525,7 @@ export const billingConsents = pgTable(
     workspaceId: uuid('workspace_id')
       .notNull()
       .references(() => workspaces.id, { onDelete: 'cascade' }),
-    actorUserId: uuid('actor_user_id'),
+    actorUserId: uuid('actor_user_id'), // API key ID of the consenting human admin/owner
     termsVersion: text('terms_version').notNull(),
     dpaVersion: text('dpa_version').notNull(),
     b2bConfirmed: boolean('b2b_confirmed').notNull(),

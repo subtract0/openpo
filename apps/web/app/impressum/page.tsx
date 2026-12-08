@@ -89,10 +89,10 @@ export default async function ImpressumPage() {
         <p className="text-xs leading-relaxed">
           Core ledger, API, and web control plane are licensed under <strong>GNU AGPLv3</strong>.
           The MCP CLI (<code>@openpo/mcp</code>) and offline Ed25519 SDK (<code>@openpo/sdk</code>)
-          are licensed under <strong>MIT</strong>. Commercial non-AGPL licenses and enterprise{' '}
-          <code>ee/</code> modules are available directly via{' '}
-          <a href={`mailto:${contact.primaryEmail}`} className="underline">
-            {contact.primaryEmail}
+          are licensed under <strong>MIT</strong>. Commercial non-AGPL licences and enterprise{' '}
+          <code>ee/</code> modules are offered via the structured licence inquiry on{' '}
+          <a href="/billing#enterprise" className="underline">
+            /billing#enterprise
           </a>
           .
         </p>

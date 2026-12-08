@@ -52,7 +52,7 @@ export default async function TermsPage({
         {!LEGAL_EFFECTIVE && (
           <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs leading-relaxed text-amber-950">
             <strong>Entwurf v1.0 (Stand 08.12.2026):</strong> tritt erst mit Freigabe durch den Betreiber in Kraft.
-            Bezahlte Tarife sind bis dahin nicht buchbar (<code>OPENPO_CHECKOUT_ENABLED=false</code>).
+            Bezahlte Tarife sind bis dahin nicht buchbar.
           </div>
         )}
 
@@ -394,7 +394,7 @@ export default async function TermsPage({
       {!LEGAL_EFFECTIVE && (
         <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs leading-relaxed text-amber-950">
           <strong>Draft v1.0 (as of 2026-12-08):</strong> takes effect only upon operator release. Paid plans cannot
-          be purchased until then (<code>OPENPO_CHECKOUT_ENABLED=false</code>).
+          be purchased until then.
         </div>
       )}
 

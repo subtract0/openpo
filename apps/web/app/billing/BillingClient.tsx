@@ -688,6 +688,7 @@ export function BillingClient({ initialBrand }: { initialBrand: 'openbeleg' | 'o
             return (
               <article
                 key={tier.id}
+                id={isEnterprise ? 'enterprise' : undefined}
                 className={`flex flex-col justify-between space-y-4 rounded-xl border p-6 shadow-sm ${
                   isFree
                     ? 'border-emerald-200 bg-emerald-50/40'
@@ -864,6 +865,11 @@ export function BillingClient({ initialBrand }: { initialBrand: 'openbeleg' | 'o
                   <span className="text-xs text-red-700">{entResult.error}</span>
                 )}
               </div>
+              <p className="sm:col-span-2 text-[11px] text-neutral-500">
+                {de
+                  ? 'Datenschutz: Anfragedaten werden nach spätestens 180 Tagen automatisch gelöscht (/privacy).'
+                  : 'Privacy: Inquiry records are automatically deleted after 180 days (/privacy).'}
+              </p>
             </form>
           </section>
         )}
@@ -905,13 +911,13 @@ export function BillingClient({ initialBrand }: { initialBrand: 'openbeleg' | 'o
           </div>
           <p className="mt-3 text-[11px] text-neutral-500">
             {de
-              ? '¹ Unbegrenzt = keine feste Obergrenze; faire Nutzung nach AGB § 6 (bis 50 Anfr./s im 5-Min.-Mittel, bis 5 Mio. Anfr./Monat).'
-              : '¹ Unlimited = no fixed cap; fair use per Terms § 6 (up to 50 req/s 5-min average, up to 5M req/month).'}
+              ? '¹ Unbegrenzt = keine feste Obergrenze; faire Nutzung nach AGB § 6 (bis 50 Anfr./s im 5-Min.-Mittel, bis 5 Mio. Anfr./Monat). Alle bezahlten Tarife beinhalten Self-Service-Rechnungen, Zahlungsmittelverwaltung und Kündigung im Stripe-Kundenportal.'
+              : '¹ Unlimited = no fixed cap; fair use per Terms § 6 (up to 50 req/s 5-min average, up to 5M req/month). All paid plans include self-service VAT invoices, payment method management, and cancellation in the Stripe customer portal.'}
           </p>
         </section>
 
         {/* Included in EVERY plan (single block, never duplicated as paid-tier exclusive) */}
-        <section className="rounded-xl border border-emerald-200 bg-white p-6 shadow-sm">
+        <section id="included" className="rounded-xl border border-emerald-200 bg-white p-6 shadow-sm">
           <h2 className="text-sm font-bold text-neutral-950">
             {de ? 'In allen Tarifen enthalten' : 'Included in every plan'}
           </h2>

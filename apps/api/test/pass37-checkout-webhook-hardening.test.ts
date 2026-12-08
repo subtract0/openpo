@@ -243,7 +243,17 @@ describe('Pass 37: Checkout Consent, Stripe Hardening, MCP 405 & Workspace Delet
     };
 
     const fakeDb = {
-      transaction: async (fn: (tx: any) => Promise<any>) => fn(fakeTx),
+      transaction: async (fn: (tx: any) => Promise<any>) => {
+        // Simulate real SQL transaction rollback on throw (P1-3 verification)
+        const snapshot = new Set(seenEvents);
+        try {
+          return await fn(fakeTx);
+        } catch (err) {
+          seenEvents.clear();
+          for (const id of snapshot) seenEvents.add(id);
+          throw err;
+        }
+      },
     } as any;
 
     process.env.STRIPE_WEBHOOK_SECRET = secret;
@@ -277,8 +287,8 @@ describe('Pass 37: Checkout Consent, Stripe Hardening, MCP 405 & Workspace Delet
     expect(updates[0].subscriptionStatus).toBe('pending_payment');
     expect(updates[0].planTier).toBeUndefined();
 
-    // 2. Unknown plan_tier -> 422 UNKNOWN_PLAN_TIER (never defaults to growth!)
-    const badTierRes = await sendEvent({
+    // 2. Unknown plan_tier -> 500 UNKNOWN_PLAN_TIER + transaction rollback (retry MUST also error, never duplicate!)
+    const badTierEvt = {
       id: 'evt_bad_tier_1',
       type: 'checkout.session.completed',
       created: 1800000200,
@@ -291,9 +301,16 @@ describe('Pass 37: Checkout Consent, Stripe Hardening, MCP 405 & Workspace Delet
           metadata: { workspace_id: '00000000-0000-0000-0000-000000000101', plan_tier: 'ultra_vip' },
         },
       },
-    });
-    expect(badTierRes.status).toBe(422);
-    expect((await badTierRes.json()).error).toBe('UNKNOWN_PLAN_TIER');
+    };
+    const badTierRes1 = await sendEvent(badTierEvt);
+    expect(badTierRes1.status).toBe(500);
+    expect((await badTierRes1.json()).error).toBe('UNKNOWN_PLAN_TIER');
+
+    const badTierRes2 = await sendEvent(badTierEvt);
+    expect(badTierRes2.status).toBe(500);
+    const badTierBody2 = (await badTierRes2.json()) as any;
+    expect(badTierBody2.error).toBe('UNKNOWN_PLAN_TIER');
+    expect(badTierBody2.duplicate).toBeUndefined();
 
     // 3. Async SEPA payment succeeded -> activates scale
     const asyncOkRes = await sendEvent({
@@ -404,5 +421,45 @@ describe('Pass 37: Checkout Consent, Stripe Hardening, MCP 405 & Workspace Delet
     });
     expect(mismatch.status).toBe(422);
     expect((await mismatch.json()).error).toBe('WORKSPACE_NAME_CONFIRMATION_MISMATCH');
+
+    // P1-4: past_due workspace with active Stripe subscription ID must return 409 ACTIVE_SUBSCRIPTION_CANCEL_FIRST
+    const pastDueWs = {
+      id: '00000000-0000-0000-0000-000000000101',
+      name: 'Test GmbH',
+      isDemo: false,
+      planTier: 'growth',
+      stripeCustomerId: 'cus_past_due',
+      stripeSubscriptionId: 'sub_past_due',
+      subscriptionStatus: 'past_due',
+    };
+    const pastDueDb = {
+      query: { workspaces: { findFirst: async () => pastDueWs } },
+      transaction: async (fn: (tx: any) => Promise<any>) =>
+        fn({
+          select: () => ({
+            from: () => ({
+              where: () => ({
+                for: async () => [pastDueWs],
+              }),
+            }),
+          }),
+        }),
+    } as any;
+    const pastDueApp = createFinanceAdminRouter({
+      db: pastDueDb,
+      masterKeyHex: '0'.repeat(64),
+      authenticateHuman: async () => ({
+        workspaceId: pastDueWs.id,
+        userId: '00000000-0000-0000-0000-000000000202',
+        role: 'owner',
+      }),
+    });
+    const pastDueRes = await pastDueApp.request('http://localhost/api/v1/finance/workspace', {
+      method: 'DELETE',
+      headers: { authorization: 'Bearer opo_admin_test', 'content-type': 'application/json' },
+      body: JSON.stringify({ confirmWorkspaceName: 'Test GmbH' }),
+    });
+    expect(pastDueRes.status).toBe(409);
+    expect((await pastDueRes.json()).error).toBe('ACTIVE_SUBSCRIPTION_CANCEL_FIRST');
   });
 });

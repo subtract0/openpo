@@ -36,7 +36,9 @@ export function SiteFooter({
             {de ? 'Prüfnachweis' : 'Verify receipt'}
           </a>
           <a href="/.well-known/openbeleg-jwks.json">Ed25519 JWKS</a>
-          <a href="/developers">Developers</a>
+          <a href={de ? '/developers?lang=de' : '/developers'}>
+            {de ? 'Entwickler' : 'Developers'}
+          </a>
           <a href="/benchmark">Benchmark</a>
           <a href="/billing">{de ? 'Preise' : 'Plans'}</a>
           <a href="/docs">{de ? 'Anleitung' : 'Guide'}</a>

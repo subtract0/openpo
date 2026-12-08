@@ -12,11 +12,11 @@ export async function generateMetadata(): Promise<Metadata> {
   const isBeleg = brand === 'openbeleg';
   return {
     title: isBeleg
-      ? 'EN 16931 & Betrugserkennungs-Benchmark (reproduzierbar) | OpenBeleg'
-      : 'Reproducible EN 16931 & Fraud Detection Benchmark | OpenPO',
+      ? 'EN-16931-Regel- & Zahlungsbetrugs-Benchmark (reproduzierbar) | OpenBeleg'
+      : 'Reproducible EN 16931 Compliance & Payment-Fraud Trap Benchmark | OpenPO',
     description: isBeleg
-      ? 'Reproduzierbarer Open-Source-Benchmark ohne Kundendaten: 8 saubere EN-16931-Regime, 10 deterministische Rechen- & IBAN-Fallen, lokale Latenz in ms und SHA-256-Nachweis.'
-      : 'Reproducible zero-customer-data EN 16931 benchmark: 8 clean invoice regimes, 10 deterministic math & BEC fraud traps, local latency in ms, and Ed25519-signed JSON.',
+      ? 'Reproduzierbarer Open-Source-Benchmark ohne Kundendaten: 8 saubere EN-16931-Regime, 10 deterministische Regel- & Zahlungsbetrugs-Fallen (inkl. IBAN-Tausch), lokale Latenz in ms und Ed25519-Signatur.'
+      : 'Reproducible zero-customer-data EN 16931 benchmark: 8 clean invoice regimes, 10 deterministic compliance & payment-fraud traps (incl. IBAN swap), local latency in ms, and Ed25519-signed JSON.',
   };
 }
 
@@ -64,8 +64,8 @@ export default async function BenchmarkPage({
 
           <h1 className="text-3xl font-bold tracking-tight text-neutral-950">
             {de
-              ? 'Reproduzierbarer EN-16931- & Betrugserkennungs-Benchmark'
-              : 'Reproducible EN 16931 & Fraud Detection Benchmark'}
+              ? 'Reproduzierbarer EN-16931-Regel- & Zahlungsbetrugs-Benchmark'
+              : 'Reproducible EN 16931 Compliance & Payment-Fraud Trap Benchmark'}
           </h1>
           <p className="max-w-3xl text-sm leading-relaxed text-neutral-700">
             {de
@@ -102,13 +102,13 @@ export default async function BenchmarkPage({
 
           <div className="rounded-xl border bg-white p-5 shadow-sm">
             <div className="font-mono text-[11px] uppercase text-neutral-500">
-              {de ? 'Lokale Latenz (Median p50 / p95)' : 'Local Latency (Median p50 / p95)'}
+              {de ? 'Lokale Latenz (p50 Median · p95 über alle Fälle)' : 'Local Latency (p50 median · p95 across cases)'}
             </div>
             <div className="mt-1 text-2xl font-bold text-neutral-950">
               {bm.summary.medianCaseP50Ms} ms / {bm.summary.medianCaseP95Ms} ms
             </div>
             <div className="mt-1 font-mono text-[11px] text-neutral-600">
-              {bm.environment.nodeVersion} · {bm.environment.platform}
+              {bm.environment.cpuModel} · {bm.environment.nodeVersion}
             </div>
           </div>
 

@@ -448,7 +448,7 @@ async function main() {
 
   const envLines: string[] = [];
   if (r2) {
-    envLines.push(`WORM_PROVIDER=r2`);
+    envLines.push(`WORM_PROVIDER=r2_bucket_lock`);
     envLines.push(`WORM_S3_ENDPOINT=${r2.euS3Endpoint}`);
     envLines.push(`WORM_S3_REGION=auto`);
     envLines.push(`WORM_S3_BUCKET=${r2.bucket}`);

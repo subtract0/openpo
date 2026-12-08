@@ -113,15 +113,6 @@ export const PLAN_MATRIX_DIFF_ROWS: ReadonlyArray<PlanMatrixDiffRow> = [
     scale: false,
     enterprise: true,
   },
-  {
-    id: 'billing_selfservice',
-    de: 'Rechnungen, Zahlungsmittel und Kündigung im Stripe-Kundenportal',
-    en: 'Invoices, payment method and cancellation in the Stripe customer portal',
-    community: false,
-    growth: true,
-    scale: true,
-    enterprise: true,
-  },
 ];
 
 /**
@@ -227,8 +218,8 @@ export const PLAN_MATRIX_TIERS: ReadonlyArray<PlanMatrixTierSpec> = [
         en: '150 purchase orders per month & 10 cost-centre budgets',
       },
       {
-        de: 'Alle Engine-Funktionen inklusive (siehe Block unten)',
-        en: 'Every engine feature included (see section below)',
+        de: 'Alle Engine-Funktionen inklusive (EN 16931, MCP, 3-Wege-Abgleich, DATEV EXTF v700)',
+        en: 'Every engine feature included (EN 16931, MCP, 3-way match, DATEV EXTF v700)',
       },
       {
         de: 'Rechnungen, Zahlungsmittel und Kündigung im Stripe-Kundenportal',

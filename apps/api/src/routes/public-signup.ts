@@ -13,11 +13,18 @@ import {
   issuePurchaseOrderV2,
   logValidatedReceipt,
   purgeExpiredDemoWorkspaces,
-  sha256Hex,
   submitRequisitionWithAntiSmurfing,
   TERMS_VERSION,
   withDeadlockRetry,
 } from '@openpo/core';
+
+function hmacIpHash(scope: string, rawIp: string): string {
+  const pepper =
+    process.env.OPENPO_IP_HASH_PEPPER?.trim() ||
+    process.env.OPENPO_MASTER_KEY_HEX?.trim() ||
+    'openpo-local-dev-ip-pepper';
+  return crypto.createHmac('sha256', pepper).update(`${scope}:${rawIp}`, 'utf8').digest('hex');
+}
 import { generateAdminApiKey, generateAgentApiKey } from '../middleware/auth';
 import { createPortalRateLimit } from '../middleware/portal-guard';
 
@@ -75,7 +82,7 @@ export function createPublicSignupRouter(deps: {
       c.req.header('cf-connecting-ip') ??
       c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ??
       'unknown';
-    const ipHash = sha256Hex(`openpo-ent-inquiry:${rawIp}`);
+    const ipHash = hmacIpHash('openpo-ent-inquiry', rawIp);
     const inquiryRef = `ENT-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${crypto
       .randomBytes(3)
       .toString('hex')
@@ -91,7 +98,40 @@ export function createPublicSignupRouter(deps: {
       ipHash,
     });
 
-    return c.json({ ok: true, inquiryRef }, 201);
+    // P1-1: Notify operator via configured webhook so no Enterprise lead silently sits unread
+    const notifyUrl = process.env.OPENPO_ENTERPRISE_NOTIFY_WEBHOOK_URL?.trim();
+    let notified = false;
+    if (notifyUrl && /^https:\/\//i.test(notifyUrl)) {
+      try {
+        const res = await fetch(notifyUrl, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            event: 'enterprise.inquiry.created',
+            inquiryRef,
+            companyName: body.companyName,
+            vatId: body.vatId || null,
+            contactEmail: body.contactEmail,
+            useCase: body.useCase,
+            locale: body.locale,
+          }),
+          signal: AbortSignal.timeout(5000),
+        });
+        notified = res.ok;
+      } catch (err) {
+        console.error('[openpo-enterprise-inquiry] operator webhook notify failed:', err);
+      }
+    }
+    console.log(
+      JSON.stringify({
+        event: 'enterprise.inquiry.created',
+        inquiryRef,
+        companyName: body.companyName,
+        notified,
+      })
+    );
+
+    return c.json({ ok: true, inquiryRef, notified }, 201);
   });
 
   router.post('/api/v1/public/workspaces', async (c) => {
@@ -182,7 +222,7 @@ export function createPublicSignupRouter(deps: {
           termsVersion: body.consent.termsVersion,
           dpaVersion: body.consent.dpaVersion,
           b2bConfirmed: true,
-          ipHash: sha256Hex(`openpo-consent:${rawIp}`),
+          ipHash: hmacIpHash('openpo-consent', rawIp),
         });
       }
 

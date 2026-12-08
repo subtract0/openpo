@@ -113,7 +113,8 @@ GET /.well-known/agent-card.json · /.well-known/openbeleg.json · /.well-known/
           <h2>Authentifiziertes Workspace-MCP ({MCP_TOOL_COUNTS.workspace} Tools)</h2>
           <p>
             Für Budgets, Lieferantenstammdaten, Anti-Smurfing-Freigaben, Bestellungen, Ed25519 Spend Leases, 3-Wege-Abgleich
-            und DATEV EXTF v700 (SKR03/SKR04) plus alle {MCP_TOOL_COUNTS.public} zustandslosen EN-16931-Tools: Server-URL{' '}
+            und DATEV EXTF v700 (SKR03/SKR04; SEPA-XML nur Demo &amp; Self-Host, im gehosteten Betrieb pausiert) plus alle{' '}
+            {MCP_TOOL_COUNTS.public} zustandslosen EN-16931-Tools: Server-URL{' '}
             <code>https://api.openpo.dev/v1/mcp</code> mit Header <code>Authorization: Bearer &lt;agent_key&gt;</code>.
           </p>
         </section>
@@ -209,7 +210,7 @@ GET /.well-known/agent-card.json · /.well-known/openpo.json · /.well-known/ope
       <section>
         <h2>Connect an Authenticated Workspace MCP Client ({MCP_TOOL_COUNTS.workspace} Tools)</h2>
         <p>
-          For full procurement control ({MCP_TOOL_COUNTS.workspace} tools: budgets, vendors, anti-smurfing requisitions, PO issuance, Ed25519 spend leases, 3-way invoice match, opt-in <strong>DATEV EXTF v700</strong> / SEPA pain.001 exports, plus all {MCP_TOOL_COUNTS.public} stateless EN 16931 tools), set the server URL to <code>https://api.openpo.dev/v1/mcp</code> and pass <code>Authorization: Bearer &lt;scoped_agent_key&gt;</code>.
+          For full procurement control ({MCP_TOOL_COUNTS.workspace} tools: budgets, vendors, anti-smurfing requisitions, PO issuance, Ed25519 spend leases, 3-way invoice match, opt-in <strong>DATEV EXTF v700</strong> exports — SEPA XML: demo &amp; self-host only, hosted live payment files paused — plus all {MCP_TOOL_COUNTS.public} stateless EN 16931 tools), set the server URL to <code>https://api.openpo.dev/v1/mcp</code> and pass <code>Authorization: Bearer &lt;scoped_agent_key&gt;</code>.
         </p>
       </section>
       <section>

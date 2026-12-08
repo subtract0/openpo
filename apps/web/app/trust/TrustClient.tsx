@@ -275,8 +275,8 @@ export function TrustClient({ initialBrand }: { initialBrand: 'openbeleg' | 'ope
               <ul className="mt-3 space-y-2 text-xs text-neutral-800">
                 <li>✓ {de ? 'Automatischer 3-Wege-Abgleich mit verschlüsseltem Lieferanten-IBAN-Tresor' : 'Automated 3-way matching with encrypted supplier IBAN vault'}</li>
                 <li>✓ {de ? 'Team-Freigaben, 4-Augen-IBAN-Rotation & unveränderliches Audit-Protokoll' : 'Team approvals, 4-eyes IBAN rotation & append-only audit journal'}</li>
-                <li>✓ {de ? 'DATEV EXTF v700 (SKR03/SKR04) & wiederholbar abrufbare SEPA-Batches' : 'DATEV EXTF v700 (SKR03/SKR04) & re-downloadable SEPA export batches'}</li>
-                <li>✓ {de ? `White-Label im Growth-/Scale-Tarif (ohne ${brandName}-Branding auf Portal & Belegen)` : `White-label on Growth/Scale tier (removes ${brandName} branding on portal & documents)`}</li>
+                <li>✓ {de ? 'DATEV EXTF v700 (SKR03/SKR04) & SEPA-XML-Testdateien (Demo & Self-Host; gehosteter Live-Zahllauf pausiert)' : 'DATEV EXTF v700 (SKR03/SKR04) & SEPA XML test files (demo & self-host; hosted live payment files paused)'}</li>
+                <li>✓ {de ? `White-Label-Lieferantenportal im Scale- und Enterprise-Tarif (ohne ${brandName}-/OpenPO-Branding im Portal)` : `White-label supplier portal on Scale & Enterprise plans (removes ${brandName}/OpenPO branding in the portal)`}</li>
               </ul>
               <p className="mt-3 text-[11px] text-neutral-600">
                 {de

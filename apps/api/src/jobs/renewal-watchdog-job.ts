@@ -5,6 +5,7 @@ import * as schema from '@openpo/db';
 import {
   markRenewalContractsAlerted,
   purgeExpiredDemoWorkspaces,
+  purgeExpiredEnterpriseInquiries,
   scanUpcomingRenewalTraps,
 } from '@openpo/core';
 import { sendWorkspaceAlert } from '../services/notifier';
@@ -24,6 +25,10 @@ async function runWatchdog() {
     const purgedDemos = await purgeExpiredDemoWorkspaces(db, 100);
     if (purgedDemos > 0) {
       console.log(`[renewal-watchdog] purged ${purgedDemos} expired demo sandbox workspace(s).`);
+    }
+    const purgedInquiries = await purgeExpiredEnterpriseInquiries(db, 180).catch(() => 0);
+    if (purgedInquiries > 0) {
+      console.log(`[renewal-watchdog] purged ${purgedInquiries} enterprise inquiry record(s) > 180d.`);
     }
 
     const allWorkspaces = await db

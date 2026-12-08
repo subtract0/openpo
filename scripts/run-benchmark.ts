@@ -38,6 +38,7 @@ interface BenchmarkCaseResult {
   labelEn: string;
   expectedOutcome: string;
   actualOutcome: string;
+  expectedCodes?: string[];
   detectedCodes: string[];
   passed: boolean;
   inputSha256: string;
@@ -269,10 +270,10 @@ async function buildSuite() {
     '<cbc:LineExtensionAmount currencyID="EUR">2100.00</cbc:LineExtensionAmount>',
     'br-co-10-line-math'
   );
-  const vatSumTrapXml = mutateXml(
-    DEMO_EN16931_SAMPLES.cleanXrechnung.xml,
-    '<cbc:TaxAmount currencyID="EUR">380.00</cbc:TaxAmount>',
-    '<cbc:TaxAmount currencyID="EUR">410.00</cbc:TaxAmount>',
+  const vatSumTrapXml = mutateLastOccurrence(
+    subCentXml,
+    '<cbc:TaxAmount currencyID="EUR">0.92</cbc:TaxAmount>',
+    '<cbc:TaxAmount currencyID="EUR">1.12</cbc:TaxAmount>',
     'br-co-14-vat-sum'
   );
   const missingExemptionReasonXml = mutateXml(
@@ -283,13 +284,13 @@ async function buildSuite() {
   );
   const missingReverseChargeVatXml = mutateXml(
     reverseChargeXml,
-    /<ram:SpecifiedTaxRegistration>[\s\S]*?ATU12345678[\s\S]*?<\/ram:SpecifiedTaxRegistration>/,
+    /<ram:SpecifiedTaxRegistration>(?:(?!<\/ram:SpecifiedTaxRegistration>)[\s\S])*?ATU12345678(?:(?!<\/ram:SpecifiedTaxRegistration>)[\s\S])*?<\/ram:SpecifiedTaxRegistration>/,
     '',
     'bg23-ae-missing-buyer-vat'
   );
   const missingCatKVatXml = mutateXml(
     intraEuXml,
-    /<ram:SpecifiedTaxRegistration>[\s\S]*?NL123456789B01[\s\S]*?<\/ram:SpecifiedTaxRegistration>/,
+    /<ram:SpecifiedTaxRegistration>(?:(?!<\/ram:SpecifiedTaxRegistration>)[\s\S])*?NL123456789B01(?:(?!<\/ram:SpecifiedTaxRegistration>)[\s\S])*?<\/ram:SpecifiedTaxRegistration>/,
     '',
     'bg23-k-missing-buyer-vat'
   );
@@ -403,6 +404,7 @@ async function buildSuite() {
           expectedNetEur: DEMO_EN16931_SAMPLES.fraudIbanSwap.expectedNetEur,
         },
         expectedOutcome: 'HALT_FRAUD_RISK',
+        expectedCodes: ['CRITICAL_IBAN_MISMATCH'],
       },
       {
         id: 'trap-bt115-overpayment',
@@ -413,6 +415,7 @@ async function buildSuite() {
         mime: 'application/xml',
         opts: { expectedIban: DEMO_EN16931_SAMPLES.prepaidXrechnung.expectedIban },
         expectedOutcome: 'FAIL_COMPLIANCE',
+        expectedCodes: ['BR_CO_16_DUE_PAYABLE'],
       },
       {
         id: 'trap-br-co-15-gross-math',
@@ -423,6 +426,7 @@ async function buildSuite() {
         mime: 'application/xml',
         opts: { expectedIban: DEMO_EN16931_SAMPLES.mathTamperedCii.expectedIban },
         expectedOutcome: 'FAIL_COMPLIANCE',
+        expectedCodes: ['BR_CO_15_GROSS_MATH'],
       },
       {
         id: 'trap-br-co-10-line-math',
@@ -433,16 +437,19 @@ async function buildSuite() {
         mime: 'application/xml',
         opts: { expectedIban: DEMO_EN16931_SAMPLES.cleanXrechnung.expectedIban },
         expectedOutcome: 'FAIL_COMPLIANCE',
+        expectedCodes: ['BR_CO_10_13_NET_SUM'],
       },
       {
         id: 'trap-br-co-14-vat-sum',
-        category: 'BR-CO-14 VAT Sum',
-        labelDe: 'Manipulierte Umsatzsteuersumme (BR-CO-14)',
-        labelEn: 'Tampered VAT sum (BR-CO-14)',
+        category: 'BR-CO-14 VAT Breakdown Sum',
+        labelDe: 'Manipulierte BG-23-USt-Aufschlüsselung (BR-CO-14)',
+        labelEn: 'Tampered BG-23 VAT breakdown sum (BR-CO-14)',
         bytes: new TextEncoder().encode(vatSumTrapXml),
         mime: 'application/xml',
-        opts: { expectedIban: DEMO_EN16931_SAMPLES.cleanXrechnung.expectedIban },
+        opts: { expectedIban: 'DE89370400440532013000' },
         expectedOutcome: 'FAIL_COMPLIANCE',
+        expectedCodes: ['BR_CO_14_VAT_BREAKDOWN_SUM'],
+        exactCodesOnly: true,
       },
       {
         id: 'trap-bg23-missing-bt120',
@@ -453,6 +460,8 @@ async function buildSuite() {
         mime: 'application/xml',
         opts: { expectedIban: 'DE89370400440532013000' },
         expectedOutcome: 'FAIL_COMPLIANCE',
+        expectedCodes: ['VAT_EXEMPTION_AND_REGIME'],
+        exactCodesOnly: true,
       },
       {
         id: 'trap-bg23-ae-missing-buyer-vat',
@@ -463,6 +472,8 @@ async function buildSuite() {
         mime: 'application/xml',
         opts: { expectedIban: 'DE89370400440532013000' },
         expectedOutcome: 'FAIL_COMPLIANCE',
+        expectedCodes: ['VAT_EXEMPTION_AND_REGIME'],
+        exactCodesOnly: true,
       },
       {
         id: 'trap-bg23-k-missing-buyer-vat',
@@ -473,6 +484,8 @@ async function buildSuite() {
         mime: 'application/xml',
         opts: { expectedIban: 'DE89370400440532013000' },
         expectedOutcome: 'FAIL_COMPLIANCE',
+        expectedCodes: ['VAT_EXEMPTION_AND_REGIME'],
+        exactCodesOnly: true,
       },
       {
         id: 'trap-subcent-line-tamper',
@@ -483,6 +496,7 @@ async function buildSuite() {
         mime: 'application/xml',
         opts: { expectedIban: 'DE89370400440532013000' },
         expectedOutcome: 'REJECT_COMPLIANCE',
+        expectedCodes: ['EN16931_LINE_MATH_MISMATCH'],
         useVerifier: true,
       },
       {
@@ -494,6 +508,7 @@ async function buildSuite() {
         mime: 'application/xml',
         opts: {},
         expectedOutcome: 'BLOCKED_PARSE_ERROR',
+        expectedCodes: ['XML_ENTITY_DECLARATION_BLOCKED'],
         expectThrow: true,
       },
     ],
@@ -563,6 +578,12 @@ async function main() {
       }
     });
 
+    const expectedCodes = t.expectedCodes ?? [];
+    const hasAllExpected = expectedCodes.every((code) => detectedCodes.includes(code));
+    const exactMatchOk = t.exactCodesOnly
+      ? detectedCodes.length === expectedCodes.length && hasAllExpected
+      : hasAllExpected;
+
     caseResults.push({
       id: t.id,
       corpus: 'trap',
@@ -571,8 +592,9 @@ async function main() {
       labelEn: t.labelEn,
       expectedOutcome: t.expectedOutcome,
       actualOutcome: actual,
+      expectedCodes,
       detectedCodes,
-      passed: actual === t.expectedOutcome,
+      passed: actual === t.expectedOutcome && exactMatchOk,
       inputSha256: h,
       p50Ms: timing.p50,
       p95Ms: timing.p95,

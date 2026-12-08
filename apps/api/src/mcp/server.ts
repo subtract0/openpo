@@ -618,6 +618,16 @@ function buildScopedMcpServer(deps: McpRouterDeps, principal: McpPrincipal): Mcp
         return scopeDeniedResult('voucher:export');
       }
       if (format === 'sepa_pain001') {
+        const ws = await db.query.workspaces.findFirst({
+          where: eq(schema.workspaces.id, principal.workspaceId),
+          columns: { isDemo: true },
+        });
+        if (!ws?.isDemo && process.env.OPENPO_LIVE_SEPA_ENABLED === 'false') {
+          return errTool('SEPA_LIVE_EXPORT_PAUSED', {
+            message:
+              'Hosted SEPA pain.001 payment files for real invoices are currently paused. Use demo workspaces or self-hosted deployments.',
+          });
+        }
         if (!debtor_name || !debtor_iban) {
           return okTool({ error: 'MISSING_SEPA_DEBTOR_DETAILS' });
         }

@@ -1535,7 +1535,7 @@ export function createFinanceAdminRouter(deps: {
           {
             error: 'ACTIVE_SUBSCRIPTION_CANCEL_FIRST',
             message:
-              'Cancel your active Stripe subscription in the billing portal before permanently deleting this workspace.',
+              'This workspace still has a non-terminated Stripe subscription (active, past_due, or pending). Cancel it in the Stripe billing portal and wait until the billing period ends before permanently deleting this workspace.',
           },
           409
         );

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { Hono } from 'hono';
 import { and, desc, eq, gte, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -7,11 +8,18 @@ import {
   DPA_VERSION,
   PLAN_ENTITLEMENTS,
   recordAuditEvent,
-  sha256Hex,
   TERMS_VERSION,
   type PlanTier,
 } from '@openpo/core';
 import type { HumanAdminPrincipal } from './finance-admin';
+
+function hmacIpHash(scope: string, rawIp: string): string {
+  const pepper =
+    process.env.OPENPO_IP_HASH_PEPPER?.trim() ||
+    process.env.OPENPO_MASTER_KEY_HEX?.trim() ||
+    'openpo-local-dev-ip-pepper';
+  return crypto.createHmac('sha256', pepper).update(`${scope}:${rawIp}`, 'utf8').digest('hex');
+}
 
 function encodeStripeForm(obj: Record<string, unknown>): string {
   const params = new URLSearchParams();
@@ -131,7 +139,7 @@ export function createBillingRouter(deps: {
       c.req.header('cf-connecting-ip') ??
       c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ??
       'unknown';
-    const ipHash = sha256Hex(`openpo-consent:${rawIp}`);
+    const ipHash = hmacIpHash('openpo-consent', rawIp);
 
     const [inserted] = await db
       .insert(schema.billingConsents)
@@ -330,7 +338,7 @@ export function createBillingRouter(deps: {
     try {
       const priceId = resolvePriceId(body.tier, body.interval, body.currency);
       const minuteBucket = Math.floor(Date.now() / 60_000);
-      const idempotencyKey = `openpo-checkout:${workspaceId}:${body.tier}:${body.interval}:${body.currency}:${minuteBucket}`;
+      const idempotencyKey = `openpo-checkout:${workspaceId}:${body.tier}:${body.interval}:${body.currency}:${body.locale}:${consentRow.id}:${minuteBucket}`;
       const isDe = body.locale === 'de';
       const customSubmitMessage = isDe
         ? 'Nur für Unternehmer (§ 14 BGB). Self-Service ohne persönlichen Support und ohne SLA. Kündigung jederzeit zum Laufzeitende im Kundenportal.'

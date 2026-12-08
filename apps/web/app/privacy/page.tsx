@@ -77,15 +77,38 @@ export default async function PrivacyPage({
           <p>
             Abonnements und das Self-Service-Kundenportal werden über Stripe Payments Europe, Ltd. (Irland) abgewickelt.
             E-Mails an die Betreiber-Kontaktadresse <code>{contact.primaryEmail}</code> werden über Porkbun LLC
-            (DNS/Mail-Forwarding) an das Google-Mail-Postfach des Betreibers (Google Ireland Limited / Gmail)
-            weitergeleitet; das betrifft ausschließlich eigene Betreiberkorrespondenz (Vertrag, Rechnung, Datenschutz)
-            und keine Auftragsverarbeitung von Workspace- oder Rechnungsdaten. Rechtsgrundlagen sind Art. 6 Abs. 1
-            lit. b (Vertragserfüllung), lit. c (gesetzliche Pflichten) und lit. f DSGVO (Betriebssicherheit).
+            (DNS/Mail-Forwarding) an das Google-Mail-Postfach des Betreibers (Google Ireland Limited / Gmail; mögliche
+            Weiterübermittlung an Google LLC, USA, auf Grundlage des EU-US Data Privacy Framework) weitergeleitet; das
+            betrifft ausschließlich eigene Betreiberkorrespondenz (Vertrag, Rechnung, Datenschutz) und keine
+            Auftragsverarbeitung von Workspace- oder Rechnungsdaten. Rechtsgrundlagen sind Art. 6 Abs. 1 lit. b
+            (Vertragserfüllung), lit. c (gesetzliche Pflichten) und lit. f DSGVO (Betriebssicherheit).
           </p>
         </section>
 
         <section>
-          <h2>5. Rechte der betroffenen Personen</h2>
+          <h2>5. Zustimmungsprotokoll (AGB/AVV) &amp; Enterprise-Lizenzanfragen</h2>
+          <ul className="list-disc space-y-2 pl-6">
+            <li>
+              <strong>Nachweis von Vertragsschluss &amp; AVV-Abschluss:</strong> Beim Anlegen eines Workspace oder vor
+              dem Checkout speichern wir die akzeptierte AGB- und AVV-Version, die Bestätigung der Unternehmereigenschaft
+              (§ 14 BGB), den Zeitstempel sowie einen mit geheimem Serverschlüssel erzeugten HMAC-SHA-256-Hash der
+              IP-Adresse (keine Klartext-IP). Zweck ist der Nachweis des Vertragsschlusses und der elektronischen AVV
+              (Art. 6 Abs. 1 lit. b, c und f DSGVO). Speicherdauer: Dauer des Workspace bzw. Vertrags zzgl. 3 Jahre
+              (regelmäßige Verjährungsfrist nach § 195 BGB); bei Self-Service-Löschung des Workspace wird der Datensatz
+              mitgelöscht (verschlüsselte Off-Host-Sicherungen laufen spätestens nach 30 Tagen aus).
+            </li>
+            <li>
+              <strong>Enterprise-Lizenzanfragen (<code>/billing#enterprise</code>):</strong> Wenn du über das Formular
+              ein Standardangebot für die kommerzielle Lizenz anfragst, speichern wir Firmenname, optionale USt-ID,
+              geschäftliche E-Mail-Adresse, Einsatzzweck, Sprache und einen HMAC-SHA-256-Hash der IP-Adresse zur
+              Bearbeitung der Anfrage und Missbrauchsabwehr (Art. 6 Abs. 1 lit. b und f DSGVO). Die Datensätze werden
+              automatisch nach 180 Tagen gelöscht, sofern kein Vertrag zustande kommt.
+            </li>
+          </ul>
+        </section>
+
+        <section>
+          <h2>6. Rechte der betroffenen Personen</h2>
           <p>
             Du hast nach der{' '}
             <a href="https://eur-lex.europa.eu/eli/reg/2016/679/oj/de">DSGVO (Art. 15–21 und Art. 77)</a> das Recht auf
@@ -142,13 +165,32 @@ export default async function PrivacyPage({
         <p>
           Stripe Payments Europe, Ltd. (Ireland) processes subscription billing and the self-service portal. Contact
           emails sent to <code>{contact.primaryEmail}</code> are forwarded via Porkbun LLC to the operator&rsquo;s
-          Google Mail inbox (Google Ireland Limited / Gmail); this applies solely to operator correspondence
-          (contracts, billing, privacy) and never to workspace or invoice processing. Legal bases are Art. 6(1)(b),
-          (c), and (f) GDPR.
+          Google Mail inbox (Google Ireland Limited / Gmail; potential onward transfer to Google LLC, USA, under the
+          EU-US Data Privacy Framework); this applies solely to operator correspondence (contracts, billing, privacy)
+          and never to workspace or invoice processing. Legal bases are Art. 6(1)(b), (c), and (f) GDPR.
         </p>
       </section>
       <section>
-        <h2>5. Your GDPR Rights</h2>
+        <h2>5. Consent Ledger (Terms/DPA) &amp; Enterprise Licence Inquiries</h2>
+        <ul className="list-disc space-y-2 pl-6">
+          <li>
+            <strong>Contract &amp; DPA acceptance proof:</strong> When creating a workspace or initiating checkout, we
+            record the accepted Terms and DPA versions, B2B status confirmation (§ 14 BGB), timestamp, and a
+            server-keyed HMAC-SHA-256 hash of the client IP address (no plaintext IP stored). Purpose: proof of
+            contract and electronic Art. 28 GDPR DPA conclusion (Art. 6(1)(b), (c), and (f) GDPR). Retention: contract
+            or workspace duration plus 3 years (§ 195 BGB limitation period); erased immediately upon self-service
+            workspace deletion (encrypted off-host backups expire within 30 days).
+          </li>
+          <li>
+            <strong>Enterprise licence inquiries (<code>/billing#enterprise</code>):</strong> Submitting the licence
+            inquiry form stores company name, optional VAT ID, business email, use case, locale, and a server-keyed
+            HMAC-SHA-256 IP hash to process your request and prevent abuse (Art. 6(1)(b) and (f) GDPR). Records are
+            automatically purged after 180 days unless a contract is concluded.
+          </li>
+        </ul>
+      </section>
+      <section>
+        <h2>6. Your GDPR Rights</h2>
         <p>
           You have the right to access, rectify, erase, restrict, port, or object to processing of your personal data,
           and to lodge a complaint with a supervisory authority (

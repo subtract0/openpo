@@ -2057,7 +2057,10 @@ export default function FinanceDashboardPage() {
           <strong>Streamable HTTP MCP:</strong>{' '}
           <code className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px]">https://api.openpo.dev/v1/mcp</code>{' '}
           (16 workspace tools · <code>Authorization: Bearer opo_live_…</code>) · Keyless public MCP:{' '}
-          <code className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px]">https://api.openpo.dev/v1/mcp/public</code> ·{' '}
+          <code className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px]">
+            {isBelegHost ? 'https://api.openbeleg.de/v1/mcp/public' : 'https://api.openpo.dev/v1/mcp/public'}
+          </code>{' '}
+          ·{' '}
           <a href="/developers" className="font-semibold underline">
             MCP &amp; SDK docs →
           </a>
