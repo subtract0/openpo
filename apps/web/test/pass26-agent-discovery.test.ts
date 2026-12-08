@@ -112,6 +112,7 @@ describe('Pass 26: Host-Aware Agent-Native Discovery (/llms.txt, /SKILL.md, /ope
           '/api/verify-receipt',
           '/api/receipt-pdf',
           '/api/generate-xrechnung',
+          '/api/verify-batch',
           '/api/v1/public/verify-three-way',
           '/.well-known/openbeleg-jwks.json',
           '/v1/mcp/public',

@@ -80,7 +80,7 @@ export function buildSkillMd(brand: VerificationBrand): string {
       '',
       '# OpenBeleg Agent Execution Protocol (Keyless · Zero Storage)',
       '',
-      'Use this skill whenever you need deterministic EN 16931 arithmetic checks (`BR-CO-10/13/14/15/16`, `BG-27/28` line allowances/charges), `BT-115` prepayment payable calculation, IBAN-swap fraud detection, XRechnung/ZUGFeRD generation, or cryptographic Ed25519 receipt verification.',
+      'Use this skill whenever you need deterministic EN 16931 arithmetic checks (`BR-CO-10/13/14/15/16`, `BG-27/28` line allowances/charges, sub-cent 6-decimal `BT-146`/`BT-149` unit-price math), `BT-115` prepayment payable calculation, IBAN-swap fraud detection, XRechnung/ZUGFeRD generation, or cryptographic Ed25519 receipt verification.',
       '',
       '## 1. Preferred Path: Public Streamable HTTP MCP (No API Key Required)',
       '- Endpoint: `https://api.openbeleg.de/v1/mcp/public`',
@@ -556,6 +556,42 @@ export function buildOpenApiSpec(brand: VerificationBrand): Record<string, unkno
           responses: {
             '200': { description: 'Generated XML JSON envelope or ZUGFeRD Hybrid PDF' },
             '422': { description: 'Structured EN 16931 field validation issues' },
+          },
+        },
+      },
+      '/api/verify-batch': {
+        post: {
+          operationId: 'verifyInvoiceBatch',
+          summary: 'Stateless batch verification of up to 15 XML/PDF e-invoices + standalone HTML audit report',
+          description:
+            'Accepts multipart/form-data with up to 15 XRechnung XML or ZUGFeRD PDF files (max 2 MB each, 10 MB total) plus optional expectedIban, expectedVatId, expectedPoNumber, and lang (de|en). Returns deterministic per-file decisions, aggregate totals, and a standalone HTML audit report (zero storage).',
+          requestBody: {
+            required: true,
+            content: {
+              'multipart/form-data': {
+                schema: {
+                  type: 'object',
+                  required: ['files'],
+                  properties: {
+                    files: {
+                      type: 'array',
+                      items: { type: 'string', format: 'binary' },
+                      maxItems: 15,
+                    },
+                    expectedIban: { type: 'string' },
+                    expectedVatId: { type: 'string' },
+                    expectedPoNumber: { type: 'string' },
+                    lang: { type: 'string', enum: ['de', 'en'], default: 'de' },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': { description: 'Batch verification report + standalone HTML report' },
+            '400': { description: 'Missing or too many files' },
+            '413': { description: 'Single file > 2 MB or total batch > 10 MB' },
+            '429': { description: 'Rate limit exceeded' },
           },
         },
       },

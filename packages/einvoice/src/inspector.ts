@@ -1,5 +1,7 @@
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import {
+  computeExactLineNetMinor,
+  formatUnitPricePrecision,
   parseEn16931Document,
   sha256Iban,
   decimalToScaledBigInt,
@@ -116,14 +118,6 @@ export function formatMicroUnits(micro: bigint): string {
   return `${neg ? '-' : ''}${whole.toString()}${frac ? `.${frac}` : ''}`;
 }
 
-function roundHalfUpLineNet(qtyMicro: bigint, unitPriceMinor: bigint): bigint {
-  const prod = qtyMicro * unitPriceMinor;
-  const neg = prod < 0n;
-  const abs = neg ? -prod : prod;
-  const rounded = (abs + 500_000n) / 1_000_000n;
-  return neg ? -rounded : rounded;
-}
-
 function evaluateChecks(
   inv: CanonicalInvoice,
   options: InspectInvoiceOptions
@@ -191,7 +185,10 @@ function evaluateChecks(
     const lineAllow = line.lineAllowancesMinor ?? 0n;
     const lineCharge = line.lineChargesMinor ?? 0n;
     if (lineAllow !== 0n || lineCharge !== 0n) linesWithAllowancesOrCharges += 1;
-    const calc = roundHalfUpLineNet(line.qtyInvoicedMicro, line.unitPriceMinor) - lineAllow + lineCharge;
+    const calc =
+      computeExactLineNetMinor(line.qtyInvoicedMicro, line.unitPriceMinor, line.unitPriceMicro) -
+      lineAllow +
+      lineCharge;
     const diff = line.lineNetMinor - calc;
     const absDiff = diff < 0n ? -diff : diff;
     if (absDiff > 2n) {
@@ -200,7 +197,7 @@ function evaluateChecks(
           ? ` − ${formatMinorUnits(lineAllow)} + ${formatMinorUnits(lineCharge)}`
           : '';
       suspiciousLines.push(
-        `Line ${line.invoiceLineId}: qty ${formatMicroUnits(line.qtyInvoicedMicro)} × ${formatMinorUnits(line.unitPriceMinor)}${adj} = ${formatMinorUnits(calc)}, stated ${formatMinorUnits(line.lineNetMinor)}`
+        `Line ${line.invoiceLineId}: qty ${formatMicroUnits(line.qtyInvoicedMicro)} × ${formatUnitPricePrecision(line.unitPriceMinor, line.unitPriceMicro)}${adj} = ${formatMinorUnits(calc)}, stated ${formatMinorUnits(line.lineNetMinor)}`
       );
     }
   }
@@ -565,7 +562,7 @@ export async function inspectEn16931Invoice(
       description: l.description,
       uomCode: l.uomCode,
       qtyFormatted: formatMicroUnits(l.qtyInvoicedMicro),
-      unitPriceFormatted: formatMinorUnits(l.unitPriceMinor),
+      unitPriceFormatted: formatUnitPricePrecision(l.unitPriceMinor, l.unitPriceMicro),
       ...(l.lineAllowancesMinor && l.lineAllowancesMinor !== 0n
         ? { lineAllowancesFormatted: formatMinorUnits(l.lineAllowancesMinor) }
         : {}),

@@ -1,4 +1,6 @@
 import {
+  computeExactLineNetMinor,
+  formatUnitPricePrecision,
   parseEn16931Document,
   sha256Iban,
   type CanonicalInvoice,
@@ -190,6 +192,31 @@ export function evaluateInvoiceLocally(
       message: `Header net (${formatMinorUnits(inv.totalNetMinor)}) does not match line sum (${formatMinorUnits(expectedNet)}).`,
       messageDe: `Nettobetrag (${formatMinorUnits(inv.totalNetMinor)}) weicht von der Positionssumme (${formatMinorUnits(expectedNet)}) ab.`,
     });
+  }
+
+  // Pass 36 Gate 0b: Per-line EN 16931 arithmetic parity (including sub-cent BT-146/BT-149 & BG-27/BG-28)
+  if (!isCreditNote && inv.lines.length > 0) {
+    for (const line of inv.lines) {
+      const lineAllow = line.lineAllowancesMinor ?? 0n;
+      const lineCharge = line.lineChargesMinor ?? 0n;
+      const calc =
+        computeExactLineNetMinor(line.qtyInvoicedMicro, line.unitPriceMinor, line.unitPriceMicro) -
+        lineAllow +
+        lineCharge;
+      if (absBigInt(line.lineNetMinor - calc) > 2n) {
+        complianceFailed = true;
+        findings.push({
+          gate: 0,
+          code: 'EN16931_LINE_MATH_MISMATCH',
+          severity: 'fail',
+          field: `lines[${line.invoiceLineId}].lineNetMinor`,
+          expected: formatMinorUnits(calc),
+          actual: formatMinorUnits(line.lineNetMinor),
+          message: `Line ${line.invoiceLineId}: qty ${formatMicroUnits(line.qtyInvoicedMicro)} × ${formatUnitPricePrecision(line.unitPriceMinor, line.unitPriceMicro)} (adj. BG-27/28) = ${formatMinorUnits(calc)}, stated ${formatMinorUnits(line.lineNetMinor)}.`,
+          messageDe: `Position ${line.invoiceLineId}: Menge ${formatMicroUnits(line.qtyInvoicedMicro)} × ${formatUnitPricePrecision(line.unitPriceMinor, line.unitPriceMicro)} (inkl. BG-27/28) = ${formatMinorUnits(calc)}, angegeben ${formatMinorUnits(line.lineNetMinor)}.`,
+        });
+      }
+    }
   }
 
   const expectedGross = inv.totalNetMinor + inv.totalVatMinor;
@@ -555,7 +582,7 @@ export function evaluateInvoiceLocally(
             matchMethod: 'unmatched',
             qtyInvoiced: formatMicroUnits(line.qtyInvoicedMicro),
             qtyReceived: null,
-            unitPrice: formatMinorUnits(line.unitPriceMinor),
+            unitPrice: formatUnitPricePrecision(line.unitPriceMinor, line.unitPriceMicro),
             expectedUnitPrice: null,
           });
           findings.push({
@@ -581,7 +608,7 @@ export function evaluateInvoiceLocally(
           matchMethod,
           qtyInvoiced: formatMicroUnits(line.qtyInvoicedMicro),
           qtyReceived: receivedMicro !== null ? formatMicroUnits(receivedMicro) : null,
-          unitPrice: formatMinorUnits(line.unitPriceMinor),
+          unitPrice: formatUnitPricePrecision(line.unitPriceMinor, line.unitPriceMicro),
           expectedUnitPrice: formatMinorUnits(expectedPriceMinor),
         });
 

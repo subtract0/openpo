@@ -28,7 +28,8 @@ export interface CanonicalInvoiceLine {
   description: string;
   uomCode: string | null;
   qtyInvoicedMicro: bigint;
-  unitPriceMinor: bigint;
+  unitPriceMinor: bigint; // 2-decimal minor units (rounded half-up for backwards-compatible DB/PO comparison)
+  unitPriceMicro?: bigint; // 6-decimal micro-units of currency (exact EN 16931 BT-146 / BT-149 sub-cent precision)
   lineAllowancesMinor?: bigint; // BG-27 (BT-136) line-level allowances/discounts
   lineChargesMinor?: bigint; // BG-28 (BT-141) line-level charges/surcharges
   lineNetMinor: bigint;
@@ -243,13 +244,64 @@ function parsePositiveInt32(raw: string | null): number | null {
   return Number.isSafeInteger(n) && n >= 1 && n <= MAX_PG_INT32 ? n : null;
 }
 
-function scaleUnitPriceByBaseQty(priceMinor: bigint, baseQtyRaw: string | null): bigint {
-  if (!baseQtyRaw) return priceMinor;
+function scaleBigIntByBaseQty(scaledPrice: bigint, baseQtyRaw: string | null): bigint {
+  if (!baseQtyRaw) return scaledPrice;
   const baseQtyMicro = decimalToScaledBigInt(baseQtyRaw, 6);
-  if (baseQtyMicro <= 0n || baseQtyMicro === 1_000_000n) return priceMinor;
-  const absPrice = priceMinor < 0n ? -priceMinor : priceMinor;
+  if (baseQtyMicro <= 0n || baseQtyMicro === 1_000_000n) return scaledPrice;
+  const absPrice = scaledPrice < 0n ? -scaledPrice : scaledPrice;
   const scaled = (absPrice * 1_000_000n + baseQtyMicro / 2n) / baseQtyMicro;
-  return priceMinor < 0n ? -scaled : scaled;
+  return scaledPrice < 0n ? -scaled : scaled;
+}
+
+function roundMicroPriceToMinor(priceMicro: bigint): bigint {
+  const neg = priceMicro < 0n;
+  const abs = neg ? -priceMicro : priceMicro;
+  const minor = (abs + 5_000n) / 10_000n;
+  return neg ? -minor : minor;
+}
+
+/**
+ * Pass 36: Exact zero-float EN 16931 line net calculation supporting sub-cent BT-146 unit prices
+ * and BT-149 BaseQuantity scaling (up to 6 decimals, e.g. 0.0067 EUR/h or 45.00 EUR per 1000 units).
+ * Falls back cleanly to 2-decimal unitPriceMinor when unitPriceMicro is not provided.
+ */
+export function computeExactLineNetMinor(
+  qtyInvoicedMicro: bigint,
+  unitPriceMinor: bigint,
+  unitPriceMicro?: bigint
+): bigint {
+  if (unitPriceMicro !== undefined) {
+    // qtyInvoicedMicro (10^-6) * unitPriceMicro (10^-6) = 10^-12 currency units -> divide by 10^10 for 10^-2 minor units
+    const prod = qtyInvoicedMicro * unitPriceMicro;
+    const neg = prod < 0n;
+    const abs = neg ? -prod : prod;
+    const rounded = (abs + 5_000_000_000n) / 10_000_000_000n;
+    return neg ? -rounded : rounded;
+  }
+  const prod = qtyInvoicedMicro * unitPriceMinor;
+  const neg = prod < 0n;
+  const abs = neg ? -prod : prod;
+  const rounded = (abs + 500_000n) / 1_000_000n;
+  return neg ? -rounded : rounded;
+}
+
+/**
+ * Formats an invoice unit price with at least 2 decimals ("19.90") and preserves significant
+ * sub-cent decimals up to 6 places ("0.0067", "0.045", "0.2845") when present.
+ */
+export function formatUnitPricePrecision(unitPriceMinor: bigint, unitPriceMicro?: bigint): string {
+  if (unitPriceMicro !== undefined && unitPriceMicro % 10_000n !== 0n) {
+    const neg = unitPriceMicro < 0n;
+    const abs = neg ? -unitPriceMicro : unitPriceMicro;
+    const whole = abs / 1_000_000n;
+    const fracRaw = (abs % 1_000_000n).toString().padStart(6, '0');
+    const trimmed = fracRaw.replace(/0+$/, '');
+    const frac = trimmed.length < 2 ? fracRaw.slice(0, 2) : trimmed;
+    return `${neg ? '-' : ''}${whole.toString()}.${frac}`;
+  }
+  const neg = unitPriceMinor < 0n;
+  const abs = neg ? -unitPriceMinor : unitPriceMinor;
+  return `${neg ? '-' : ''}${(abs / 100n).toString()}.${(abs % 100n).toString().padStart(2, '0')}`;
 }
 
 /** Pass 3/8 Fix: recursively walk ISO 32000 /Names and /Kids trees with cycle & depth protection */
@@ -479,8 +531,9 @@ function parseUbl21(
         ? String(qtyNode['@_unitCode'])
         : null;
     const qtyInvoicedMicro = decimalToScaledBigInt(textVal(qtyNode) ?? '0', 6);
-    const rawUnitPriceMinor = decimalToScaledBigInt(textVal(line.Price?.PriceAmount) ?? '0', 2);
-    const unitPriceMinor = scaleUnitPriceByBaseQty(rawUnitPriceMinor, textVal(line.Price?.BaseQuantity));
+    const rawUnitPriceMicro = decimalToScaledBigInt(textVal(line.Price?.PriceAmount) ?? '0', 6);
+    const unitPriceMicro = scaleBigIntByBaseQty(rawUnitPriceMicro, textVal(line.Price?.BaseQuantity));
+    const unitPriceMinor = roundMicroPriceToMinor(unitPriceMicro);
     let lineAllowancesMinor = 0n;
     let lineChargesMinor = 0n;
     for (const ac of asArray(line.AllowanceCharge)) {
@@ -500,6 +553,7 @@ function parseUbl21(
       uomCode,
       qtyInvoicedMicro,
       unitPriceMinor,
+      unitPriceMicro,
       lineAllowancesMinor,
       lineChargesMinor,
       lineNetMinor,
@@ -668,11 +722,12 @@ function parseCii(
         : null;
     const qtyInvoicedMicro = decimalToScaledBigInt(textVal(qtyNode) ?? '0', 6);
     const netPriceNode = item.SpecifiedLineTradeAgreement?.NetPriceProductTradePrice;
-    const rawUnitPriceMinor = decimalToScaledBigInt(textVal(netPriceNode?.ChargeAmount) ?? '0', 2);
-    const unitPriceMinor = scaleUnitPriceByBaseQty(
-      rawUnitPriceMinor,
+    const rawUnitPriceMicro = decimalToScaledBigInt(textVal(netPriceNode?.ChargeAmount) ?? '0', 6);
+    const unitPriceMicro = scaleBigIntByBaseQty(
+      rawUnitPriceMicro,
       textVal(netPriceNode?.BasisQuantity)
     );
+    const unitPriceMinor = roundMicroPriceToMinor(unitPriceMicro);
     let lineAllowancesMinor = 0n;
     let lineChargesMinor = 0n;
     for (const ac of asArray(item.SpecifiedLineTradeSettlement?.SpecifiedTradeAllowanceCharge)) {
@@ -697,6 +752,7 @@ function parseCii(
       uomCode,
       qtyInvoicedMicro,
       unitPriceMinor,
+      unitPriceMicro,
       lineAllowancesMinor,
       lineChargesMinor,
       lineNetMinor,

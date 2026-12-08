@@ -1,7 +1,7 @@
 import { and, eq, inArray, ne, sql } from 'drizzle-orm';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import * as schema from '@openpo/db';
-import type { CanonicalInvoice } from '@openpo/einvoice';
+import { computeExactLineNetMinor, type CanonicalInvoice } from '@openpo/einvoice';
 import { computeLineNetMinor, getBudgetBalances } from './ledger-service';
 import { computeLiquidationLegs } from './hardened-services';
 import { applyCreditNoteReversal } from './reversals';
@@ -91,7 +91,10 @@ export function validateEn16931Arithmetic(invoice: CanonicalInvoice): MatchExcep
 
   // Pass 8 Fix: Enforce EN 16931 per-line arithmetic (BR-CO-10) and non-negative quantities/prices on commercial invoices
   for (const line of invoice.lines) {
-    if (!isCreditNote && (line.qtyInvoicedMicro < 0n || line.unitPriceMinor < 0n)) {
+    if (
+      !isCreditNote &&
+      (line.qtyInvoicedMicro < 0n || line.unitPriceMinor < 0n || (line.unitPriceMicro ?? 0n) < 0n)
+    ) {
       errors.push({
         gate: 5,
         code: 'NEGATIVE_LINE_VALUE',
@@ -115,7 +118,9 @@ export function validateEn16931Arithmetic(invoice: CanonicalInvoice): MatchExcep
     }
     if (!isCreditNote) {
       const derivedLineNet =
-        computeLineNetMinor(line.qtyInvoicedMicro, line.unitPriceMinor) - lineAllow + lineCharge;
+        computeExactLineNetMinor(line.qtyInvoicedMicro, line.unitPriceMinor, line.unitPriceMicro) -
+        lineAllow +
+        lineCharge;
       if (absBigInt(derivedLineNet - line.lineNetMinor) > 1n) {
         errors.push({
           gate: 5,

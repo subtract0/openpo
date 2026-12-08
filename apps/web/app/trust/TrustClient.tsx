@@ -144,8 +144,8 @@ export function TrustClient({ initialBrand }: { initialBrand: 'openbeleg' | 'ope
               <ul className="mt-2 list-disc space-y-1.5 pl-5 text-xs leading-relaxed">
                 <li>
                   {de
-                    ? 'Exakte Cent- und Mengenarithmetik ohne Gleitkommafehler (BigInt): BR-CO-10, BR-CO-13, BR-CO-14 (BG-23 Steueraufschlüsselungssumme), BR-CO-15 und BR-CO-16 (inkl. Zeilenrabatte/-zuschläge BG-27/BG-28, Anzahlung BT-113 & Zahlbetrag BT-115).'
-                    : 'Exact integer math with zero float drift (BigInt): BR-CO-10, BR-CO-13, BR-CO-14 (BG-23 VAT breakdown sum), BR-CO-15, and BR-CO-16 (including BG-27/BG-28 line allowances/charges, BT-113 prepaid & BT-115 due payable).'}
+                    ? 'Exakte Cent- und Mengenarithmetik ohne Gleitkommafehler (BigInt): BR-CO-10 (inkl. Sub-Cent-Einzelpreisen BT-146 bis 6 Nachkommastellen & BT-149 Basismenge), BR-CO-13, BR-CO-14 (BG-23 Steueraufschlüsselungssumme), BR-CO-15 und BR-CO-16 (inkl. Zeilenrabatte/-zuschläge BG-27/BG-28, Anzahlung BT-113 & Zahlbetrag BT-115).'
+                    : 'Exact integer math with zero float drift (BigInt): BR-CO-10 (including 6-decimal sub-cent BT-146 unit prices & BT-149 base quantities), BR-CO-13, BR-CO-14 (BG-23 VAT breakdown sum), BR-CO-15, and BR-CO-16 (including BG-27/BG-28 line allowances/charges, BT-113 prepaid & BT-115 due payable).'}
                 </li>
                 <li>
                   {de
@@ -197,7 +197,7 @@ export function TrustClient({ initialBrand }: { initialBrand: 'openbeleg' | 'ope
         {/* Live Standards & Version Radar (December 2026) */}
         <section className="rounded-xl border bg-white p-6 shadow-sm">
           <h2 className="text-base font-bold text-neutral-950">
-            {de ? 'Normen- & Versionsradar (Stand: 7. Dezember 2026)' : 'Standards & Version Radar (as of December 7, 2026)'}
+            {de ? 'Normen- & Versionsradar (Stand: 8. Dezember 2026)' : 'Standards & Version Radar (as of December 8, 2026)'}
           </h2>
           <div className="mt-4 overflow-x-auto">
             <table className="w-full text-left text-xs">
