@@ -3,7 +3,8 @@ export type SeoGuideSlug =
   | 'xrechnung-pruefen'
   | 'en16931-fehlercodes'
   | 'kleinunternehmer-erechnung'
-  | 'reverse-charge-erechnung';
+  | 'reverse-charge-erechnung'
+  | 'innergemeinschaftliche-lieferung-erechnung';
 
 export interface SeoFaqItem {
   question: string;
@@ -30,7 +31,8 @@ export interface SeoGuideDefinition {
     | 'xrechnungPruefen'
     | 'en16931Fehlercodes'
     | 'kleinunternehmerErechnung'
-    | 'reverseChargeErechnung';
+    | 'reverseChargeErechnung'
+    | 'intraCommunityErechnung';
   h1: string;
   intro: string;
   primaryCtaHref: string;
@@ -125,6 +127,14 @@ export const EN16931_ERROR_CODE_ROWS: ErrorCodeRow[] = [
       'Bei Steuerkategorie E (Kleinunternehmer) fehlt der Befreiungsgrund (BT-120) oder es wurde fälschlich 19 % statt 0 % USt. angesetzt; bei Kategorie AE (Reverse Charge) fehlen BT-120/BT-121 (VATEX-EU-AE) oder die USt-IdNr. von Verkäufer (BT-31) und Käufer (BT-48).',
     fix:
       'Für Kleinunternehmer Kategorie E, 0 % USt., BT-120 (§ 19 UStG) und Steuernummer (BT-32, schemeID=FC) setzen; für Reverse Charge Kategorie AE, VATEX-EU-AE sowie BT-31 und BT-48 angeben.',
+  },
+  {
+    code: 'BR-IC-02 / BR-IC-10',
+    title: 'Innergemeinschaftliche EU-Lieferung (§ 4 Nr. 1b UStG · Kat. K)',
+    cause:
+      'Bei Steuerkategorie K fehlen Verkäufer- oder Käufer-USt-IdNr. (BT-31 / BT-48), der EU-Befreiungscode VATEX-EU-IC (BT-121) bzw. Befreiungsgrund (BT-120), oder es wurden identische Ländercodes (z. B. DE -> DE) bzw. ein Steuersatz > 0 % angegeben.',
+    fix:
+      'Steuerkategorie K mit 0 % USt. (BR-IC-05), VATEX-EU-IC + BT-120 (BR-IC-10), beide EU-USt-IdNr. (BT-31 & BT-48, BR-IC-02) und unterschiedliche EU-Ländercodes (z. B. DE -> NL) verwenden.',
   },
   {
     code: 'NO-EMBEDDED-XML / XXE',
@@ -494,6 +504,84 @@ https://api.openbeleg.de/v1/mcp/public  ->  einvoice_generate (tax_regime: "reve
     ],
     related: [
       { href: '/generate?lang=de&preset=reverse-charge', label: '§-13b-Generator direkt öffnen (vorbefüllt)' },
+      { href: '/innergemeinschaftliche-lieferung-erechnung', label: 'Innergemeinschaftliche EU-Lieferung (§ 4 Nr. 1b UStG · Kat. K)' },
+      { href: '/kleinunternehmer-erechnung', label: 'E-Rechnung als Kleinunternehmer (§ 19 UStG)' },
+      { href: '/en16931-fehlercodes', label: 'EN 16931 Fehlercodes & Lösungen' },
+    ],
+  },
+
+  'innergemeinschaftliche-lieferung-erechnung': {
+    slug: 'innergemeinschaftliche-lieferung-erechnung',
+    routeKey: 'intraCommunityErechnung',
+    h1: 'Innergemeinschaftliche Lieferung als E-Rechnung (§ 4 Nr. 1b UStG · Kat. K) erstellen & prüfen',
+    intro:
+      'Erstelle normkonforme XRechnung-3.0.2-XMLs und ZUGFeRD-2.3-Hybrid-PDFs für steuerfreie innergemeinschaftliche EU-Warenlieferungen (EN 16931 Kategorie K, VATEX-EU-IC, 0 % USt., USt-IdNr. BT-31 & BT-48) — kostenlos, ohne Login, ohne Dateispeicherung und mit sofortigem Ed25519-Prüfnachweis.',
+    primaryCtaHref: '/generate?lang=de&preset=intra-community',
+    primaryCtaLabel: 'EU-Lieferung (Kat. K · VATEX-EU-IC) kostenlos erstellen →',
+    secondaryCtaHref: '/check?lang=de',
+    secondaryCtaLabel: 'Eingehende EU-Rechnung kostenlos prüfen',
+    sections: [
+      {
+        heading: 'Unterschied: Innergemeinschaftliche Lieferung (Kat. K) vs. Reverse Charge (Kat. AE)',
+        paragraphs: [
+          'In der Praxis werden steuerfreie EU-Warenlieferungen (§ 4 Nr. 1b i. V. m. § 6a UStG) und grenzüberschreitende B2B-Dienstleistungen (§ 13b UStG) häufig verwechselt. Für körperliche Warenlieferungen von Deutschland an ein Unternehmen in einem anderen EU-Mitgliedstaat (z. B. Niederlande, Frankreich, Österreich oder Polen) schreibt EN 16931 zwingend die Steuerkategorie K („VAT exempt for EEA intra-community supply of goods and services“) statt AE vor.',
+          'Während Reverse-Charge-Dienstleistungen in der Buchhaltung auf Kategorie AE (DATEV BU-Schlüssel 94) gebucht werden, gehört eine steuerfreie EU-Warenlieferung in Kategorie K (beim Käufer als innergemeinschaftlicher Erwerb mit DATEV BU-Schlüssel 19).',
+        ],
+      },
+      {
+        heading: 'Exakte EN-16931-Pflichtfelder für Kategorie K (BR-IC-02, BR-IC-05, BR-IC-10)',
+        paragraphs: [
+          'Damit XRechnung-3.0.2- und ZUGFeRD-Prüfer sowie ERP-/DATEV-Importe die EU-Lieferung fehlerfrei akzeptieren, prüft und erzeugt OpenBeleg alle vier Pflichtbausteine deterministisch:',
+        ],
+        bullets: [
+          'Steuerkategorie K (BT-118 / BT-151) mit exakt 0,00 % Umsatzsteuer und 0,00 € Steuerbetrag (BR-IC-05).',
+          'Gesetzlicher Befreiungsgrund BT-120 („Steuerfreie innergemeinschaftliche Lieferung gemäß § 4 Nr. 1b i. V. m. § 6a UStG.“) samt offiziellem EU-Code BT-121 = VATEX-EU-IC (BR-IC-10).',
+          'Sowohl die deutsche USt-IdNr. des Verkäufers (BT-31, schemeID="VA") als auch die ausländische EU-USt-IdNr. des Käufers (BT-48, schemeID="VA", z. B. NL123456789B01) sind Pflicht (BR-IC-02).',
+          'Grenzüberschreitender Adressschutz: Verkäufer-Land (BG-5 / BT-55) und Käufer-Land (BG-8 / BT-40) müssen sich unterscheiden — eine versehentliche DE→DE-Inlandsrechnung unter Kategorie K blockt der Generator sofort mit INTRA_COMMUNITY_REQUIRES_CROSS_BORDER_EU.',
+        ],
+      },
+      {
+        heading: 'Vorbefüllte Vorlage, automatische DATEV-Zuordnung & §-5a-UWG-Abgrenzung',
+        paragraphs: [
+          'Im Generator (/generate?lang=de&preset=intra-community) ist ein vollständiges DE→NL-Beispiel inklusive VATEX-EU-IC, ZUGFeRD-Hybrid-PDF-Steuerhinweis und 1-Klick-Ed25519-Prüfbericht sofort startklar. In gehosteten OpenPO-Workspaces übernimmt der DATEV-EXTF-v700-Export erkannte Kategorie-K-Eingangsrechnungen automatisch mit BU-Schlüssel 19 (sowie optionalem Skonto in Spalte 13).',
+          'Hinweis (§ 5a UWG): OpenBeleg führt eine offene technische EN-16931-Selbstprüfung mit Ed25519-Prüfnachweis durch — keine Steuerberatung, keine qualifizierte BZSt-/VIES-Liveabfrage der USt-IdNr., kein Nachweis der Gelangensbestätigung (§ 17a UStDV) und kein amtliches DAkkS-/KoSIT-Zertifikat.',
+        ],
+      },
+    ],
+    cliTitle: 'EU-Lieferung (Kat. K / VATEX-EU-IC) per HTTP API, MIT-SDK oder MCP erzeugen',
+    cliCode: `# 1. XRechnung 3.0.2 (§ 4 Nr. 1b UStG, Kategorie K, VATEX-EU-IC) per HTTP API erzeugen
+curl -sS -X POST https://openbeleg.de/api/generate-xrechnung \\
+  -H "content-type: application/json" \\
+  -d '{"invoiceNumber":"IC-2027-001","buyerReference":"PO-NL-2027-01","taxRegime":"intra_community","sellerName":"Nordlicht Werkzeugbau GmbH","sellerVatId":"DE298765432","sellerIban":"DE89370400440532013000","sellerEmail":"billing@nordlicht.example","sellerContactName":"Buchhaltung","sellerContactPhone":"+49 40 123456","sellerAddress":{"street":"Hafenstr. 12","postalCode":"20457","city":"Hamburg","countryCode":"DE"},"buyerName":"Polder Industrie B.V.","buyerVatId":"NL123456789B01","buyerEmail":"ap@polder-industrie.example","buyerAddress":{"street":"Keizersgracht 100","postalCode":"1015AA","city":"Amsterdam","countryCode":"NL"},"currency":"EUR","lines":[{"description":"CNC Fräskopf (EU-Warenlieferung)","uomCode":"C62","qtyMicro":"4000000","unitPriceMinor":"35000","vatRateBps":0}]}'
+
+# 2. Oder per schlüsselfreiem MCP (0 Auth) bzw. MIT-SDK (@openpo/sdk):
+https://api.openbeleg.de/v1/mcp/public  ->  einvoice_generate (tax_regime: "intra_community")
+import { generateEinvoicePublic } from '@openpo/sdk';`,
+    faqs: [
+      {
+        question: 'Welcher EN-16931-Code gilt für eine innergemeinschaftliche Lieferung in XRechnung und ZUGFeRD?',
+        answer:
+          'Für steuerfreie innergemeinschaftliche Warenlieferungen (§ 4 Nr. 1b i. V. m. § 6a UStG) gilt Steuerkategorie K mit 0 % Steuersatz (BR-IC-05), Befreiungscode VATEX-EU-IC (BT-121) und dem Hinweis in BT-120 (BR-IC-10).',
+      },
+      {
+        question: 'Wann verwende ich Kategorie K und wann Kategorie AE (Reverse Charge)?',
+        answer:
+          'Kategorie K gilt für steuerfreie innergemeinschaftliche Warenlieferungen in ein anderes EU-Land (§ 4 Nr. 1b UStG). Kategorie AE gilt für Reverse-Charge-Dienstleistungen oder Bauleistungen nach § 13b UStG.',
+      },
+      {
+        question: 'Warum blockt der Generator meine Kategorie-K-Rechnung bei DE→DE-Adressen?',
+        answer:
+          'Eine innergemeinschaftliche Lieferung setzt zwingend eine Warenbewegung zwischen zwei unterschiedlichen EU-Mitgliedstaaten voraus. Bei identischen Ländercodes verhindert OpenBeleg Fehlrechnungen sofort mit INTRA_COMMUNITY_REQUIRES_CROSS_BORDER_EU.',
+      },
+      {
+        question: 'Ersetzt OpenBeleg die Gelangensbestätigung oder die BZSt-/VIES-USt-IdNr.-Prüfung?',
+        answer:
+          'Nein. OpenBeleg prüft und erzeugt die normkonforme EN-16931-Rechnungsstruktur (BR-IC-02/05/10). Die qualifizierte USt-IdNr.-Bestätigung (§ 18e UStG) und der Buch-/Belegnachweis (Gelangensbestätigung nach § 17a UStDV) bleiben separate Pflichten des Unternehmens.',
+      },
+    ],
+    related: [
+      { href: '/generate?lang=de&preset=intra-community', label: 'EU-Lieferung-Generator direkt öffnen (vorbefüllt)' },
+      { href: '/reverse-charge-erechnung', label: 'Reverse-Charge-E-Rechnung (§ 13b UStG · Kat. AE)' },
       { href: '/kleinunternehmer-erechnung', label: 'E-Rechnung als Kleinunternehmer (§ 19 UStG)' },
       { href: '/en16931-fehlercodes', label: 'EN 16931 Fehlercodes & Lösungen' },
     ],

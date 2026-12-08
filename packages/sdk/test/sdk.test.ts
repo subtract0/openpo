@@ -7,6 +7,8 @@ import {
   verifyOpenBelegReceipt,
   fetchOpenBelegJwks,
   inspectEinvoicePublic,
+  generateEinvoicePublic,
+  OpenBelegValidationError,
   verifyThreeWayPublic,
   fetchSupplierPo,
   acknowledgeSupplierPo,
@@ -196,5 +198,97 @@ describe('@openpo/sdk (MIT, zero AGPL deps)', () => {
       'https://openbeleg.de/api/inspect-einvoice',
       'https://api.openbeleg.de/api/v1/public/verify-three-way',
     ]);
+  });
+
+  it('Pass 35: generates XML (+ Ed25519 receipt), ZUGFeRD PDF bytes, and throws OpenBelegValidationError on 422 via generateEinvoicePublic', async () => {
+    const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      expect(url).toBe('https://openbeleg.de/api/generate-xrechnung');
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        format?: string;
+        buyerAddress?: { countryCode?: string };
+      };
+      if (body.buyerAddress?.countryCode === 'DE') {
+        return new Response(
+          JSON.stringify({
+            ok: false,
+            error: 'XRECHNUNG_VALIDATION_FAILED',
+            issues: [
+              {
+                field: 'buyerAddress.countryCode',
+                code: 'INTRA_COMMUNITY_REQUIRES_CROSS_BORDER_EU',
+                message: 'Cross-border EU required',
+              },
+            ],
+          }),
+          { status: 422, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (body.format === 'zugferd_pdf') {
+        return new Response(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37]), {
+          status: 200,
+          headers: {
+            'content-type': 'application/pdf',
+            'content-disposition': 'attachment; filename="IC-2027-35-zugferd.pdf"',
+            'x-openpo-xml-sha256': 'abcd1234',
+            'x-openpo-page-count': '1',
+          },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          brand: 'openbeleg',
+          taxRegime: 'intra_community',
+          filename: 'IC-2027-35.xml',
+          invoiceTypeCode: '380',
+          xml: '<rsm:CrossIndustryInvoice><ram:CategoryCode>K</ram:CategoryCode></rsm:CrossIndustryInvoice>',
+          xmlSha256: 'abcd1234',
+          totals: { duePayableFormatted: '1400.00' },
+          inspection: { verdict: 'PASS', fraudRisk: false, sourceFormat: 'xrechnung_cii', invoiceNumber: 'IC-2027-35', totals: {}, checks: [] },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const baseParams = {
+      invoiceNumber: 'IC-2027-35',
+      taxRegime: 'intra_community' as const,
+      currency: 'EUR',
+      sellerName: 'Nordlicht GmbH',
+      sellerVatId: 'DE298765432',
+      sellerIban: 'DE89370400440532013000',
+      sellerAddress: { street: 'Hafenstr. 12', postalCode: '20457', city: 'Hamburg', countryCode: 'DE' },
+      buyerName: 'Polder Industrie B.V.',
+      buyerVatId: 'NL123456789B01',
+      buyerAddress: { street: 'Keizersgracht 100', postalCode: '1015AA', city: 'Amsterdam', countryCode: 'NL' },
+      lines: [{ description: 'CNC Fräskopf', qtyMicro: '4000000', unitPriceMinor: '35000', vatRateBps: 0 }],
+    };
+
+    const xmlOut = await generateEinvoicePublic(baseParams, { fetchImpl: mockFetch });
+    expect(xmlOut.format).toBe('xml');
+    expect(xmlOut.taxRegime).toBe('intra_community');
+    expect(xmlOut.xml).toContain('<ram:CategoryCode>K</ram:CategoryCode>');
+    expect(xmlOut.inspection.verdict).toBe('PASS');
+
+    const pdfOut = await generateEinvoicePublic(
+      { ...baseParams, format: 'zugferd_pdf', locale: 'de' },
+      { fetchImpl: mockFetch }
+    );
+    expect(pdfOut.format).toBe('zugferd_pdf');
+    expect(pdfOut.filename).toBe('IC-2027-35-zugferd.pdf');
+    expect(Buffer.from(pdfOut.pdfBytes).toString('ascii')).toBe('%PDF-1.7');
+    expect(pdfOut.xmlSha256).toBe('abcd1234');
+    expect(pdfOut.pageCount).toBe(1);
+
+    await expect(
+      generateEinvoicePublic(
+        {
+          ...baseParams,
+          buyerAddress: { street: 'Kundenweg 1', postalCode: '10115', city: 'Berlin', countryCode: 'DE' },
+        },
+        { fetchImpl: mockFetch }
+      )
+    ).rejects.toThrow(OpenBelegValidationError);
   });
 });

@@ -55,6 +55,7 @@ describe('Pass 24 — Dual-Brand Host-Aware Metadata, Robots & Sitemap', () => {
       'en16931Fehlercodes',
       'kleinunternehmerErechnung',
       'reverseChargeErechnung',
+      'intraCommunityErechnung',
     ] as const) {
       const belegMeta = getRouteMetadataForHost('openbeleg.de', route);
       expect(String(belegMeta.title)).toContain('OpenBeleg');
@@ -83,6 +84,7 @@ describe('Pass 24 — Dual-Brand Host-Aware Metadata, Robots & Sitemap', () => {
     expect(belegMap).toContain('https://openbeleg.de/en16931-fehlercodes');
     expect(belegMap).toContain('https://openbeleg.de/kleinunternehmer-erechnung');
     expect(belegMap).toContain('https://openbeleg.de/reverse-charge-erechnung');
+    expect(belegMap).toContain('https://openbeleg.de/innergemeinschaftliche-lieferung-erechnung');
     expect(belegMap).toContain('https://verify.openbeleg.de/');
     expect(belegMap.every((u) => u.includes('openbeleg.de'))).toBe(true);
 
@@ -118,6 +120,7 @@ describe('Pass 24 — Dual-Brand Host-Aware Metadata, Robots & Sitemap', () => {
       'en16931-fehlercodes',
       'kleinunternehmer-erechnung',
       'reverse-charge-erechnung',
+      'innergemeinschaftliche-lieferung-erechnung',
     ] as const) {
       const guide = SEO_GUIDES[slug];
       expect(guide.faqs.length).toBeGreaterThanOrEqual(4);
@@ -138,6 +141,9 @@ describe('Pass 24 — Dual-Brand Host-Aware Metadata, Robots & Sitemap', () => {
     expect(SEO_GUIDES['reverse-charge-erechnung'].primaryCtaHref).toBe(
       '/generate?lang=de&preset=reverse-charge'
     );
+    expect(SEO_GUIDES['innergemeinschaftliche-lieferung-erechnung'].primaryCtaHref).toBe(
+      '/generate?lang=de&preset=intra-community'
+    );
     const codes = EN16931_ERROR_CODE_ROWS.map((r) => r.code);
     expect(codes).toEqual(
       expect.arrayContaining([
@@ -148,6 +154,7 @@ describe('Pass 24 — Dual-Brand Host-Aware Metadata, Robots & Sitemap', () => {
         'BR-08 / BR-10',
         'BR-DE-18',
         'BR-E-10 / BR-AE-02',
+        'BR-IC-02 / BR-IC-10',
       ])
     );
   });

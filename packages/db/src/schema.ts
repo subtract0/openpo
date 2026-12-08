@@ -396,6 +396,8 @@ export const inboundInvoices = pgTable(
     prepaidMinor: minor('prepaid_minor').notNull().default(0n), // BT-113
     roundingMinor: minor('rounding_minor').notNull().default(0n), // BT-114
     duePayableMinor: minor('due_payable_minor'), // BT-115; unknown for pre-migration records
+    primaryTaxCategory: text('primary_tax_category'), // BG-23 single-category code (S/Z/E/AE/K/G/O) for DATEV EXTF BU mapping
+    skontoMinor: minor('skonto_minor').notNull().default(0n), // Primary BR-DE-18 early-payment Skonto amount for DATEV EXTF col 13
     sepaHoldReason: text('sepa_hold_reason'),
     matchedVendorIbanHash: text('matched_vendor_iban_hash'),
     accountingExportedAt: timestamp('accounting_exported_at', { withTimezone: true }),

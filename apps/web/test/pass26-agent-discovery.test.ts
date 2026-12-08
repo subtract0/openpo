@@ -20,6 +20,8 @@ describe('Pass 26: Host-Aware Agent-Native Discovery (/llms.txt, /SKILL.md, /ope
     expect(llms).toContain('https://openbeleg.de/xrechnung-pruefen');
     expect(llms).toContain('https://openbeleg.de/kleinunternehmer-erechnung');
     expect(llms).toContain('https://openbeleg.de/reverse-charge-erechnung');
+    expect(llms).toContain('https://openbeleg.de/innergemeinschaftliche-lieferung-erechnung');
+    expect(llms).toContain('generateEinvoicePublic');
     expect(llms).toContain('https://openbeleg.de/en16931-fehlercodes');
     expect(llms).toContain('https://openbeleg.de/SKILL.md');
     expect(llms).toContain('https://openbeleg.de/openapi.json');
@@ -32,6 +34,7 @@ describe('Pass 26: Host-Aware Agent-Native Discovery (/llms.txt, /SKILL.md, /ope
     expect(skill).toContain('einvoice_render_report_pdf');
     expect(skill).toContain('einvoice_verify_three_way');
     expect(skill).toContain('verifyOpenBelegReceipt');
+    expect(skill).toContain('generateEinvoicePublic');
     expect(skill).toContain('BR-CO-10/13/14/15/16');
     expect(skill).toContain('https://api.openbeleg.de/api/v1/public/verify-three-way');
     expect(skill).toContain('kleinunternehmer');

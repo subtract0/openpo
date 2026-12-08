@@ -25,6 +25,35 @@ export interface ThreeWayMatchResult {
 const absBigInt = (v: bigint) => (v < 0n ? -v : v);
 
 /**
+ * Pass 35: Derives a single canonical EN 16931 BG-23 VAT category code (S, Z, E, AE, K, G, O, L, M)
+ * when all VAT breakdown rows share one category. Returns null on split-rate/multi-category invoices
+ * so DATEV EXTF falls back safely without misclassifying mixed tax rates.
+ */
+export function derivePrimaryTaxCategory(
+  vatBreakdown?: CanonicalInvoice['vatBreakdown']
+): string | null {
+  if (!vatBreakdown || vatBreakdown.length === 0) return null;
+  const distinct = new Set<string>();
+  for (const row of vatBreakdown) {
+    const code = row.categoryCode?.trim().toUpperCase();
+    if (code) distinct.add(code);
+  }
+  return distinct.size === 1 ? [...distinct][0] : null;
+}
+
+/**
+ * Pass 35: Returns the primary (earliest-tier) positive BR-DE-18 Skonto discount in minor units,
+ * or 0n when no Skonto directive is present on the invoice.
+ */
+export function derivePrimarySkontoMinor(
+  skontoTerms?: CanonicalInvoice['skontoTerms']
+): bigint {
+  const first = skontoTerms?.[0];
+  if (!first || first.discountMinor <= 0n) return 0n;
+  return first.discountMinor;
+}
+
+/**
  * Pass 7 Fix #1: Enforces EN 16931 internal document arithmetic invariants (BR-CO-13 & BR-CO-15).
  * Prevents gross-inflation SEPA attacks where TaxExclusiveAmount matches the PO while
  * TaxInclusiveAmount (wired via SEPA) is inflated beyond Net + VAT.
@@ -260,6 +289,8 @@ export async function ingestAndRunThreeWayMatch(
           prepaidMinor: invoice.prepaidMinor ?? 0n,
           roundingMinor: invoice.roundingMinor ?? 0n,
           duePayableMinor: invoice.duePayableMinor,
+          primaryTaxCategory: derivePrimaryTaxCategory(invoice.vatBreakdown),
+          skontoMinor: derivePrimarySkontoMinor(invoice.skontoTerms),
           rawXmlSha256: invoice.rawXmlSha256,
           wormArchiveUri,
           matchStatus: 'pending',
@@ -684,6 +715,8 @@ export async function ingestAndRunThreeWayMatch(
         prepaidMinor: invoice.prepaidMinor ?? 0n,
         roundingMinor: invoice.roundingMinor ?? 0n,
         duePayableMinor: invoice.duePayableMinor,
+        primaryTaxCategory: derivePrimaryTaxCategory(invoice.vatBreakdown),
+        skontoMinor: derivePrimarySkontoMinor(invoice.skontoTerms),
         matchedVendorIbanHash: outcome !== 'fail' && vendor ? vendor.ibanHash : null,
         rawXmlSha256: invoice.rawXmlSha256,
         wormArchiveUri,

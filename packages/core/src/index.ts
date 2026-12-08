@@ -41,6 +41,8 @@ export {
 export {
   ingestAndRunThreeWayMatch,
   validateEn16931Arithmetic,
+  derivePrimaryTaxCategory,
+  derivePrimarySkontoMinor,
   type MatchException,
   type ThreeWayMatchResult,
 } from './three-way-matcher';

@@ -573,3 +573,173 @@ export async function verifyThreeWayPublic(
   }
   return (await res.json()) as PublicThreeWayVerifyResponse;
 }
+
+export type PublicGenerateTaxRegime =
+  | 'standard'
+  | 'kleinunternehmer'
+  | 'reverse_charge'
+  | 'intra_community';
+
+export interface PublicGeneratePostalAddress {
+  street: string;
+  postalCode: string;
+  city: string;
+  countryCode: string;
+}
+
+export interface PublicGenerateLineInput {
+  poLineNumber?: number;
+  sku?: string;
+  description: string;
+  uomCode?: string;
+  qtyMicro: string;
+  unitPriceMinor: string;
+  vatRateBps?: number;
+}
+
+export interface PublicGenerateEinvoiceParams {
+  invoiceNumber: string;
+  documentType?: '380' | '381' | '384';
+  taxRegime?: PublicGenerateTaxRegime;
+  vatExemptionReason?: string;
+  currency?: string;
+  issueDateIso?: string;
+  dueDateIso?: string;
+  deliveryDateIso?: string;
+  paymentTermsDays?: number;
+  skontoDays?: number;
+  skontoPercent?: number;
+  prepaidMinor?: string;
+  precedingInvoiceNumber?: string;
+  poNumber?: string;
+  buyerReference?: string;
+  buyerName: string;
+  buyerVatId?: string;
+  buyerEmail?: string;
+  buyerAddress: PublicGeneratePostalAddress;
+  sellerName: string;
+  sellerVatId?: string;
+  sellerTaxNumber?: string;
+  sellerIban: string;
+  sellerEmail?: string;
+  sellerContactName?: string;
+  sellerContactPhone?: string;
+  sellerAddress: PublicGeneratePostalAddress;
+  lines: PublicGenerateLineInput[];
+  format?: 'xml' | 'zugferd_pdf';
+  locale?: 'de' | 'en';
+  brand?: OpenBelegBrand;
+}
+
+export interface PublicGenerateValidationIssue {
+  field: string;
+  code: string;
+  btCode?: string;
+  rule?: string;
+  message: string;
+  messageDe?: string;
+}
+
+export class OpenBelegValidationError extends Error {
+  readonly status: number;
+  readonly issues: PublicGenerateValidationIssue[];
+
+  constructor(issues: PublicGenerateValidationIssue[], status = 422) {
+    super(`OPENBELEG_VALIDATION_FAILED:${issues.map((i) => i.code).join(',')}`);
+    this.name = 'OpenBelegValidationError';
+    this.status = status;
+    this.issues = issues;
+  }
+}
+
+export interface PublicGenerateXmlResponse {
+  ok: true;
+  format: 'xml';
+  brand: OpenBelegBrand;
+  taxRegime: PublicGenerateTaxRegime;
+  filename: string;
+  invoiceTypeCode: string;
+  xml: string;
+  xmlSha256: string;
+  totals: Record<string, string>;
+  inspection: PublicInspectResponse;
+  receipt?: OpenBelegVerificationReceipt;
+  jwksUrl?: string;
+}
+
+export interface PublicGeneratePdfResponse {
+  ok: true;
+  format: 'zugferd_pdf';
+  filename: string;
+  pdfBytes: Uint8Array;
+  xmlSha256: string | null;
+  pageCount: number | null;
+}
+
+/**
+ * Generates an EN 16931 / XRechnung 3.0.2 CII XML (with Ed25519 receipt) or a ZUGFeRD Hybrid PDF
+ * via the keyless stateless public endpoint (`POST /api/generate-xrechnung`).
+ * Supports all 4 tax regimes: `standard`, `kleinunternehmer`, `reverse_charge`, and `intra_community`.
+ */
+export async function generateEinvoicePublic(
+  params: PublicGenerateEinvoiceParams & { format: 'zugferd_pdf' },
+  options?: { brand?: OpenBelegBrand; baseUrl?: string; fetchImpl?: typeof fetch }
+): Promise<PublicGeneratePdfResponse>;
+export async function generateEinvoicePublic(
+  params: PublicGenerateEinvoiceParams & { format?: 'xml' },
+  options?: { brand?: OpenBelegBrand; baseUrl?: string; fetchImpl?: typeof fetch }
+): Promise<PublicGenerateXmlResponse>;
+export async function generateEinvoicePublic(
+  params: PublicGenerateEinvoiceParams,
+  options: {
+    brand?: OpenBelegBrand;
+    baseUrl?: string;
+    fetchImpl?: typeof fetch;
+  } = {}
+): Promise<PublicGenerateXmlResponse | PublicGeneratePdfResponse> {
+  const brand: OpenBelegBrand = params.brand ?? options.brand ?? 'openbeleg';
+  const base = (
+    options.baseUrl ?? (brand === 'openpo' ? 'https://openpo.dev' : 'https://openbeleg.de')
+  ).replace(/\/+$/, '');
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const format = params.format ?? 'xml';
+
+  const res = await fetchImpl(`${base}/api/generate-xrechnung`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      accept: format === 'zugferd_pdf' ? 'application/pdf, application/json' : 'application/json',
+    },
+    body: JSON.stringify({ ...params, brand, format }),
+    signal: AbortSignal.timeout(30_000),
+  });
+
+  if (res.status === 422) {
+    const errBody = (await res.json().catch(() => ({}))) as {
+      issues?: PublicGenerateValidationIssue[];
+    };
+    throw new OpenBelegValidationError(Array.isArray(errBody.issues) ? errBody.issues : [], 422);
+  }
+  if (!res.ok) {
+    throw new Error(`OPENBELEG_GENERATE_FAILED:${res.status}`);
+  }
+
+  if (format === 'zugferd_pdf') {
+    const pdfBytes = new Uint8Array(await res.arrayBuffer());
+    const disp = res.headers.get('content-disposition') ?? '';
+    const match = /filename="([^"]+)"/.exec(disp);
+    const pageRaw = res.headers.get('x-openpo-page-count');
+    const pageNum = pageRaw ? Number.parseInt(pageRaw, 10) : Number.NaN;
+    return {
+      ok: true,
+      format: 'zugferd_pdf',
+      filename: match?.[1] ?? `${params.invoiceNumber}-zugferd.pdf`,
+      pdfBytes,
+      xmlSha256: res.headers.get('x-openpo-xml-sha256'),
+      pageCount: Number.isFinite(pageNum) ? pageNum : null,
+    };
+  }
+
+  const body = (await res.json()) as Omit<PublicGenerateXmlResponse, 'format'>;
+  return { ...body, format: 'xml' };
+}

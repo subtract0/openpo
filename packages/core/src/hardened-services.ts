@@ -266,6 +266,8 @@ export async function exportApprovedVouchersAtomic(
         totalGrossMinor: inv.totalGrossMinor,
         prepaidMinor: inv.prepaidMinor,
         duePayableMinor: inv.duePayableMinor,
+        primaryTaxCategory: inv.primaryTaxCategory ?? null,
+        skontoMinor: inv.skontoMinor ?? 0n,
         poNumber: po?.poNumber ?? '',
         vendorName: vendor?.legalName ?? 'UNKNOWN',
         vendorVatId: vendor?.vatId ?? '',
@@ -289,6 +291,8 @@ export async function exportApprovedVouchersAtomic(
           poNumber: r.poNumber,
           vendorName: r.vendorName,
           vendorVatId: r.vendorVatId,
+          taxCategory: r.primaryTaxCategory ?? undefined,
+          skontoMinor: r.skontoMinor > 0n ? r.skontoMinor : undefined,
           rawXmlSha256: lockedInvoices[idx].rawXmlSha256,
         })),
         params.datevOptions
@@ -329,6 +333,7 @@ export async function exportApprovedVouchersAtomic(
           totalGrossMinor: r.totalGrossMinor.toString(),
           prepaidMinor: r.prepaidMinor.toString(),
           duePayableMinor: r.duePayableMinor?.toString() ?? null,
+          skontoMinor: r.skontoMinor.toString(),
         })),
         null,
         2

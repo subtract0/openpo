@@ -114,6 +114,8 @@ jobs:
             test -f migrations/0002_operational_hardening.sql &&
             test -f migrations/0003_security_invariants.sql &&
             test -f migrations/0004_pass16_hardening.sql &&
+            test -f migrations/0005_datev_extf_export_kind.sql &&
+            test -f migrations/0006_invoice_tax_category_and_skonto.sql &&
             test ! -d src &&
             echo 'API image layout verified'
           "

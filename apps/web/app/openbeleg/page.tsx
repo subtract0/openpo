@@ -217,6 +217,16 @@ export default function OpenBelegHomePage() {
               </p>
             </a>
             <a
+              href="/innergemeinschaftliche-lieferung-erechnung"
+              className="rounded-xl border bg-white p-5 shadow-sm transition hover:border-emerald-700"
+            >
+              <div className="font-mono text-[11px] font-bold text-emerald-800">§ 4 NR. 1B USTG · EU-WAREN</div>
+              <h3 className="mt-1 text-sm font-bold text-neutral-950">Innergemeinschaftliche Lieferung (Kat. K)</h3>
+              <p className="mt-1.5 text-xs leading-relaxed text-neutral-600">
+                Kategorie <code>K</code>, <code>VATEX-EU-IC</code>, <code>BR-IC-02/05/10</code>-Schutz &amp; vorbefüllte DE→NL-Vorlage.
+              </p>
+            </a>
+            <a
               href="/en16931-fehlercodes"
               className="rounded-xl border bg-white p-5 shadow-sm transition hover:border-emerald-700"
             >

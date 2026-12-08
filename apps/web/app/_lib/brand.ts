@@ -126,7 +126,8 @@ export type BrandedRouteKey =
   | 'xrechnungPruefen'
   | 'en16931Fehlercodes'
   | 'kleinunternehmerErechnung'
-  | 'reverseChargeErechnung';
+  | 'reverseChargeErechnung'
+  | 'intraCommunityErechnung';
 
 export function getRouteMetadataForHost(
   rawHost: string | null | undefined,
@@ -212,6 +213,11 @@ export function getRouteMetadataForHost(
           description:
             'XRechnung 3.0.2 & ZUGFeRD-PDF für Reverse Charge (§ 13b UStG, Kategorie AE, VATEX-EU-AE, BT-31 & BT-48) kostenlos ohne Login erstellen und auf BR-AE-02/10 prüfen.',
         },
+        intraCommunityErechnung: {
+          title: 'Innergemeinschaftliche Lieferung E-Rechnung (§ 4 Nr. 1b UStG · Kat. K) | OpenBeleg',
+          description:
+            'XRechnung 3.0.2 & ZUGFeRD-PDF für steuerfreie innergemeinschaftliche EU-Warenlieferungen (Kategorie K, VATEX-EU-IC, BT-31 & BT-48) kostenlos ohne Login erstellen und prüfen.',
+        },
       }
     : {
         verify: {
@@ -289,6 +295,11 @@ export function getRouteMetadataForHost(
           description:
             'XRechnung 3.0.2 & ZUGFeRD-PDF für Reverse Charge (§ 13b UStG, Kategorie AE, VATEX-EU-AE, BT-31 & BT-48) deterministisch erstellen und auf BR-AE-02/10 prüfen.',
         },
+        intraCommunityErechnung: {
+          title: 'Innergemeinschaftliche Lieferung E-Rechnung (§ 4 Nr. 1b UStG · Kat. K) | OpenPO',
+          description:
+            'XRechnung 3.0.2 & ZUGFeRD-PDF für steuerfreie innergemeinschaftliche EU-Warenlieferungen (Kategorie K, VATEX-EU-IC, BT-31 & BT-48) deterministisch erstellen und prüfen.',
+        },
       };
 
   const entry = map[route];
@@ -327,6 +338,7 @@ export function getRobotsForHost(rawHost: string | null | undefined): MetadataRo
             '/en16931-fehlercodes',
             '/kleinunternehmer-erechnung',
             '/reverse-charge-erechnung',
+            '/innergemeinschaftliche-lieferung-erechnung',
             '/docs',
             '/developers',
             '/billing',
@@ -393,6 +405,7 @@ export function getSitemapForHost(rawHost: string | null | undefined): MetadataR
       '/en16931-fehlercodes',
       '/kleinunternehmer-erechnung',
       '/reverse-charge-erechnung',
+      '/innergemeinschaftliche-lieferung-erechnung',
       '/docs',
       '/developers',
       '/billing',
