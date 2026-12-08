@@ -65,20 +65,22 @@ export default async function PrivacyPage({
           <p>
             Ein angelegter Arbeitsbereich speichert Einkaufsdaten, Lieferantenkontakte, verschlüsselte
             Lieferanten-Bankdaten, Bestellungen, Wareneingänge, Prüfprotokolle und hochgeladene Portal-Belege auf der
-            EU-VPS-Infrastruktur (Hostinger) sowie verschlüsselte Wiederherstellungskopien auf einem getrennten
-            Betreiber-System. Das Dashboard speichert den Workspace-Zugangsschlüssel nur lokal im Browser (
-            <code>localStorage</code>). Vor der Eingabe realer personenbezogener Daten siehe{' '}
-            <a href="/dpa?lang=de">AVV nach Art. 28 DSGVO</a>.
+            EU-VPS-Infrastruktur von Hostinger (Rechenzentrum Vilnius, Litauen) sowie tägliche, <code>age</code>-verschlüsselte
+            Sicherungskopien auf einem getrennten Betreibersystem (Rotation: 30 Tage). Das Dashboard speichert den
+            Workspace-Zugangsschlüssel nur lokal im Browser (<code>localStorage</code>). Vor der Eingabe realer
+            personenbezogener Daten siehe <a href="/dpa?lang=de">AVV nach Art. 28 DSGVO</a>.
           </p>
         </section>
 
         <section>
           <h2>4. Abrechnung, Hosting &amp; Korrespondenz</h2>
           <p>
-            Abonnements und das Self-Service-Kundenportal werden über Stripe Payments Europe abgewickelt. E-Mails an{' '}
-            <code>{contact.primaryEmail}</code> werden über Porkbun-Mail-Forwarding an das Betreiberpostfach
-            weitergeleitet. Rechtsgrundlagen sind Art. 6 Abs. 1 lit. b (Vertragserfüllung), lit. c (gesetzliche
-            Pflichten) und lit. f DSGVO (Betriebssicherheit).
+            Abonnements und das Self-Service-Kundenportal werden über Stripe Payments Europe, Ltd. (Irland) abgewickelt.
+            E-Mails an die Betreiber-Kontaktadresse <code>{contact.primaryEmail}</code> werden über Porkbun LLC
+            (DNS/Mail-Forwarding) an das Google-Mail-Postfach des Betreibers (Google Ireland Limited / Gmail)
+            weitergeleitet; das betrifft ausschließlich eigene Betreiberkorrespondenz (Vertrag, Rechnung, Datenschutz)
+            und keine Auftragsverarbeitung von Workspace- oder Rechnungsdaten. Rechtsgrundlagen sind Art. 6 Abs. 1
+            lit. b (Vertragserfüllung), lit. c (gesetzliche Pflichten) und lit. f DSGVO (Betriebssicherheit).
           </p>
         </section>
 
@@ -128,18 +130,21 @@ export default async function PrivacyPage({
         <h2>3. Hosted Workspaces and Supplier Portals</h2>
         <p>
           A hosted workspace stores procurement records, supplier contacts, encrypted banking fields, purchase orders,
-          goods receipts, matching logs, and supplier portal uploads on EU VPS infrastructure (Hostinger), with
-          encrypted recovery copies on a separate operator-controlled system. The dashboard stores your workspace key
-          only in local browser storage. Review the <a href="/dpa?lang=en">GDPR Art. 28 DPA draft</a> before entering
-          identifiable supplier or employee data.
+          goods receipts, matching logs, and supplier portal uploads on EU VPS infrastructure operated by Hostinger
+          (Vilnius, Lithuania data centre), plus daily <code>age</code>-encrypted recovery snapshots on a separate
+          operator-controlled system (30-day rotation). The dashboard stores your workspace key only in local browser
+          storage. Review the <a href="/dpa?lang=en">GDPR Art. 28 DPA</a> before entering identifiable supplier or
+          employee data.
         </p>
       </section>
       <section>
         <h2>4. Billing, Infrastructure &amp; Correspondence</h2>
         <p>
-          Stripe Payments Europe processes subscription billing and the self-service portal. Contact emails sent to{' '}
-          <code>{contact.primaryEmail}</code> are forwarded via Porkbun to the operator&rsquo;s mailbox. Legal bases
-          are Art. 6(1)(b), (c), and (f) GDPR.
+          Stripe Payments Europe, Ltd. (Ireland) processes subscription billing and the self-service portal. Contact
+          emails sent to <code>{contact.primaryEmail}</code> are forwarded via Porkbun LLC to the operator&rsquo;s
+          Google Mail inbox (Google Ireland Limited / Gmail); this applies solely to operator correspondence
+          (contracts, billing, privacy) and never to workspace or invoice processing. Legal bases are Art. 6(1)(b),
+          (c), and (f) GDPR.
         </p>
       </section>
       <section>

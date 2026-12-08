@@ -1,0 +1,303 @@
+{
+  "schema": "openpo.benchmark.v1",
+  "engineVersion": "2.0.0",
+  "generatedAt": "2026-12-08",
+  "corpusSha256": "36d50a8ad08cf5ebf25bac06beb1dc5248afbc04f7dd5ed6585517cef68a1a44",
+  "environment": {
+    "nodeVersion": "v26.14.0",
+    "platform": "darwin/arm64",
+    "cpuModel": "Apple M4 Max",
+    "iterationsPerCase": 15
+  },
+  "summary": {
+    "totalCases": 18,
+    "cleanCases": 8,
+    "cleanPassed": 8,
+    "falsePositives": 0,
+    "falsePositiveRatePct": 0,
+    "trapCases": 10,
+    "trapsDetected": 10,
+    "trapRecallPct": 100,
+    "medianCaseP50Ms": 0.093,
+    "medianCaseP95Ms": 1.207
+  },
+  "cases": [
+    {
+      "id": "clean-xrechnung-ubl",
+      "corpus": "clean",
+      "category": "XRechnung 3.0 UBL (19%)",
+      "labelDe": "Standard-XRechnung 3.0 UBL (19 % USt.)",
+      "labelEn": "Standard XRechnung 3.0 UBL (19% VAT)",
+      "expectedOutcome": "PASS",
+      "actualOutcome": "PASS",
+      "detectedCodes": [],
+      "passed": true,
+      "inputSha256": "e0039b455a7128060e6c8eadc659e43311842648ba8037014d9b97fbee9b0f3a",
+      "p50Ms": 0.182,
+      "p95Ms": 0.31
+    },
+    {
+      "id": "clean-prepaid-bt115",
+      "corpus": "clean",
+      "category": "Prepayment BT-113 / BT-115",
+      "labelDe": "Schlussrechnung nach Anzahlung (BT-115 = 19,00 €)",
+      "labelEn": "Final invoice after prepayment (BT-115 = €19.00)",
+      "expectedOutcome": "PASS",
+      "actualOutcome": "PASS",
+      "detectedCodes": [],
+      "passed": true,
+      "inputSha256": "c1f1e3fa51a8c3dcc0803552624539d74489504ddcb11ab7a4382ba28ab483a0",
+      "p50Ms": 0.154,
+      "p95Ms": 0.542
+    },
+    {
+      "id": "clean-zugferd-pdf",
+      "corpus": "clean",
+      "category": "ZUGFeRD 2.4 PDF/A-3 Hybrid",
+      "labelDe": "ZUGFeRD 2.4 Hybrid-PDF mit eingebettetem XML",
+      "labelEn": "ZUGFeRD 2.4 Hybrid PDF with embedded XML",
+      "expectedOutcome": "PASS",
+      "actualOutcome": "PASS",
+      "detectedCodes": [],
+      "passed": true,
+      "inputSha256": "90e92b1829207e0a84b72e81d3cda7005141d9f831d27647d0c4b0d51ba3ba37",
+      "p50Ms": 0.593,
+      "p95Ms": 1.207
+    },
+    {
+      "id": "clean-kleinunternehmer-e",
+      "corpus": "clean",
+      "category": "BG-23 Cat E (§ 19 UStG)",
+      "labelDe": "Kleinunternehmer (§ 19 UStG, Kat. E, BT-120, BT-32)",
+      "labelEn": "Small business (§ 19 UStG, Cat E, BT-120, BT-32)",
+      "expectedOutcome": "PASS",
+      "actualOutcome": "PASS",
+      "detectedCodes": [],
+      "passed": true,
+      "inputSha256": "158c04922aa846971565f3263f58c1dc9a748c28fc4b0ff5cb71a86d9d42555e",
+      "p50Ms": 0.142,
+      "p95Ms": 0.561
+    },
+    {
+      "id": "clean-reverse-charge-ae",
+      "corpus": "clean",
+      "category": "BG-23 Cat AE (§ 13b UStG)",
+      "labelDe": "Reverse Charge (§ 13b UStG, Kat. AE, VATEX-EU-AE)",
+      "labelEn": "Reverse Charge (§ 13b UStG, Cat AE, VATEX-EU-AE)",
+      "expectedOutcome": "PASS",
+      "actualOutcome": "PASS",
+      "detectedCodes": [],
+      "passed": true,
+      "inputSha256": "c655df67a03f3ede66bc4d80036acb62fc457af4decc459df64a1cc032355c41",
+      "p50Ms": 0.099,
+      "p95Ms": 0.109
+    },
+    {
+      "id": "clean-intra-eu-k",
+      "corpus": "clean",
+      "category": "BG-23 Cat K (§ 4 Nr. 1b UStG)",
+      "labelDe": "Innergemeinschaftliche Lieferung (Kat. K, VATEX-EU-IC)",
+      "labelEn": "Intra-EU Supply (Cat K, VATEX-EU-IC)",
+      "expectedOutcome": "PASS",
+      "actualOutcome": "PASS",
+      "detectedCodes": [],
+      "passed": true,
+      "inputSha256": "cfbea42f0a6013e2ded23f030a149386f1757427b8af83dc9951d5dbd8eab46f",
+      "p50Ms": 0.131,
+      "p95Ms": 0.419
+    },
+    {
+      "id": "clean-skonto-br-de-18",
+      "corpus": "clean",
+      "category": "XRechnung BR-DE-18 Skonto",
+      "labelDe": "Rechnung mit BR-DE-18 Skonto (2 % / 10 Tage)",
+      "labelEn": "Invoice with BR-DE-18 Skonto (2% / 10 days)",
+      "expectedOutcome": "PASS",
+      "actualOutcome": "PASS",
+      "detectedCodes": [],
+      "passed": true,
+      "inputSha256": "bac4159bee2d46fc43e5c612460adc7b1b94882eb19d7b4de9e50f5e15a9962a",
+      "p50Ms": 0.11,
+      "p95Ms": 0.237
+    },
+    {
+      "id": "clean-subcent-bt146",
+      "corpus": "clean",
+      "category": "Sub-Cent BT-146 (6 decimals)",
+      "labelDe": "Sub-Cent-Stückpreis 0,0067 €/h × 720 h = 4,82 €",
+      "labelEn": "Sub-cent unit price €0.0067/h × 720h = €4.82",
+      "expectedOutcome": "PASS",
+      "actualOutcome": "PASS",
+      "detectedCodes": [],
+      "passed": true,
+      "inputSha256": "7204ef65cde55373a2d65afbf3259bec0c1b16808fa97d57aee7c698f8bdb447",
+      "p50Ms": 0.076,
+      "p95Ms": 0.122
+    },
+    {
+      "id": "trap-bec-iban-swap",
+      "corpus": "trap",
+      "category": "BEC IBAN Swap",
+      "labelDe": "BEC-IBAN-Tausch + Preisaufschlag",
+      "labelEn": "BEC IBAN swap + price inflation",
+      "expectedOutcome": "HALT_FRAUD_RISK",
+      "actualOutcome": "HALT_FRAUD_RISK",
+      "detectedCodes": [
+        "CRITICAL_IBAN_MISMATCH",
+        "HEADER_NET_VARIANCE"
+      ],
+      "passed": true,
+      "inputSha256": "ee3c35dbce2a92ceb4d5d0311de38b9f756b3b89a01fb868926a422f0b7eb87d",
+      "p50Ms": 0.058,
+      "p95Ms": 0.081
+    },
+    {
+      "id": "trap-bt115-overpayment",
+      "corpus": "trap",
+      "category": "BT-115 Prepayment Overpayment",
+      "labelDe": "BT-115-Überzahlung (119 € statt 19 € Zahlbetrag)",
+      "labelEn": "BT-115 overpayment (€119 instead of €19 due)",
+      "expectedOutcome": "FAIL_COMPLIANCE",
+      "actualOutcome": "FAIL_COMPLIANCE",
+      "detectedCodes": [
+        "BR_CO_16_DUE_PAYABLE"
+      ],
+      "passed": true,
+      "inputSha256": "e9cdf5911f6b70b9caf11bd7c1b3ca7f9166cf9f2362665829f5298a654ab9cb",
+      "p50Ms": 0.099,
+      "p95Ms": 0.19
+    },
+    {
+      "id": "trap-br-co-15-gross-math",
+      "corpus": "trap",
+      "category": "BR-CO-15 Gross Math",
+      "labelDe": "Manipulierte Bruttosumme (BR-CO-15)",
+      "labelEn": "Tampered gross total (BR-CO-15)",
+      "expectedOutcome": "FAIL_COMPLIANCE",
+      "actualOutcome": "FAIL_COMPLIANCE",
+      "detectedCodes": [
+        "BR_CO_15_GROSS_MATH"
+      ],
+      "passed": true,
+      "inputSha256": "9a28f5552bf354c8d47e62ee9043c318cb2f26a762433b39df193c04eae246db",
+      "p50Ms": 0.058,
+      "p95Ms": 0.074
+    },
+    {
+      "id": "trap-br-co-10-line-math",
+      "corpus": "trap",
+      "category": "BR-CO-10 Line Arithmetic",
+      "labelDe": "Manipulierte Positionszeile (BR-CO-10)",
+      "labelEn": "Tampered invoice line arithmetic (BR-CO-10)",
+      "expectedOutcome": "FAIL_COMPLIANCE",
+      "actualOutcome": "FAIL_COMPLIANCE",
+      "detectedCodes": [
+        "BR_CO_10_13_NET_SUM"
+      ],
+      "passed": true,
+      "inputSha256": "c520e743da16529bc6a4947aedf03f4c4f96e154c66e9d84a539580acaa4d9cc",
+      "p50Ms": 0.065,
+      "p95Ms": 0.182
+    },
+    {
+      "id": "trap-br-co-14-vat-sum",
+      "corpus": "trap",
+      "category": "BR-CO-14 VAT Sum",
+      "labelDe": "Manipulierte Umsatzsteuersumme (BR-CO-14)",
+      "labelEn": "Tampered VAT sum (BR-CO-14)",
+      "expectedOutcome": "FAIL_COMPLIANCE",
+      "actualOutcome": "FAIL_COMPLIANCE",
+      "detectedCodes": [
+        "BR_CO_15_GROSS_MATH"
+      ],
+      "passed": true,
+      "inputSha256": "db2c13344f768432f6721bd6a80ec822529f00776497b1112c8f3277f6f0a700",
+      "p50Ms": 0.062,
+      "p95Ms": 0.179
+    },
+    {
+      "id": "trap-bg23-missing-bt120",
+      "corpus": "trap",
+      "category": "BG-23 Missing Exemption (BR-E-10)",
+      "labelDe": "Kat. E ohne Steuerbefreiungsgrund (BR-E-10)",
+      "labelEn": "Cat E missing exemption reason (BR-E-10)",
+      "expectedOutcome": "FAIL_COMPLIANCE",
+      "actualOutcome": "FAIL_COMPLIANCE",
+      "detectedCodes": [
+        "VAT_EXEMPTION_AND_REGIME"
+      ],
+      "passed": true,
+      "inputSha256": "efd758455964b33614d43f410adda6f18a13132d712f56304469907498efa9dc",
+      "p50Ms": 0.1,
+      "p95Ms": 0.141
+    },
+    {
+      "id": "trap-bg23-ae-missing-buyer-vat",
+      "corpus": "trap",
+      "category": "BG-23 Reverse Charge (BR-AE-02)",
+      "labelDe": "Reverse Charge ohne Käufer-USt-IdNr. (BR-AE-02)",
+      "labelEn": "Reverse Charge missing buyer VAT ID (BR-AE-02)",
+      "expectedOutcome": "FAIL_COMPLIANCE",
+      "actualOutcome": "FAIL_COMPLIANCE",
+      "detectedCodes": [
+        "BR_08_10_POSTAL_ADDRESSES",
+        "VAT_EXEMPTION_AND_REGIME"
+      ],
+      "passed": true,
+      "inputSha256": "5c3f6f36b549df048fe7c90844df362e20a2a6e11b844602e063dc8201a4b058",
+      "p50Ms": 0.091,
+      "p95Ms": 0.194
+    },
+    {
+      "id": "trap-bg23-k-missing-buyer-vat",
+      "corpus": "trap",
+      "category": "BG-23 Intra-EU Cat K (BR-IC-02)",
+      "labelDe": "Innergem. Lieferung ohne Käufer-USt-IdNr. (BR-IC-02)",
+      "labelEn": "Intra-EU Cat K missing buyer VAT ID (BR-IC-02)",
+      "expectedOutcome": "FAIL_COMPLIANCE",
+      "actualOutcome": "FAIL_COMPLIANCE",
+      "detectedCodes": [
+        "BR_08_10_POSTAL_ADDRESSES",
+        "VAT_EXEMPTION_AND_REGIME"
+      ],
+      "passed": true,
+      "inputSha256": "95a982c53ca6cae245934cf395a2de3683127cf64ca791dc1b4dcdcb859e0829",
+      "p50Ms": 0.093,
+      "p95Ms": 0.107
+    },
+    {
+      "id": "trap-subcent-line-tamper",
+      "corpus": "trap",
+      "category": "Sub-Cent BT-146 Tamper",
+      "labelDe": "Sub-Cent-Zeilenmanipulation (+0,10 € auf 0,0067 €/h)",
+      "labelEn": "Sub-cent line tamper (+€0.10 on €0.0067/h)",
+      "expectedOutcome": "REJECT_COMPLIANCE",
+      "actualOutcome": "REJECT_COMPLIANCE",
+      "detectedCodes": [
+        "EN16931_LINE_MATH_MISMATCH",
+        "BR_CO_14_VAT_BREAKDOWN_SUM"
+      ],
+      "passed": true,
+      "inputSha256": "d476d3fc63319f35a1a48bd1e39ad6f8ec4b6e261a7bb14b94fa2528d831fd90",
+      "p50Ms": 0.088,
+      "p95Ms": 0.117
+    },
+    {
+      "id": "trap-xxe-doctype-injection",
+      "corpus": "trap",
+      "category": "XML Security (XXE / DOCTYPE)",
+      "labelDe": "XXE / DOCTYPE-Injection-Versuch",
+      "labelEn": "XXE / DOCTYPE injection attempt",
+      "expectedOutcome": "BLOCKED_PARSE_ERROR",
+      "actualOutcome": "BLOCKED_PARSE_ERROR",
+      "detectedCodes": [
+        "XML_ENTITY_DECLARATION_BLOCKED"
+      ],
+      "passed": true,
+      "inputSha256": "f3741244699e858a8a25b37976ed8947a10813aa9a70019c4e5c6451f0691a00",
+      "p50Ms": 0.007,
+      "p95Ms": 0.01
+    }
+  ],
+  "resultSha256": "65dba2e08a0a2b85da1b130bbbbf11a2a9c990069ed61554a1bea33b07e2ce2f"
+}

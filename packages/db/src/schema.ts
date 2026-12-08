@@ -53,6 +53,7 @@ export const workspaces = pgTable('workspaces', {
   absTolMinor: minor('abs_tol_minor').notNull().default(500n),
   isDemo: boolean('is_demo').notNull().default(false),
   expiresAt: timestamp('expires_at', { withTimezone: true }),
+  deletionRequestedAt: timestamp('deletion_requested_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -514,4 +515,39 @@ export const auditEvents = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index('idx_audit_events_ws_created').on(t.workspaceId, t.createdAt)]
+);
+
+// 20. Server-Side B2B (§ 14 BGB), Terms & DPA Checkout Consent Ledger (Pass 37)
+export const billingConsents = pgTable(
+  'billing_consents',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    actorUserId: uuid('actor_user_id'),
+    termsVersion: text('terms_version').notNull(),
+    dpaVersion: text('dpa_version').notNull(),
+    b2bConfirmed: boolean('b2b_confirmed').notNull(),
+    ipHash: text('ip_hash').notNull(),
+    acceptedAt: timestamp('accepted_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('idx_billing_consents_ws_accepted').on(t.workspaceId, t.acceptedAt)]
+);
+
+// 21. Structured Enterprise Commercial Licence Inquiries (Pass 37 Wave B2)
+export const enterpriseInquiries = pgTable(
+  'enterprise_inquiries',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    inquiryRef: text('inquiry_ref').notNull().unique(),
+    companyName: text('company_name').notNull(),
+    vatId: text('vat_id'),
+    contactEmail: text('contact_email').notNull(),
+    useCase: text('use_case').notNull(),
+    locale: text('locale').notNull().default('de'),
+    ipHash: text('ip_hash').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('idx_enterprise_inquiries_created').on(t.createdAt)]
 );

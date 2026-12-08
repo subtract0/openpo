@@ -2,8 +2,9 @@ import { FinanceHome } from '../_components/FinanceHome';
 import { buildBrandJsonLd, serializeJsonLd } from '../_lib/brand';
 
 export const metadata = {
-  title: 'Rechnungsabweichungen vor dem Zahllauf erkennen | OpenPO',
-  description: 'OpenPO gleicht E-Rechnungen mit Bestellung, Wareneingang und hinterlegter Lieferanten-IBAN ab. Probiere den Ablauf mit einer Musterrechnung aus.',
+  title: 'OpenPO — Offene E-Rechnungs- & Beschaffungs-Engine (API · MCP · SDK)',
+  description:
+    'EN-16931-E-Rechnungen in der eigenen Software oder im KI-Agenten prüfen, erzeugen und vor Zahlung absichern. Open-Source-Kern (AGPLv3), MIT-SDK & MCP, öffentliche API ohne Schlüssel. Kommerzielle Einbettungslizenz verfügbar.',
   alternates: { canonical: '/de', languages: { en: '/', de: '/de' } },
 };
 

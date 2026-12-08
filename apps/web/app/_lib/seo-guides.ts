@@ -180,7 +180,7 @@ export const SEO_GUIDES: Record<SeoGuideSlug, SeoGuideDefinition> = {
       {
         heading: 'Ed25519-Prüfnachweis & druckbarer PDF-Prüfbericht für Buchhaltung und Empfänger',
         paragraphs: [
-          'Zu jeder Einzelprüfung stellt OpenBeleg einen fälschungssicheren Ed25519-Prüfnachweis (openbeleg.receipt.v1) sowie einen druckbaren A4-PDF-Prüfbericht mit scanbarem QR-Code und eingebettetem JSON aus. Empfänger und Kanzleien prüfen das PDF jederzeit auf openbeleg.de/verify oder komplett offline gegen unseren öffentlichen Schlüssel unter /.well-known/openbeleg-jwks.json.',
+          'Zu jeder Einzelprüfung stellt OpenBeleg einen manipulationserkennbaren Ed25519-Prüfnachweis (openbeleg.receipt.v1) sowie einen druckbaren A4-PDF-Prüfbericht mit scanbarem QR-Code und eingebettetem JSON aus. Empfänger und Kanzleien prüfen das PDF jederzeit auf openbeleg.de/verify oder komplett offline gegen unseren öffentlichen Schlüssel unter /.well-known/openbeleg-jwks.json.',
         ],
       },
     ],

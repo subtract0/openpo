@@ -1,4 +1,10 @@
-import type { VerificationBrand } from '@openpo/einvoice';
+import {
+  DPA_VERSION,
+  MCP_TOOL_COUNTS,
+  PLAN_MATRIX_TIERS,
+  TERMS_VERSION,
+  type VerificationBrand,
+} from '@openpo/einvoice';
 
 const OPENPO_VERSION = '2.0.0';
 
@@ -22,7 +28,8 @@ export function buildLlmsTxt(brand: VerificationBrand): string {
       '- Public Ed25519 JWKS (offline verification): https://openbeleg.de/.well-known/openbeleg-jwks.json',
       '',
       '## Core Pages & Stateless HTTP API',
-      '- [Startseite & Let’s-Encrypt-Modell](https://openbeleg.de/): 99 % gratis, nur Volumen/API/Enterprise zahlt über OpenPO.',
+      '- [Startseite & Offene Prüfstelle](https://openbeleg.de/): Prüfen und Erstellen kostenlos; bezahlte Tarife nur für Workspace-Volumen, White-Label-Portal und kommerzielle Lizenz.',
+      '- [Reproduzierbarer 18-Fälle-Benchmark](https://openbeleg.de/benchmark): Deterministische Messwerte (8 saubere Belege, 10 Fallen) & Ed25519-signiertes JSON unter `/api/benchmark`.',
       '- [E-Rechnung prüfen & Prüfbericht](https://openbeleg.de/check): Einzel- & Stapelprüfung (bis 15 Dateien) inkl. Ed25519-Prüfnachweis & 1-Klick-PDF-Prüfbericht.',
       '- [Prüfnachweis & PDF verifizieren](https://verify.openbeleg.de/): Offline-/Online-Verifikation von ZUGFeRD-PDFs, XRechnungen und `openbeleg.receipt.v1`-Nachweisen.',
       '- [XRechnung 3.0 & ZUGFeRD-PDF erstellen](https://openbeleg.de/generate): Mehrseitig, inkl. Kleinunternehmer (§ 19 UStG), Reverse Charge (§ 13b UStG), innergem. EU-Lieferung (§ 4 Nr. 1b UStG / Kat. K), Skonto (BR-DE-18), Anzahlung (BT-113/115), Goldsiegel & 1-Klick-Ed25519-Prüfbericht.',
@@ -34,7 +41,7 @@ export function buildLlmsTxt(brand: VerificationBrand): string {
       '- [Innergemeinschaftliche Lieferung E-Rechnung (§ 4 Nr. 1b UStG / Kat. K)](https://openbeleg.de/innergemeinschaftliche-lieferung-erechnung): Kategorie `K`, `VATEX-EU-IC`, Pflicht-USt-IdNr. `BT-31` & `BT-48`, `BR-IC-02/05/10`-Schutz & vorbefüllter Generator.',
       '- [EN 16931 & XRechnung Fehlercodes lösen](https://openbeleg.de/en16931-fehlercodes): Kompakte Fehlercode-Referenz (`BR-CO-10/13/15/16`, `BT-115`, `BR-E-10`, `BR-AE-02`, `BR-IC-02`, `BR-08/10`, `BT-25`) mit Behebung.',
       '- [Entwickler & Zero-DB CLI](https://openbeleg.de/developers): Lokale CLI (`check`, `verify`, `verify-batch`, `verify-receipt`, `render-report`, `generate`), MIT-SDK (`@openpo/sdk`: `verifyOpenBelegReceipt`, `inspectEinvoicePublic`, `generateEinvoicePublic`, `verifyThreeWayPublic`) & MCP-Brücke (`@openpo/mcp --public`).',
-      '- [Tarife für Volumen, API & Enterprise](https://openbeleg.de/billing): Self-Serve-Übergang für Kanzleien, ERP-Plattformen & Konzerne.',
+      '- [Tarife für Volumen, White-Label & kommerzielle Lizenz](https://openbeleg.de/billing): Community 0 € · Growth 139 €/Mon. · Scale 369 €/Mon. · Enterprise (kommerzielle Lizenz) 2.490 €/Mon. netto zzgl. USt. (Self-Service, kein Support, kein SLA).',
       '- [Quellcode (AGPLv3 / MIT)](https://github.com/subtract0/openpo)',
       '',
     ].join('\n');
@@ -63,8 +70,9 @@ export function buildLlmsTxt(brand: VerificationBrand): string {
     '- [XRechnung 3.0 & ZUGFeRD PDF Generator](https://openpo.dev/generate): Multi-line XML & Hybrid PDF generator with field-level EN 16931 diagnostics.',
     '- [Workspace Demo](https://openpo.dev/dashboard?autostart=demo): Try the full AP/PO + 4-eyes IBAN + DATEV EXTF v700 workflow with fictional data.',
     '- [Developer Guide](https://openpo.dev/developers): Zero-DB CLI (`check`, `verify`, `verify-batch`, `verify-receipt`, `render-report`, `generate`), stateless HTTP API, Streamable HTTP MCP, and MIT Node SDK (`@openpo/sdk`: `verifyOpenBelegReceipt`, `inspectEinvoicePublic`, `generateEinvoicePublic`, `verifyThreeWayPublic`).',
-    '- [Trust, Criteria & Golden Seal](https://openpo.dev/trust): Open verification criteria, § 5a UWG disclosure, and embeddable badges (`/api/badge`).',
-    '- [Plans & Billing](https://openpo.dev/billing): Self-serve Free / Growth / Scale / Enterprise plans + Stripe portal.',
+    '- [Reproducible 18-Case Benchmark](https://openpo.dev/benchmark): Deterministic EN 16931 / XRechnung 3.0.2 & ZUGFeRD benchmark (8 clean, 10 traps) with Ed25519-signed JSON at `/api/benchmark`.',
+    '- [Trust, Criteria & Seal](https://openpo.dev/trust): Open verification criteria, § 5a UWG disclosure, and embeddable badges (`/api/badge`).',
+    '- [Pricing & Commercial Licence](https://openpo.dev/billing): Community €0 · Growth €139/mo · Scale €369/mo · Enterprise (commercial non-AGPL licence) €2,490/mo net ex. VAT — all engine features in every plan; self-service, no personal support, no SLA.',
     '- [Repository](https://github.com/subtract0/openpo)',
     '',
   ].join('\n');
@@ -187,6 +195,8 @@ export function buildProtocolManifest(
       einvoice_generator_ui: `${webBase}/generate`,
       einvoice_generator_api: `${webBase}/api/generate-xrechnung`,
       batch_verifier_api: `${webBase}/api/verify-batch`,
+      benchmark_ui: `${webBase}/benchmark`,
+      benchmark_api: `${webBase}/api/benchmark`,
       criteria_and_uwg_scope: isBeleg ? 'https://openbeleg.de/kriterien' : 'https://openpo.dev/trust',
       ...(isBeleg
         ? {
@@ -208,8 +218,23 @@ export function buildProtocolManifest(
           }),
     },
     exports: {
-      accounting: ['General CSV', 'DATEV EXTF v700 (SKR03/SKR04, Windows-1252, opt-in)'],
-      sepa: 'pain.001.001.09 XML',
+      accounting: ['DATEV EXTF v700 (SKR03/SKR04, Windows-1252, opt-in)', 'Structured JSON'],
+      sepa: 'pain.001.001.09 XML (demo only; hosted real payment files paused)',
+    },
+    plans: {
+      currency: 'EUR',
+      vat_basis: 'net_ex_vat',
+      support_policy: 'self_service_no_sla',
+      mcp_tool_counts: MCP_TOOL_COUNTS,
+      tiers: PLAN_MATRIX_TIERS.map((t) => ({
+        id: t.id,
+        monthly_eur: t.monthlyEur,
+        annual_eur: t.annualEur,
+        max_pos_per_month: t.maxPosPerMonth,
+        max_budgets: t.maxBudgets,
+        white_label_portal: t.whiteLabelPortal,
+        commercial_non_agpl_license: t.commercialNonAgplLicense,
+      })),
     },
     discovery: {
       llms_txt: `${webBase}/llms.txt`,
@@ -217,10 +242,13 @@ export function buildProtocolManifest(
       openapi: `${webBase}/openapi.json`,
       agent_card: `${webBase}/.well-known/agent-card.json`,
       jwks: `${webBase}/.well-known/openbeleg-jwks.json`,
+      benchmark: `${webBase}/api/benchmark`,
     },
     legal: {
       terms: `${webBase}/terms`,
+      terms_version: TERMS_VERSION,
       dpa: `${webBase}/dpa`,
+      dpa_version: DPA_VERSION,
       privacy: `${webBase}/privacy`,
       impressum: `${webBase}/impressum`,
     },
@@ -646,6 +674,15 @@ export function buildOpenApiSpec(brand: VerificationBrand): Record<string, unkno
           summary: 'Fetch public Ed25519 JWK Set for offline receipt verification',
           responses: {
             '200': { description: 'RFC 8037 OKP Ed25519 JWKS JSON' },
+          },
+        },
+      },
+      '/api/benchmark': {
+        get: {
+          operationId: 'getEn16931Benchmark',
+          summary: 'Fetch reproducible 18-case EN 16931 benchmark result with Ed25519 signature',
+          responses: {
+            '200': { description: 'Deterministic benchmark corpus summary, per-case outcomes, and Ed25519 signature' },
           },
         },
       },

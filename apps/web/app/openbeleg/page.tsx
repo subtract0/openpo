@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { PLAN_MATRIX_TIERS } from '@openpo/einvoice';
 import { SiteNav } from '../_components/SiteNav';
 import { SiteFooter } from '../_components/SiteFooter';
 import { buildBrandJsonLd, serializeJsonLd } from '../_lib/brand';
@@ -6,7 +7,7 @@ import { buildBrandJsonLd, serializeJsonLd } from '../_lib/brand';
 export const metadata: Metadata = {
   title: 'OpenBeleg · Offene technische Prüfstelle für E-Rechnungen (EN 16931)',
   description:
-    'XRechnung 3.0.2 & ZUGFeRD 2.4/2.5 kostenlos prüfen, erstellen und mit kryptografischem Ed25519-Prüfnachweis sowie Goldsiegel versehen. Für 99 % dauerhaft gratis — nur hohes API-Volumen & Enterprise zahlen.',
+    'E-Rechnungen kostenlos prüfen und erzeugen, mit Ed25519-Prüfnachweis. Bezahlte Tarife nur für Workspace-Volumen, White-Label-Portal und kommerzielle Lizenz.',
 };
 
 export default function OpenBelegHomePage() {
@@ -25,7 +26,7 @@ export default function OpenBelegHomePage() {
                 OPENBELEG.DE · OFFENE TECHNISCHE PRÜFSTELLE (EN 16931)
               </span>
               <h1 className="text-3xl font-bold tracking-tight sm:text-4xl">
-                E-Rechnungen kostenlos prüfen &amp; kryptografisch nachweisen — nur die Großen zahlen.
+                E-Rechnungen kostenlos prüfen &amp; kryptografisch nachweisen.
               </h1>
               <p className="text-sm leading-relaxed text-emerald-100/90">
                 OpenBeleg prüft XRechnung 3.0.2 und ZUGFeRD-Hybrid-PDFs deterministisch auf EN-16931-Rechenregeln,
@@ -34,24 +35,24 @@ export default function OpenBelegHomePage() {
                 unter <code>openbeleg.de/verify</code> (oder offline über unseren öffentlichen Schlüssel) sofort
                 verifizieren können.
               </p>
-              <div className="flex flex-wrap gap-3 pt-1">
+              <div className="flex flex-wrap items-center gap-3 pt-1">
                 <a
                   href="/verify?lang=de"
                   className="rounded-lg bg-amber-300 px-5 py-2.5 text-xs font-bold text-neutral-950 hover:bg-amber-200"
                 >
-                  Beleg prüfen &amp; Ed25519-Nachweis erhalten →
+                  Beleg prüfen &amp; Nachweis →
                 </a>
                 <a
                   href="/generate?lang=de"
                   className="rounded-lg border border-white/35 bg-white/10 px-4 py-2.5 text-xs font-semibold text-white hover:bg-white/20"
                 >
-                  Kostenlose ZUGFeRD-PDF mit Goldsiegel erstellen
+                  ZUGFeRD-/XRechnung erstellen
                 </a>
                 <a
                   href="/check?lang=de"
-                  className="rounded-lg border border-white/25 px-4 py-2.5 text-xs font-medium text-emerald-100 hover:bg-white/10"
+                  className="text-xs font-medium text-emerald-100 underline underline-offset-4 hover:text-white"
                 >
-                  Stapelprüfung (bis 15 Belege)
+                  Stapelprüfung (bis 15 Dateien)
                 </a>
               </div>
             </div>
@@ -71,7 +72,7 @@ export default function OpenBelegHomePage() {
           </div>
         </section>
 
-        {/* How it works: Let's Encrypt model */}
+        {/* How it works */}
         <section className="grid gap-4 md:grid-cols-3">
           <div className="rounded-xl border bg-white p-5 shadow-sm">
             <div className="font-mono text-xs font-bold text-emerald-800">1 · PRÜFEN ODER ERSTELLEN</div>
@@ -85,7 +86,7 @@ export default function OpenBelegHomePage() {
             <div className="font-mono text-xs font-bold text-emerald-800">2 · KRYPTOGRAFISCH SIGNIERT</div>
             <h2 className="mt-1 text-base font-bold text-neutral-950">Ed25519-Prüfnachweis &amp; PDF-Prüfbericht</h2>
             <p className="mt-2 text-xs leading-relaxed text-neutral-600">
-              Jede Prüfung erzeugt ein fälschungssicheres <code>openbeleg.receipt.v1</code>-JSON sowie einen
+              Jede Prüfung erzeugt ein manipulationserkennbares <code>openbeleg.receipt.v1</code>-JSON sowie einen
               druckbaren PDF-Prüfbericht mit QR-Code und eingebettetem JSON — verifizierbar gegen{' '}
               <a href="/.well-known/openbeleg-jwks.json" className="font-mono underline text-emerald-800">
                 /.well-known/openbeleg-jwks.json
@@ -94,88 +95,87 @@ export default function OpenBelegHomePage() {
             </p>
           </div>
           <div className="rounded-xl border bg-white p-5 shadow-sm">
-            <div className="font-mono text-xs font-bold text-emerald-800">3 · SKALIEREN WENN NÖTIG</div>
-            <h2 className="mt-1 text-base font-bold text-neutral-950">API, White-Label &amp; AP-Schutz</h2>
+            <div className="font-mono text-xs font-bold text-emerald-800">3 · IN EIGENE SOFTWARE EINBAUEN</div>
+            <h2 className="mt-1 text-base font-bold text-neutral-950">API, MCP, SDK &amp; OpenPO-Engine</h2>
             <p className="mt-2 text-xs leading-relaxed text-neutral-600">
-              Hohe Volumina, eigenes White-Label-Siegel, 4-Augen-IBAN-Schutz, 3-Wege-PO-Abgleich und DATEV EXTF v700
-              laufen nahtlos über den darunterliegenden{' '}
-              <a href="https://openpo.dev" className="font-semibold underline text-emerald-800">
-                OpenPO-Motor
+              Öffentlicher MCP-Endpunkt ohne Schlüssel, lokale Zero-DB-CLI, MIT-SDK und gehostete Workspaces mit
+              3-Wege-Abgleich und DATEV EXTF v700 laufen auf der{' '}
+              <a href="https://openpo.dev/developers" className="font-semibold underline text-emerald-800">
+                OpenPO-Engine →
               </a>
-              .
             </p>
           </div>
         </section>
 
-        {/* Free for 99% vs Enterprise tiers */}
+        {/* Single-source pricing matrix preview */}
         <section className="space-y-4 rounded-2xl border bg-white p-6 shadow-sm sm:p-8">
           <div className="flex flex-wrap items-baseline justify-between gap-3">
             <div>
               <h2 className="text-xl font-bold text-neutral-950">
-                Großzügig gratis für Kleinbetriebe — bezahlt erst bei Volumen &amp; Automatisierung
+                Prüfen und Erstellen kostenlos — Tarife nur für Volumen, White-Label und Lizenz
               </h2>
               <p className="mt-1 text-xs text-neutral-600">
-                Vollautomatisches Self-Serve ohne Vertriebsgespräch und ohne persönlichen Support-Overhead.
+                Alle Engine-Funktionen in jedem Tarif (Self-Service mit öffentlicher Doku, kein Support, kein SLA).
               </p>
             </div>
-            <a href="/billing" className="text-xs font-semibold text-emerald-800 underline">
-              Alle Tarife &amp; Kundenportal →
+            <a href="/billing?lang=de" className="text-xs font-semibold text-emerald-800 underline">
+              Vollständige Tarifmatrix &amp; Kundenportal →
             </a>
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4">
-              <div className="font-mono text-[11px] font-bold text-emerald-800">COMMUNITY · FÜR 99 %</div>
-              <div className="mt-1 text-2xl font-bold text-neutral-950">0 €</div>
-              <ul className="mt-3 space-y-1.5 text-xs text-neutral-700">
-                <li>✓ Unbegrenzte Browser-Prüfung &amp; Erstellung</li>
-                <li>✓ Signierter Ed25519-Prüfnachweis &amp; PDF-Bericht</li>
-                <li>✓ Rundes „Made with OpenBeleg“-Goldsiegel</li>
-                <li>✓ Offener Quellcode (AGPLv3)</li>
-              </ul>
-            </div>
-
-            <div className="rounded-xl border p-4">
-              <div className="font-mono text-[11px] font-bold text-neutral-600">GROWTH · KMU &amp; KANZLEIEN</div>
-              <div className="mt-1 text-2xl font-bold text-neutral-950">139 € / Mon.</div>
-              <ul className="mt-3 space-y-1.5 text-xs text-neutral-700">
-                <li>✓ API-Zugang &amp; Webhooks</li>
-                <li>✓ White-Label (ohne OpenBeleg-Stempel)</li>
-                <li>✓ DATEV EXTF v700 (SKR03/SKR04)</li>
-                <li>✓ Self-Serve über Stripe-Kundenportal</li>
-              </ul>
-            </div>
-
-            <div className="rounded-xl border-2 border-amber-400 bg-amber-50/30 p-4">
-              <div className="font-mono text-[11px] font-bold text-amber-900">SCALE · ERPs &amp; PLATTFORMEN</div>
-              <div className="mt-1 text-2xl font-bold text-neutral-950">369 € / Mon.</div>
-              <ul className="mt-3 space-y-1.5 text-xs text-neutral-700">
-                <li>✓ Hohe API-Kontingente für Massenprüfung</li>
-                <li>✓ 4-Augen-IBAN-Schutz &amp; 3-Wege-PO-Abgleich</li>
-                <li>✓ Lieferanten-Portal &amp; Audit-Journal</li>
-                <li>✓ AI-Agenten-Anbindung per MCP &amp; SDK</li>
-              </ul>
-            </div>
-
-            <div className="rounded-xl border p-4">
-              <div className="font-mono text-[11px] font-bold text-neutral-600">ENTERPRISE · KONZERNE</div>
-              <div className="mt-1 text-2xl font-bold text-neutral-950">2.490 € / Mon.</div>
-              <ul className="mt-3 space-y-1.5 text-xs text-neutral-700">
-                <li>✓ Unbegrenzte Prüf- &amp; Belegvolumina</li>
-                <li>✓ Dedizierte Keys &amp; Einkaufs-Richtlinien</li>
-                <li>✓ SIEM-Export &amp; WORM-Archiv-Anbindung</li>
-                <li>✓ Optionales Drittanbieter-eIDAS-Add-on</li>
-              </ul>
-            </div>
+            {PLAN_MATRIX_TIERS.map((tier) => {
+              const isCommunity = tier.id === 'free';
+              const isScale = tier.id === 'scale';
+              return (
+                <div
+                  key={tier.id}
+                  className={`rounded-xl p-4 ${
+                    isCommunity
+                      ? 'border border-emerald-200 bg-emerald-50/50'
+                      : isScale
+                        ? 'border-2 border-amber-400 bg-amber-50/30'
+                        : 'border border-neutral-200 bg-white'
+                  }`}
+                >
+                  <div
+                    className={`font-mono text-[11px] font-bold uppercase ${
+                      isCommunity
+                        ? 'text-emerald-800'
+                        : isScale
+                          ? 'text-amber-900'
+                          : 'text-neutral-600'
+                    }`}
+                  >
+                    {tier.name.de}
+                  </div>
+                  <div className="mt-1 text-2xl font-bold text-neutral-950">
+                    {tier.monthlyEur === 0
+                      ? '0 €'
+                      : `${tier.monthlyEur.toLocaleString('de-DE')} € / Mon.`}
+                  </div>
+                  <p className="mt-1 text-[11px] text-neutral-600">{tier.tagline.de}</p>
+                  <ul className="mt-3 space-y-1.5 text-xs text-neutral-700">
+                    {tier.highlights.map((h) => (
+                      <li key={h.de}>✓ {h.de}</li>
+                    ))}
+                  </ul>
+                </div>
+              );
+            })}
           </div>
+          <p className="text-[11px] text-neutral-500">
+            ¹ Unbegrenzt = keine feste Obergrenze; faire Nutzung nach AGB § 6. Nur für Unternehmer (§ 14 BGB). Alle
+            Preise netto zzgl. gesetzlicher USt.
+          </p>
         </section>
 
-        {/* Practical German SEO Guides & Error Reference */}
+        {/* Practical German Guides, Error Reference & Reproducible Benchmark (balanced 8-card 2x4 grid) */}
         <section className="space-y-4">
           <h2 className="text-lg font-bold text-neutral-950">
-            Praxis-Leitfäden &amp; EN-16931-Fehlercodes
+            Praxis-Leitfäden, Fehlercodes &amp; Benchmark
           </h2>
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <a
               href="/zugferd-pruefen"
               className="rounded-xl border bg-white p-5 shadow-sm transition hover:border-emerald-700"
@@ -241,9 +241,19 @@ export default function OpenBelegHomePage() {
               className="rounded-xl border bg-white p-5 shadow-sm transition hover:border-emerald-700"
             >
               <div className="font-mono text-[11px] font-bold text-emerald-800">OFFENE PRÜFKRITERIEN</div>
-              <h3 className="mt-1 text-sm font-bold text-neutral-950">Prüfregeln, Normenradar &amp; Goldsiegel</h3>
+              <h3 className="mt-1 text-sm font-bold text-neutral-950">Prüfregeln, Normenradar &amp; Siegel</h3>
               <p className="mt-1.5 text-xs leading-relaxed text-neutral-600">
                 Alle EN-16931-Regeln, §-5a-UWG-Abgrenzung, öffentlicher Ed25519-JWKS-Schlüssel &amp; einbettbare Siegel.
+              </p>
+            </a>
+            <a
+              href="/benchmark?lang=de"
+              className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-5 shadow-sm transition hover:border-emerald-700"
+            >
+              <div className="font-mono text-[11px] font-bold text-emerald-800">BENCHMARK · 18 FÄLLE</div>
+              <h3 className="mt-1 text-sm font-bold text-neutral-950">Reproduzierbarer EN-16931-Korpus</h3>
+              <p className="mt-1.5 text-xs leading-relaxed text-neutral-600">
+                8 saubere Belege &amp; 10 Fallen (BT-115, IBAN-Swap, Sub-Cent, XXE) — lokal mit <code>pnpm benchmark</code> reproduzierbar.
               </p>
             </a>
           </div>

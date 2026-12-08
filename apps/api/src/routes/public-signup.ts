@@ -1,16 +1,21 @@
+import crypto from 'node:crypto';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import * as schema from '@openpo/db';
-import { sha256Iban } from '@openpo/einvoice';
+import { buildXRechnungCiiXml, parseEn16931Document, sha256Iban } from '@openpo/einvoice';
 import {
   approveAndIssueRequisitionV2,
+  DPA_VERSION,
   encryptSensitiveField,
+  ingestAndRunThreeWayMatch,
   isValidIanaTimezone,
   issuePurchaseOrderV2,
   logValidatedReceipt,
   purgeExpiredDemoWorkspaces,
+  sha256Hex,
   submitRequisitionWithAntiSmurfing,
+  TERMS_VERSION,
   withDeadlockRetry,
 } from '@openpo/core';
 import { generateAdminApiKey, generateAgentApiKey } from '../middleware/auth';
@@ -22,6 +27,21 @@ const signupSchema = z.object({
   timezone: z.string().trim().min(1).max(64).default('Europe/Berlin'),
   seedStarterData: z.boolean().default(true),
   seedDemoWalkthrough: z.boolean().default(false),
+  consent: z
+    .object({
+      b2bConfirmed: z.literal(true),
+      termsVersion: z.literal(TERMS_VERSION),
+      dpaVersion: z.literal(DPA_VERSION),
+    })
+    .optional(),
+});
+
+const enterpriseInquirySchema = z.object({
+  companyName: z.string().trim().min(2).max(160),
+  vatId: z.string().trim().max(40).optional().default(''),
+  contactEmail: z.string().trim().email().max(160),
+  useCase: z.string().trim().min(10).max(2000),
+  locale: z.enum(['de', 'en']).default('de'),
 });
 
 function isoDateDaysFromNow(days: number): string {
@@ -47,6 +67,32 @@ export function createPublicSignupRouter(deps: {
   const router = new Hono();
 
   router.use('/api/v1/public/workspaces', createPortalRateLimit(5, 15 * 60_000));
+  router.use('/api/v1/public/enterprise-inquiries', createPortalRateLimit(5, 15 * 60_000));
+
+  router.post('/api/v1/public/enterprise-inquiries', async (c) => {
+    const body = enterpriseInquirySchema.parse(await c.req.json());
+    const rawIp =
+      c.req.header('cf-connecting-ip') ??
+      c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ??
+      'unknown';
+    const ipHash = sha256Hex(`openpo-ent-inquiry:${rawIp}`);
+    const inquiryRef = `ENT-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${crypto
+      .randomBytes(3)
+      .toString('hex')
+      .toUpperCase()}`;
+
+    await db.insert(schema.enterpriseInquiries).values({
+      inquiryRef,
+      companyName: body.companyName,
+      vatId: body.vatId || null,
+      contactEmail: body.contactEmail,
+      useCase: body.useCase,
+      locale: body.locale,
+      ipHash,
+    });
+
+    return c.json({ ok: true, inquiryRef }, 201);
+  });
 
   router.post('/api/v1/public/workspaces', async (c) => {
     if ((process.env.OPENPO_ALLOW_PUBLIC_SIGNUP ?? 'true').toLowerCase() === 'false') {
@@ -124,6 +170,21 @@ export function createPublicSignupRouter(deps: {
         allowedCostCenters: ['GENERAL'],
         active: true,
       });
+
+      if (body.consent && !body.seedDemoWalkthrough) {
+        const rawIp =
+          c.req.header('cf-connecting-ip') ??
+          c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ??
+          'unknown';
+        await tx.insert(schema.billingConsents).values({
+          workspaceId: ws.id,
+          actorUserId: ownerKeyRow.id,
+          termsVersion: body.consent.termsVersion,
+          dpaVersion: body.consent.dpaVersion,
+          b2bConfirmed: true,
+          ipHash: sha256Hex(`openpo-consent:${rawIp}`),
+        });
+      }
 
       let starterBudgetId: string | null = null;
       if (needsBudget) {
@@ -250,6 +311,79 @@ export function createPublicSignupRouter(deps: {
         recordedById: created.ownerUserId,
         lines: [{ lineNumber: 1, qtyAcceptedMicro: 10_000_000n, qtyRejectedMicro: 0n }],
       });
+
+      // Wave D5: Seed 2 flagship 3-way match exception holds so the demo showcases live fraud & variance protection
+      const demoBaseFields = {
+        poNumber: po1.poNumber,
+        buyerReference: po1.poNumber,
+        buyerName: body.companyName,
+        buyerEmail: 'finance@demo-buyer.example',
+        buyerAddress: { street: 'Beispielweg 1', postalCode: '10115', city: 'Berlin', countryCode: 'DE' },
+        sellerName: 'NordCloud Rechenzentrum GmbH',
+        sellerVatId: 'DE298765432',
+        sellerEmail: 'billing@nordcloud-demo.example',
+        sellerContactName: 'Billing Desk',
+        sellerContactPhone: '+49 30 5550100',
+        sellerAddress: { street: 'Serverallee 4', postalCode: '60311', city: 'Frankfurt', countryCode: 'DE' },
+        currency: body.baseCurrency,
+      };
+      try {
+        const fraudXml = buildXRechnungCiiXml({
+          ...demoBaseFields,
+          invoiceNumber: 'RE-DEMO-IBAN-SWAP',
+          sellerIban: 'DE02500105170137075030', // Swapped attacker IBAN != DE89370400440532013000
+          lines: [
+            {
+              poLineNumber: 1,
+              sku: 'SRV-EU-NVME',
+              description: 'Managed EU Bare-Metal Node Cluster',
+              uomCode: 'C62',
+              qtyMicro: 10_000_000n,
+              unitPriceMinor: 20_000n,
+              vatRateBps: 1900,
+            },
+          ],
+        });
+        const fraudCanonical = await parseEn16931Document(
+          Buffer.from(fraudXml.xml, 'utf8'),
+          'application/xml'
+        );
+        await ingestAndRunThreeWayMatch(db, {
+          workspaceId: created.ws.id,
+          invoice: fraudCanonical,
+          wormArchiveUri: `demo://iban-swap/${created.ws.id}`,
+          poNumberHint: po1.poNumber,
+        });
+
+        const varianceXml = buildXRechnungCiiXml({
+          ...demoBaseFields,
+          invoiceNumber: 'RE-DEMO-PRICE-VAR',
+          sellerIban: 'DE89370400440532013000', // Approved IBAN, but +30% over-billed unit price
+          lines: [
+            {
+              poLineNumber: 1,
+              sku: 'SRV-EU-NVME',
+              description: 'Managed EU Bare-Metal Node Cluster',
+              uomCode: 'C62',
+              qtyMicro: 10_000_000n,
+              unitPriceMinor: 26_000n, // 260.00 vs PO 200.00 (+30% variance!)
+              vatRateBps: 1900,
+            },
+          ],
+        });
+        const varianceCanonical = await parseEn16931Document(
+          Buffer.from(varianceXml.xml, 'utf8'),
+          'application/xml'
+        );
+        await ingestAndRunThreeWayMatch(db, {
+          workspaceId: created.ws.id,
+          invoice: varianceCanonical,
+          wormArchiveUri: `demo://price-var/${created.ws.id}`,
+          poNumberHint: po1.poNumber,
+        });
+      } catch (err) {
+        console.warn('[openpo-demo] optional exception-hold demo seed skipped:', err);
+      }
 
       // 2. Escalated agent requisition (€650 > €250 workspace auto-approve cap -> pending approval queue!)
       const reqEscalated = await submitRequisitionWithAntiSmurfing(db, {

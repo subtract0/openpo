@@ -71,7 +71,7 @@ export function getRootMetadataForHost(rawHost: string | null | undefined): {
       : 'OpenBeleg | Offene technische Prüfstelle für E-Rechnungen (EN 16931)';
     const description = isVerify
       ? 'Empfangene ZUGFeRD-PDFs, XRechnungen und Ed25519-Prüfnachweise kostenlos auf Rechenregeln, SHA-256-Integrität und IBAN-Abweichungen verifizieren — ohne Login, ohne Speicherung.'
-      : 'XRechnung 3.0.2 & ZUGFeRD 2.4/2.5 kostenlos prüfen, erstellen und mit kryptografischem Ed25519-Prüfnachweis, PDF-Prüfbericht samt QR-Code und Goldsiegel versehen.';
+      : 'E-Rechnungen kostenlos prüfen und erzeugen, mit Ed25519-Prüfnachweis. Bezahlte Tarife nur für Workspace-Volumen, White-Label-Portal und kommerzielle Lizenz.';
     return {
       brand,
       lang: 'de',
@@ -95,9 +95,9 @@ export function getRootMetadataForHost(rawHost: string | null | undefined): {
     };
   }
 
-  const title = 'OpenPO | Invoice checks before payment';
+  const title = 'OpenPO — Open EN 16931 & agent procurement engine (API · MCP · SDK)';
   const description =
-    'Compare invoices with purchase orders, receipts and approved supplier bank details. Try a sample, inspect a discrepancy and see what finance needs to review.';
+    'Validate, generate and pay-guard EN 16931 e-invoices from your product or AI agent. Open-source core (AGPLv3), MIT SDK & MCP, keyless public API. Commercial embedding licence available.';
   return {
     brand,
     lang: 'en',
@@ -116,6 +116,7 @@ export type BrandedRouteKey =
   | 'generate'
   | 'check'
   | 'trust'
+  | 'benchmark'
   | 'billing'
   | 'docs'
   | 'developers'
@@ -158,10 +159,15 @@ export function getRouteMetadataForHost(
           description:
             'Alle automatisierten EN-16931-/XRechnung-Prüfkriterien, §-5a-UWG-Abgrenzung, öffentlicher Ed25519-JWKS-Schlüssel und einbettbare OpenBeleg-Siegel.',
         },
-        billing: {
-          title: 'Tarife, API-Volumen & Kundenportal | OpenBeleg',
+        benchmark: {
+          title: 'Reproduzierbarer EN-16931-Benchmark (18 Fälle) | OpenBeleg',
           description:
-            'Kostenlose Community-Prüfung (0 €) für 99 % sowie Growth-, Scale- und Enterprise-Tarife für Kanzleien, ERPs und hohe API-Volumina inkl. Stripe-Kundenportal.',
+            'Öffentlicher, lokal reproduzierbarer 18-Fälle-Benchmark für XRechnung 3.0.2 & ZUGFeRD (8 saubere Belege, 10 Fallen inkl. BT-115 & IBAN-Swap) mit Ed25519-signiertem JSON.',
+        },
+        billing: {
+          title: 'Tarife, Volumen & kommerzielle Lizenz | OpenBeleg',
+          description:
+            'Kostenloser Community-Tarif (0 €) sowie Growth-, Scale- und Enterprise-Tarife für Workspace-Volumen, White-Label-Portal und kommerzielle Lizenz inkl. Stripe-Kundenportal.',
         },
         docs: {
           title: 'Anleitung: E-Rechnung, Ed25519, DATEV EXTF & MCP | OpenBeleg',
@@ -240,10 +246,15 @@ export function getRouteMetadataForHost(
           description:
             'Inspect every deterministic EN 16931 / XRechnung 3.0.2 check, legal scope boundaries, and embeddable verification badges.',
         },
-        billing: {
-          title: 'Plans, API Quotas & Billing Portal | OpenPO',
+        benchmark: {
+          title: 'Reproducible EN 16931 Benchmark (18 cases) | OpenPO',
           description:
-            'Free self-serve EN 16931 tools and keyless MCP, plus Growth, Scale, and Enterprise workspace plans with Stripe self-service billing portal.',
+            'Deterministic, locally reproducible 18-case EN 16931 / XRechnung 3.0.2 & ZUGFeRD benchmark (8 clean invoices, 10 traps incl. BT-115 & IBAN swap) with Ed25519-signed JSON.',
+        },
+        billing: {
+          title: 'Pricing, Quotas & Commercial Licence | OpenPO',
+          description:
+            'Community (€0), Growth (€139/mo), Scale (€369/mo), and Enterprise commercial licence (€2,490/mo) — all engine features in every plan, self-service with Stripe portal.',
         },
         docs: {
           title: 'Guide: Invoice Checks, DATEV EXTF v700 & MCP | OpenPO',
@@ -333,6 +344,8 @@ export function getRobotsForHost(rawHost: string | null | undefined): MetadataRo
             '/generate',
             '/kriterien',
             '/trust',
+            '/benchmark',
+            '/api/benchmark',
             '/zugferd-pruefen',
             '/xrechnung-pruefen',
             '/en16931-fehlercodes',
@@ -371,6 +384,8 @@ export function getRobotsForHost(rawHost: string | null | undefined): MetadataRo
             '/generate',
             '/verify',
             '/trust',
+            '/benchmark',
+            '/api/benchmark',
             '/docs',
             '/developers',
             '/billing',
@@ -400,6 +415,7 @@ export function getSitemapForHost(rawHost: string | null | undefined): MetadataR
       '/check',
       '/generate',
       '/kriterien',
+      '/benchmark',
       '/zugferd-pruefen',
       '/xrechnung-pruefen',
       '/en16931-fehlercodes',
@@ -427,6 +443,7 @@ export function getSitemapForHost(rawHost: string | null | undefined): MetadataR
     '/generate',
     '/trust',
     '/verify',
+    '/benchmark',
     '/docs',
     '/developers',
     '/billing',

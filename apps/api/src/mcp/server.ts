@@ -820,7 +820,34 @@ export function createMcpRouter(deps: McpRouterDeps) {
   router.use('/v1/mcp/public', originHostGuard);
   router.use('/v1/mcp/public', createPortalRateLimit(40, 5 * 60_000));
 
-  // Pass 26: Keyless public Streamable HTTP MCP for EN 16931 inspection, receipt verification & ZUGFeRD generation
+  // Pass 26 / Wave A5: Keyless public Streamable HTTP MCP (GET -> 405 JSON descriptor instead of 500)
+  router.get('/v1/mcp/public', (c) => {
+    const rawHost = c.req.header('x-forwarded-host')?.split(',')[0]?.trim() || c.req.header('host');
+    const { brand, issuerBaseUrl } = detectApiHostBrand(rawHost);
+    c.header('allow', 'POST, OPTIONS');
+    return c.json(
+      {
+        error: 'METHOD_NOT_ALLOWED',
+        message: 'MCP Streamable HTTP endpoint accepts JSON-RPC 2.0 requests via POST.',
+        protocol: 'mcp-streamable-http',
+        brand,
+        endpoint:
+          brand === 'openbeleg'
+            ? 'https://api.openbeleg.de/v1/mcp/public'
+            : 'https://api.openpo.dev/v1/mcp/public',
+        auth: 'none',
+        discovery: {
+          llms_txt: `${issuerBaseUrl}/llms.txt`,
+          skill_md: `${issuerBaseUrl}/SKILL.md`,
+          openapi: `${issuerBaseUrl}/openapi.json`,
+          agent_card: `${issuerBaseUrl}/.well-known/agent-card.json`,
+          jwks: `${issuerBaseUrl}/.well-known/openbeleg-jwks.json`,
+        },
+      },
+      405
+    );
+  });
+
   router.all('/v1/mcp/public', async (c) => {
     const signingKeyPem =
       deps.receiptSigningKeyPem ||
@@ -831,6 +858,23 @@ export function createMcpRouter(deps: McpRouterDeps) {
     const transport = new StreamableHTTPTransport({ enableJsonResponse: true });
     await mcpServer.connect(transport);
     return transport.handleRequest(c);
+  });
+
+  router.get('/v1/mcp', (c) => {
+    c.header('allow', 'POST, OPTIONS');
+    return c.json(
+      {
+        error: 'METHOD_NOT_ALLOWED',
+        message:
+          'Authenticated OpenPO Workspace MCP accepts JSON-RPC 2.0 requests via POST with Authorization: Bearer <agent_key>.',
+        protocol: 'mcp-streamable-http',
+        endpoint: 'https://api.openpo.dev/v1/mcp',
+        auth: 'Bearer',
+        public_keyless_endpoint: 'https://api.openpo.dev/v1/mcp/public',
+        discovery: 'https://openpo.dev/llms.txt',
+      },
+      405
+    );
   });
 
   router.all('/v1/mcp', async (c) => {

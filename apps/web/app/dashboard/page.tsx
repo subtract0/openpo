@@ -2,6 +2,26 @@
 
 import { demoKey, workspaceKey, storeVerifiedWorkspace } from './workspace-storage';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { DPA_VERSION, TERMS_VERSION } from '@openpo/einvoice';
+import { SiteNav } from '../_components/SiteNav';
+import { SiteFooter } from '../_components/SiteFooter';
+
+function formatEscalationReason(raw: string, currency: string): string {
+  const formatAmount = (minorStr: string) => {
+    const n = Number(minorStr);
+    if (!Number.isFinite(n)) return `${minorStr} ${currency}`;
+    return `${(n / 100).toFixed(2)} ${currency}`;
+  };
+  const singlePo = /^EXCEEDS_SINGLE_PO_CAP:(\d+)$/.exec(raw);
+  if (singlePo) return `Exceeds single-PO auto-approval cap (${formatAmount(singlePo[1])})`;
+  const rolling24 = /^EXCEEDS_24H_VELOCITY_CAP:(\d+)$/.exec(raw);
+  if (rolling24) return `Exceeds 24h anti-smurfing velocity cap (${formatAmount(rolling24[1])})`;
+  const rolling7d = /^EXCEEDS_7D_VENDOR_CAP:(\d+)$/.exec(raw);
+  if (rolling7d) return `Exceeds 7-day same-vendor cap (${formatAmount(rolling7d[1])})`;
+  if (raw === 'COST_CENTER_NOT_ALLOWLISTED') return 'Cost center requires human sign-off';
+  if (raw === 'NO_AGENT_POLICY') return 'No auto-approval policy configured for this agent';
+  return raw.replace(/_/g, ' ').toLowerCase();
+}
 
 interface OverviewData {
   workspace: { name: string; planTier: string; baseCurrency: string; isDemo: boolean; sepaExportEnabled: boolean };
@@ -83,6 +103,11 @@ interface OverviewData {
   }>;
   activeAdminCount?: number;
   readyForAccountingExportCount?: number;
+  legalConsent?: {
+    termsVersion: string;
+    dpaVersion: string;
+    acceptedAt: string;
+  } | null;
   currentUserId?: string;
   agentPolicies?: Array<{
     id: string;
@@ -194,7 +219,10 @@ export default function FinanceDashboardPage() {
   const [signupCompany, setSignupCompany] = useState('');
   const [signupCurrency, setSignupCurrency] = useState<'EUR' | 'USD' | 'GBP' | 'CHF'>('EUR');
   const [signupTimezone, setSignupTimezone] = useState('Europe/Berlin');
+  const [signupConsent, setSignupConsent] = useState(false);
   const [signupBusy, setSignupBusy] = useState(false);
+  const [deleteConfirmName, setDeleteConfirmName] = useState('');
+  const [deleteBusy, setDeleteBusy] = useState(false);
   const [quotaPaywallMsg, setQuotaPaywallMsg] = useState<string | null>(null);
   const [signupWelcome, setSignupWelcome] = useState<{
     workspaceName: string;
@@ -550,6 +578,10 @@ export default function FinanceDashboardPage() {
       setStatusMsg('Enter a company or workspace name (at least 2 characters).');
       return;
     }
+    if (!demoWalkthrough && !signupConsent) {
+      setStatusMsg('Please confirm business status (§ 14 BGB), Terms and DPA first.');
+      return;
+    }
     setSignupBusy(true);
     setStatusMsg(null);
     try {
@@ -562,6 +594,15 @@ export default function FinanceDashboardPage() {
           timezone: signupTimezone.trim() || 'Europe/Berlin',
           seedStarterData: true,
           seedDemoWalkthrough: demoWalkthrough,
+          ...(!demoWalkthrough
+            ? {
+                consent: {
+                  b2bConfirmed: true,
+                  termsVersion: TERMS_VERSION,
+                  dpaVersion: DPA_VERSION,
+                },
+              }
+            : {}),
         }),
       });
       const json = await res.json();
@@ -595,6 +636,42 @@ export default function FinanceDashboardPage() {
       setStatusMsg('Network error — unable to reach OpenPO API.');
     } finally {
       setSignupBusy(false);
+    }
+  }
+
+  async function handleDeleteWorkspace() {
+    if (!data) return;
+    if (deleteConfirmName.trim() !== data.workspace.name.trim()) {
+      setStatusMsg(`Type the exact workspace name ("${data.workspace.name}") to confirm deletion.`);
+      return;
+    }
+    setDeleteBusy(true);
+    setStatusMsg(null);
+    try {
+      const res = await fetch(`${apiBase}/api/v1/finance/workspace`, {
+        method: 'DELETE',
+        headers: {
+          authorization: `Bearer ${adminToken}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ confirmWorkspaceName: deleteConfirmName.trim() }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setStatusMsg(json.message ?? json.error ?? `Workspace deletion failed (${res.status})`);
+        setDeleteBusy(false);
+        return;
+      }
+      if (data.workspace.isDemo) window.sessionStorage.removeItem(demoKey);
+      else window.localStorage.removeItem(workspaceKey);
+      setData(null);
+      setAdminToken('');
+      setDeleteConfirmName('');
+      setDeleteBusy(false);
+      setStatusMsg(`Workspace "${json.deletedWorkspaceName}" permanently deleted.`);
+    } catch {
+      setStatusMsg('Network error while deleting workspace.');
+      setDeleteBusy(false);
     }
   }
 
@@ -750,11 +827,30 @@ export default function FinanceDashboardPage() {
                 />
               </label>
             </div>
+            <label className="flex items-start gap-2 text-xs leading-relaxed text-neutral-700">
+              <input
+                type="checkbox"
+                checked={signupConsent}
+                onChange={(e) => setSignupConsent(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-neutral-400 text-emerald-700"
+              />
+              <span>
+                I act as a business (§ 14 BGB) and accept the{' '}
+                <a href="/terms" className="font-semibold text-emerald-800 underline">
+                  Terms ({TERMS_VERSION})
+                </a>{' '}
+                and the{' '}
+                <a href="/dpa" className="font-semibold text-emerald-800 underline">
+                  Art. 28 GDPR DPA ({DPA_VERSION})
+                </a>
+                .
+              </span>
+            </label>
             <button
               type="button"
-              disabled={signupBusy}
+              disabled={signupBusy || !signupConsent}
               onClick={() => handleCreateWorkspace(false)}
-              className="w-full rounded-md bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-60"
+              className="w-full rounded-md bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
             >
               {signupBusy ? 'Provisioning Workspace…' : 'Create Free Workspace →'}
             </button>
@@ -812,8 +908,17 @@ export default function FinanceDashboardPage() {
   const agentPolicies = data.agentPolicies ?? [];
   const auditEvents = data.auditEvents ?? [];
 
+  const hasCompanyToken =
+    typeof window !== 'undefined' && Boolean(window.localStorage.getItem(workspaceKey));
+  const isBelegHost =
+    typeof window !== 'undefined' &&
+    (window.location.hostname.toLowerCase() === 'openbeleg.de' ||
+      window.location.hostname.toLowerCase().endsWith('.openbeleg.de'));
+
   return (
-    <main className="mx-auto max-w-6xl space-y-8 p-6 font-sans text-neutral-900">
+    <div lang="en" className="min-h-screen bg-neutral-50 text-neutral-900">
+      <SiteNav locale="en" brand={isBelegHost ? 'openbeleg' : 'openpo'} />
+      <main className="mx-auto max-w-6xl space-y-8 p-6 font-sans text-neutral-900">
       <header className="flex flex-wrap items-center justify-between gap-4 border-b pb-4">
         <div>
           <h1 className="text-2xl font-semibold">{data.workspace.name}</h1>
@@ -824,32 +929,44 @@ export default function FinanceDashboardPage() {
         <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={() => setShowSettingsDesk((v) => !v)}
-            className="rounded border border-neutral-300 px-3 py-1.5 text-xs font-medium hover:bg-neutral-50"
+            className="rounded border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium hover:bg-neutral-50"
           >
             Alerts &amp; Settings
           </button>
           <a
             href="/docs"
-            className="rounded border border-neutral-300 px-3 py-1.5 text-xs font-medium hover:bg-neutral-50"
+            className="rounded border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium hover:bg-neutral-50"
           >
-            Docs &amp; Help
+            Docs
           </a>
           <a
-            href={data.workspace.isDemo ? '/dashboard' : '/billing'}
-            className="rounded border border-neutral-300 px-3 py-1.5 text-xs font-medium hover:bg-neutral-50"
+            href="/billing"
+            className="rounded border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium hover:bg-neutral-50"
           >
-            {data.workspace.isDemo ? 'Return to company workspace' : 'Billing & plan'}
+            Plans &amp; Billing
           </a>
+          {data.workspace.isDemo && (
+            <button
+              type="button"
+              onClick={() => {
+                window.sessionStorage.removeItem(demoKey);
+                window.location.assign('/dashboard');
+              }}
+              className="rounded border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-950 hover:bg-emerald-100"
+            >
+              {hasCompanyToken ? 'Return to company workspace' : 'Create free workspace'}
+            </button>
+          )}
           <button
             disabled={!data.workspace.sepaExportEnabled}
             onClick={() => setShowSepaPanel((v) => !v)}
-            className="rounded border border-neutral-300 px-3 py-1.5 text-xs font-medium hover:bg-neutral-50 disabled:opacity-60"
+            className="rounded border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium hover:bg-neutral-50 disabled:opacity-60"
           >
             {data.workspace.sepaExportEnabled ? 'Export SEPA XML' : 'New payment files paused'}
           </button>
           <button
             onClick={downloadAccounting}
-            className="rounded border border-neutral-300 px-3 py-1.5 text-xs font-medium hover:bg-neutral-50"
+            className="rounded border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium hover:bg-neutral-50"
           >
             Export accounting CSV
           </button>
@@ -871,7 +988,7 @@ export default function FinanceDashboardPage() {
               else window.localStorage.removeItem(workspaceKey);
               window.location.assign('/dashboard');
             }}
-            className="rounded border border-neutral-300 px-3 py-1.5 text-xs font-medium text-neutral-600 hover:bg-neutral-50"
+            className="rounded border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium text-neutral-600 hover:bg-neutral-50"
           >
             Disconnect
           </button>
@@ -1374,9 +1491,10 @@ export default function FinanceDashboardPage() {
                       {r.escalationReasons.map((flag, idx) => (
                         <span
                           key={idx}
-                          className="rounded bg-amber-100 px-2 py-0.5 font-mono text-[11px] text-amber-900"
+                          title={flag}
+                          className="rounded bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-900"
                         >
-                          {flag}
+                          {formatEscalationReason(flag, r.currency)}
                         </span>
                       ))}
                     </div>
@@ -1935,12 +2053,21 @@ export default function FinanceDashboardPage() {
           Agent API Keys &amp; Spend Policies ({agentKeys.length} keys · {agentPolicies.length}{' '}
           policies)
         </h2>
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50/40 px-3 py-2 text-xs text-emerald-950">
+          <strong>Streamable HTTP MCP:</strong>{' '}
+          <code className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px]">https://api.openpo.dev/v1/mcp</code>{' '}
+          (16 workspace tools · <code>Authorization: Bearer opo_live_…</code>) · Keyless public MCP:{' '}
+          <code className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px]">https://api.openpo.dev/v1/mcp/public</code> ·{' '}
+          <a href="/developers" className="font-semibold underline">
+            MCP &amp; SDK docs →
+          </a>
+        </div>
         <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-neutral-50 p-3">
           <input
             placeholder="Agent ID (e.g. ops-agent-2)"
             value={newAgentId}
             onChange={(e) => setNewAgentId(e.target.value)}
-            className="rounded border bg-white px-2.5 py-1.5 font-mono text-xs"
+            className="w-56 rounded border bg-white px-2.5 py-1.5 font-mono text-xs"
           />
           <select
             value={scopePreset}
@@ -2263,8 +2390,49 @@ export default function FinanceDashboardPage() {
               </button>
             </div>
           </div>
+
+          {/* Recorded Legal Consent & Self-Service Workspace Erasure (Wave A1 + A6) */}
+          <div className="space-y-3 border-t border-neutral-200 pt-4">
+            <h3 className="text-xs font-semibold uppercase text-neutral-600">
+              Legal Consent &amp; Self-Service Workspace Erasure (Terms § 7 / DPA § 7)
+            </h3>
+            <p className="font-mono text-xs text-neutral-700">
+              {data.legalConsent
+                ? `Accepted Terms ${data.legalConsent.termsVersion} & DPA ${data.legalConsent.dpaVersion} on ${new Date(
+                    data.legalConsent.acceptedAt
+                  ).toLocaleString()}`
+                : 'No Terms/DPA click-wrap acceptance recorded yet for this workspace.'}
+            </p>
+            {data.currentRole === 'owner' && (
+              <div className="rounded-lg border border-red-200 bg-red-50/60 p-3 space-y-2">
+                <p className="text-xs text-red-900">
+                  <strong>Permanent self-service deletion:</strong> Export any needed DATEV/JSON records first.
+                  Production database records are erased immediately; encrypted off-host backups expire within 30 days.
+                  Active paid Stripe subscriptions must be cancelled in the Stripe billing portal first.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    value={deleteConfirmName}
+                    onChange={(e) => setDeleteConfirmName(e.target.value)}
+                    placeholder={`Type "${data.workspace.name}" to confirm`}
+                    className="w-64 rounded border border-red-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                  />
+                  <button
+                    type="button"
+                    disabled={deleteBusy || deleteConfirmName.trim() !== data.workspace.name.trim()}
+                    onClick={handleDeleteWorkspace}
+                    className="rounded bg-red-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-800 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {deleteBusy ? 'Deleting…' : 'Delete workspace permanently'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         </section>
       )}
-    </main>
+      </main>
+      <SiteFooter locale="en" brand={isBelegHost ? 'openbeleg' : 'openpo'} />
+    </div>
   );
 }

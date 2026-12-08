@@ -26,6 +26,7 @@
     "seed": "tsx scripts/seed-sandbox.ts",
     "verify:e2e": "tsx scripts/verify-e2e.ts",
     "provision:prod": "tsx scripts/provision-prod.ts",
+    "benchmark": "tsx scripts/run-benchmark.ts",
     "verify:agpl": "node scripts/verify-agpl.mjs"
   },
   "devDependencies": {

@@ -10,9 +10,12 @@
  *  3. Outputs ready-to-paste lines for BOTH Hetzner EU VPS `.env` and `fly secrets set`.
  */
 
+import { STRIPE_PRODUCT_CATALOG } from '@openpo/einvoice';
+
 const cliFlags = new Set(process.argv.slice(2));
-const skipR2 = cliFlags.has('--stripe-only');
+const skipR2 = cliFlags.has('--stripe-only') || cliFlags.has('--apply-descriptions-only');
 const skipStripe = cliFlags.has('--r2-only');
+const applyDescriptionsOnly = cliFlags.has('--apply-descriptions-only');
 
 function requireEnv(name: string): string {
   const val = process.env[name]?.trim();
@@ -162,11 +165,21 @@ async function ensureStripeProduct(
     name: string;
     description: string;
     metadata: Record<string, string>;
-  }
+  },
+  updateExisting = false
 ): Promise<string> {
   try {
     const existing = await stripeRequest(stripeKey, 'GET', `/products/${params.id}`);
-    console.log(`  -> Product "${params.name}" exists (${existing.id}).`);
+    if (updateExisting) {
+      await stripeRequest(stripeKey, 'POST', `/products/${params.id}`, {
+        name: params.name,
+        description: params.description,
+        metadata: params.metadata,
+      });
+      console.log(`  -> Updated Product "${params.name}" (${existing.id}).`);
+    } else {
+      console.log(`  -> Product "${params.name}" exists (${existing.id}).`);
+    }
     return existing.id;
   } catch {
     const created = await stripeRequest(stripeKey, 'POST', '/products', {
@@ -216,34 +229,54 @@ async function ensureStripePrice(
 async function provisionStripeBilling() {
   const stripeKey = requireEnv('STRIPE_SECRET_KEY');
 
-  console.log('\n[2/4] Provisioning Stripe Growth, Scale & Enterprise Products and 12 Prices...');
-  const growthProdId = await ensureStripeProduct(stripeKey, {
-    id: 'prod_openpo_growth_v2',
-    name: 'OpenPO Growth',
-    description:
-      'Unlimited human & agent seats, 150 POs/month, 10 cost-center budgets, custom supplier portal domain, EN 16931 3-way match, DATEV & SEPA pain.001.',
-    metadata: { plan_tier: 'growth', max_pos_per_month: '150', max_budgets: '10' },
-  });
-  const scaleProdId = await ensureStripeProduct(stripeKey, {
-    id: 'prod_openpo_scale_v2',
-    name: 'OpenPO Scale',
-    description:
-      'Unlimited seats, unlimited POs & budgets, multi-stage approvals, 60-day renewal watchdog, white-label portal, and high-throughput MCP leases.',
-    metadata: { plan_tier: 'scale', max_pos_per_month: 'unlimited', max_budgets: 'unlimited' },
-  });
-  const enterpriseProdId = await ensureStripeProduct(stripeKey, {
-    id: 'prod_openpo_enterprise_v2',
-    name: 'OpenPO Enterprise Commercial + SLA',
-    description:
-      'Commercial non-AGPL / OEM license rights, commercial ee/ hooks (SIEM sink, ERP sync), dedicated 4-business-hour EU support SLA, and AVV/DPA.',
-    metadata: {
-      plan_tier: 'enterprise',
-      max_pos_per_month: 'unlimited',
-      max_budgets: 'unlimited',
-      commercial_non_agpl_license: 'true',
-      sla_response_hours: '4',
+  const requiredWebhookEvents = [
+    'checkout.session.completed',
+    'checkout.session.async_payment_succeeded',
+    'checkout.session.async_payment_failed',
+    'customer.subscription.created',
+    'customer.subscription.updated',
+    'customer.subscription.deleted',
+    'invoice.payment_failed',
+  ];
+
+  console.log(
+    applyDescriptionsOnly
+      ? '\n[Wave A4] Updating Stripe product descriptions & webhook events only (zero price changes)...'
+      : '\n[2/4] Provisioning Stripe Growth, Scale & Enterprise Products and 12 Prices...'
+  );
+  const growthProdId = await ensureStripeProduct(
+    stripeKey,
+    { ...STRIPE_PRODUCT_CATALOG.growth, metadata: { ...STRIPE_PRODUCT_CATALOG.growth.metadata } },
+    applyDescriptionsOnly
+  );
+  const scaleProdId = await ensureStripeProduct(
+    stripeKey,
+    { ...STRIPE_PRODUCT_CATALOG.scale, metadata: { ...STRIPE_PRODUCT_CATALOG.scale.metadata } },
+    applyDescriptionsOnly
+  );
+  const enterpriseProdId = await ensureStripeProduct(
+    stripeKey,
+    {
+      ...STRIPE_PRODUCT_CATALOG.enterprise,
+      metadata: { ...STRIPE_PRODUCT_CATALOG.enterprise.metadata },
     },
-  });
+    applyDescriptionsOnly
+  );
+
+  if (applyDescriptionsOnly) {
+    const webhookUrl = `${API_BASE}/webhooks/stripe`;
+    const existingHooks = await stripeRequest(stripeKey, 'GET', '/webhook_endpoints', { limit: 100 });
+    const foundHook = existingHooks.data?.find(
+      (h: any) => h.url === webhookUrl && h.status === 'enabled'
+    );
+    if (foundHook) {
+      await stripeRequest(stripeKey, 'POST', `/webhook_endpoints/${foundHook.id}`, {
+        enabled_events: requiredWebhookEvents,
+      });
+      console.log(`  -> Synced webhook events on ${foundHook.id} (${requiredWebhookEvents.length} events).`);
+    }
+    return null;
+  }
 
   const prices = {
     growthMonthlyUsd: await ensureStripePrice(stripeKey, {
@@ -378,15 +411,6 @@ async function provisionStripeBilling() {
               prices.scaleAnnualEur,
             ],
           },
-          {
-            product: enterpriseProdId,
-            prices: [
-              prices.enterpriseMonthlyUsd,
-              prices.enterpriseAnnualUsd,
-              prices.enterpriseMonthlyEur,
-              prices.enterpriseAnnualEur,
-            ],
-          },
         ],
       },
     },
@@ -401,16 +425,14 @@ async function provisionStripeBilling() {
   );
   let webhookSecret = '<EXISTING_WEBHOOK_SECRET_IN_STRIPE_DASHBOARD>';
   if (foundHook) {
-    console.log(`  -> Webhook already registered (${foundHook.id}) -> ${webhookUrl}`);
+    await stripeRequest(stripeKey, 'POST', `/webhook_endpoints/${foundHook.id}`, {
+      enabled_events: requiredWebhookEvents,
+    });
+    console.log(`  -> Webhook already registered (${foundHook.id}) -> synced ${requiredWebhookEvents.length} events.`);
   } else {
     const createdHook = await stripeRequest(stripeKey, 'POST', '/webhook_endpoints', {
       url: webhookUrl,
-      enabled_events: [
-        'checkout.session.completed',
-        'customer.subscription.updated',
-        'customer.subscription.deleted',
-        'invoice.payment_failed',
-      ],
+      enabled_events: requiredWebhookEvents,
       description: 'OpenPO v2 Workspace Entitlement Sync (openpo.dev)',
     });
     webhookSecret = createdHook.secret;

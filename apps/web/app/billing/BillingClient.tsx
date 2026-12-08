@@ -1,5 +1,14 @@
 'use client';
 
+import {
+  DPA_VERSION,
+  FAIR_USE,
+  LEGAL_EFFECTIVE,
+  PLAN_MATRIX_ALL_TIERS,
+  PLAN_MATRIX_DIFF_ROWS,
+  PLAN_MATRIX_TIERS,
+  TERMS_VERSION,
+} from '@openpo/einvoice';
 import { storeVerifiedWorkspace, workspaceKey } from '../dashboard/workspace-storage';
 import { useEffect, useState } from 'react';
 import { SiteNav } from '../_components/SiteNav';
@@ -11,6 +20,10 @@ interface BillingUsage {
   checkoutEnabled: boolean;
   portalConfigured?: boolean;
   portalLoginUrl?: string | null;
+  termsVersion?: string;
+  dpaVersion?: string;
+  hasCurrentConsent?: boolean;
+  consentAcceptedAt?: string | null;
   hasActiveSubscription: boolean;
   subscriptionStatus: string;
   hasStripeCustomer: boolean;
@@ -33,9 +46,21 @@ export function BillingClient({ initialBrand }: { initialBrand: 'openbeleg' | 'o
   const [interval, setInterval] = useState<'month' | 'year'>('month');
   const [highlightedPlan, setHighlightedPlan] = useState<'growth' | 'scale' | null>(null);
   const [quickCompany, setQuickCompany] = useState('');
+  const [consentChecked, setConsentChecked] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [checkoutBanner, setCheckoutBanner] = useState<'success' | 'cancelled' | null>(null);
+
+  // Structured Enterprise commercial licence inquiry state (replaces bare mailto)
+  const [showEnterpriseForm, setShowEnterpriseForm] = useState(false);
+  const [entCompany, setEntCompany] = useState('');
+  const [entVatId, setEntVatId] = useState('');
+  const [entEmail, setEntEmail] = useState('');
+  const [entUseCase, setEntUseCase] = useState('');
+  const [entBusy, setEntBusy] = useState(false);
+  const [entResult, setEntResult] = useState<{ ok: boolean; ref?: string; error?: string } | null>(
+    null
+  );
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -83,6 +108,7 @@ export function BillingClient({ initialBrand }: { initialBrand: 'openbeleg' | 'o
         } else {
           setToken(saved);
           setUsage(current);
+          if (current.hasCurrentConsent) setConsentChecked(true);
           setCheckoutEnabled(current.checkoutEnabled === true);
           setPortalLoginUrl(typeof current.portalLoginUrl === 'string' ? current.portalLoginUrl : null);
           return;
@@ -111,7 +137,6 @@ export function BillingClient({ initialBrand }: { initialBrand: 'openbeleg' | 'o
   const de = locale === 'de';
   const isBeleg = brand === 'openbeleg';
   const brandName = isBeleg ? 'OpenBeleg' : 'OpenPO';
-  const contactEmail = isBeleg ? 'info@openbeleg.de' : 'contact@openpo.dev';
   const publicMcpUrl = isBeleg
     ? 'https://api.openbeleg.de/v1/mcp/public'
     : 'https://api.openpo.dev/v1/mcp/public';
@@ -119,6 +144,13 @@ export function BillingClient({ initialBrand }: { initialBrand: 'openbeleg' | 'o
   async function ensureTokenOrProvision(): Promise<string> {
     if (!checkoutEnabled) {
       throw new Error(de ? 'Bezahlte Neukäufe sind aktuell pausiert.' : 'New subscriptions are paused.');
+    }
+    if (!consentChecked && !usage?.hasCurrentConsent) {
+      throw new Error(
+        de
+          ? 'Bitte bestätige zuerst Unternehmereigenschaft, AGB und AVV.'
+          : 'Please confirm business status, Terms and DPA first.'
+      );
     }
     if (token) return token;
     const company = quickCompany.trim();
@@ -137,6 +169,11 @@ export function BillingClient({ initialBrand }: { initialBrand: 'openbeleg' | 'o
         baseCurrency: currency.toUpperCase(),
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Berlin',
         seedStarterData: true,
+        consent: {
+          b2bConfirmed: true,
+          termsVersion: TERMS_VERSION,
+          dpaVersion: DPA_VERSION,
+        },
       }),
     });
     const signupData = await signupRes.json();
@@ -176,21 +213,100 @@ export function BillingClient({ initialBrand }: { initialBrand: 'openbeleg' | 'o
     setBusy(true);
     setErr(null);
     try {
+      if (!consentChecked && !usage?.hasCurrentConsent) {
+        throw new Error(
+          de
+            ? 'Bitte bestätige zuerst Unternehmereigenschaft, AGB und AVV.'
+            : 'Please confirm business status, Terms and DPA first.'
+        );
+      }
       const activeToken = await ensureTokenOrProvision();
+      if (!usage?.hasCurrentConsent) {
+        const consentRes = await fetch(`${apiBase}/api/v1/finance/billing/consent`, {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${activeToken}`,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({
+            b2bConfirmed: true,
+            termsVersion: TERMS_VERSION,
+            dpaVersion: DPA_VERSION,
+          }),
+        });
+        if (!consentRes.ok) {
+          throw new Error(
+            de
+              ? 'Zustimmung zu AGB/AVV konnte nicht protokolliert werden.'
+              : 'Could not record Terms/DPA acceptance.'
+          );
+        }
+      }
       const res = await fetch(`${apiBase}/api/v1/finance/billing/checkout`, {
         method: 'POST',
         headers: {
           authorization: `Bearer ${activeToken}`,
           'content-type': 'application/json',
         },
-        body: JSON.stringify({ tier, interval, currency }),
+        body: JSON.stringify({ tier, interval, currency, locale }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? 'Checkout failed');
+      if (!res.ok) {
+        if (data.error === 'BILLING_CONSENT_REQUIRED') {
+          throw new Error(
+            de
+              ? 'Bitte bestätige zuerst Unternehmereigenschaft, AGB und AVV.'
+              : 'Please confirm business status, Terms and DPA first.'
+          );
+        }
+        throw new Error(data.message ?? data.error ?? 'Checkout failed');
+      }
       window.location.href = data.checkoutUrl;
     } catch (e: unknown) {
       setErr(e instanceof Error ? e.message : 'Checkout failed');
       setBusy(false);
+    }
+  }
+
+  async function submitEnterpriseInquiry(e: React.FormEvent) {
+    e.preventDefault();
+    setEntBusy(true);
+    setEntResult(null);
+    try {
+      const res = await fetch(`${apiBase}/api/v1/public/enterprise-inquiries`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          companyName: entCompany.trim(),
+          vatId: entVatId.trim(),
+          contactEmail: entEmail.trim(),
+          useCase: entUseCase.trim(),
+          locale,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setEntResult({
+          ok: false,
+          error:
+            de
+              ? 'Bitte alle Pflichtfelder (Firma, gültige E-Mail, Einsatzzweck mind. 10 Zeichen) ausfüllen.'
+              : 'Please fill in all required fields (company, valid email, use case min. 10 chars).',
+        });
+      } else {
+        setEntResult({ ok: true, ref: String(json.inquiryRef) });
+        setEntCompany('');
+        setEntVatId('');
+        setEntEmail('');
+        setEntUseCase('');
+      }
+    } catch {
+      setEntResult({
+        ok: false,
+        error: de ? 'Netzwerkfehler beim Senden der Anfrage.' : 'Network error sending inquiry.',
+      });
+    } finally {
+      setEntBusy(false);
     }
   }
 
@@ -240,7 +356,8 @@ export function BillingClient({ initialBrand }: { initialBrand: 'openbeleg' | 'o
       maximumFractionDigits: 0,
     }).format(val);
 
-  const enterpriseMonthly = currency === 'eur' ? 2490 : 2690;
+  const periodLabel = interval === 'month' ? (de ? 'Monat' : 'month') : de ? 'Jahr' : 'year';
+  const canStartPaid = checkoutEnabled && !usage?.hasActiveSubscription && (consentChecked || Boolean(usage?.hasCurrentConsent));
 
   return (
     <div lang={locale} className="min-h-screen bg-neutral-50 text-neutral-900">
@@ -250,13 +367,13 @@ export function BillingClient({ initialBrand }: { initialBrand: 'openbeleg' | 'o
           <div className="space-y-1">
             <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">
               {de
-                ? `${brandName} · Tarife, API-Volumen & Kundenportal`
-                : `${brandName} · Plans, API Quotas & Billing Portal`}
+                ? `${brandName} · Tarife, Volumen & kommerzielle Lizenz`
+                : `${brandName} · Pricing, Quotas & Commercial Licence`}
             </h1>
             <p className="max-w-2xl text-xs leading-relaxed text-neutral-600 sm:text-sm">
               {de
-                ? 'Großzügig gratis für 99 % (Browser-Prüfung, Ed25519-Prüfbericht, schlüsselfreier MCP & Open-Source-CLI). Verwaltete Tarife für Kanzleien, ERPs & Teams laufen über den OpenPO-Motor — vollautomatisch im Self-Service.'
-                : 'Generously free for 99% (browser checks, Ed25519 PDF reports, keyless MCP & open-source CLI). Managed plans for firms, ERPs & finance teams run on the OpenPO engine — fully self-serve.'}
+                ? 'Alle Engine-Funktionen in jedem Tarif. Die Tarife unterscheiden sich nach Bestell- und Budget-Volumen, White-Label-Lieferantenportal und kommerzieller Einbettungslizenz — komplett im Self-Service, ohne Support und ohne SLA.'
+                : 'Every engine feature in every plan. Plans differ only by purchase-order and budget volume, white-label supplier portal, and commercial non-AGPL embedding licence — fully self-service, no personal support, no SLA.'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3 text-xs">
@@ -292,8 +409,8 @@ export function BillingClient({ initialBrand }: { initialBrand: 'openbeleg' | 'o
                 ? 'Dein Abonnement ist aktiv.'
                 : 'Your subscription is active.'
               : de
-                ? 'Rückkehr vom Checkout — bitte Seite aktualisieren, um den aktiven Status zu prüfen.'
-                : 'You returned from checkout. Refresh this page to check your subscription status.'}
+                ? 'Rückkehr vom Checkout — bei sofortiger Zahlung kurz neu laden; bei SEPA-Lastschrift erfolgt die Freischaltung nach Zahlungsbestätigung.'
+                : 'Returned from checkout — refresh shortly for card payments; delayed methods (e.g. SEPA) activate once payment confirms.'}
           </div>
         )}
         {checkoutBanner === 'cancelled' && (
@@ -314,59 +431,59 @@ export function BillingClient({ initialBrand }: { initialBrand: 'openbeleg' | 'o
           <p role="status" className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 text-sm text-amber-950">
             {de ? (
               <>
-                Bezahlte Neukäufe sind bis zur abschließenden Betreiberfreigabe von{' '}
+                Bezahlte Tarife öffnen nach der finalen Betreiberfreigabe von{' '}
                 <a href="/terms?lang=de" className="font-semibold underline">
-                  B2B-AGB
+                  AGB v1.0
                 </a>{' '}
                 und{' '}
                 <a href="/dpa?lang=de" className="font-semibold underline">
-                  Art.-28-DSGVO-AVV
-                </a>{' '}
-                pausiert. Die kostenlosen Dienste (
+                  AVV v1.0 (Art. 28 DSGVO)
+                </a>
+                . Alles Kostenlose (
                 <a href="/check?lang=de" className="font-semibold underline">
                   E-Rechnungsprüfung
                 </a>
                 ,{' '}
                 <a href="/generate?lang=de" className="font-semibold underline">
-                  ZUGFeRD-/XRechnung-Generator
+                  Generator
                 </a>
                 ,{' '}
                 <a href="/verify?lang=de" className="font-semibold underline">
-                  Ed25519-Prüfbericht
+                  Prüfnachweis
                 </a>
-                , schlüsselfreier MCP und{' '}
+                , schlüsselfreier MCP &amp;{' '}
                 <a href="/dashboard?autostart=demo" className="font-semibold underline">
                   Demo-Arbeitsbereich
                 </a>
-                ) sind sofort ohne Login nutzbar.
+                ) funktioniert schon jetzt ohne Anmeldung.
               </>
             ) : (
               <>
-                New paid subscriptions remain paused pending final operator sign-off on the{' '}
+                Paid plans open after final operator release of{' '}
                 <a href="/terms?lang=en" className="font-semibold underline">
-                  B2B Terms
+                  Terms v1.0
                 </a>{' '}
                 and{' '}
                 <a href="/dpa?lang=en" className="font-semibold underline">
-                  GDPR Art. 28 DPA
+                  DPA v1.0 (Art. 28 GDPR)
                 </a>
-                . All free services (
+                . Everything free (
                 <a href="/check" className="font-semibold underline">
                   invoice checker
                 </a>
                 ,{' '}
                 <a href="/generate" className="font-semibold underline">
-                  XRechnung/ZUGFeRD generator
+                  generator
                 </a>
                 ,{' '}
                 <a href="/verify" className="font-semibold underline">
-                  Ed25519 verification report
+                  receipt verifier
                 </a>
                 , keyless MCP, and{' '}
                 <a href="/dashboard?autostart=demo" className="font-semibold underline">
                   demo workspace
                 </a>
-                ) are live immediately with zero login.
+                ) works now with no sign-up.
               </>
             )}
           </p>
@@ -376,14 +493,12 @@ export function BillingClient({ initialBrand }: { initialBrand: 'openbeleg' | 'o
           <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-emerald-200 bg-white p-5 shadow-sm">
             <div className="space-y-1">
               <h2 className="text-sm font-semibold text-neutral-950">
-                {de
-                  ? 'Self-Service-Kundenportal (Stripe)'
-                  : 'Self-Service Customer Portal (Stripe)'}
+                {de ? 'Self-Service-Kundenportal (Stripe)' : 'Self-Service Customer Portal (Stripe)'}
               </h2>
               <p className="text-xs text-neutral-600">
                 {de
-                  ? 'Bestehende Abonnenten laden dort jederzeit USt-Rechnungen herunter, ändern Zahlungsmittel oder kündigen zum Laufzeitende — komplett ohne Support-Ticket.'
-                  : 'Existing subscribers can download VAT invoices, update payment methods, or cancel at period end anytime — with zero support ticket required.'}
+                  ? 'Bestehende Abonnenten laden dort jederzeit USt-Rechnungen herunter, ändern Zahlungsmittel oder kündigen zum Laufzeitende — komplett im Self-Service.'
+                  : 'Existing subscribers download VAT invoices, update payment methods, or cancel to the end of the term anytime — fully self-service.'}
               </p>
             </div>
             <a
@@ -397,40 +512,71 @@ export function BillingClient({ initialBrand }: { initialBrand: 'openbeleg' | 'o
           </section>
         )}
 
-        {checkoutEnabled && !token && (
-          <section className="space-y-3 rounded-xl border border-emerald-300 bg-emerald-50 p-4 text-xs text-emerald-950">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <strong>
-                  {de
-                    ? '1-Schritt-Sofort-Checkout (keine getrennte Registrierung):'
-                    : '1-Step Instant Checkout (No Separate Signup Required):'}
-                </strong>{' '}
-                {de
-                  ? 'Firmenname eintragen und Tarif wählen — OpenPO legt den Arbeitsbereich an, sichert deine API-Keys als Backup-Download und öffnet direkt Stripe Checkout.'
-                  : 'Enter your company name below and click any plan — OpenPO creates your workspace, downloads your API keys backup, and opens Stripe Checkout immediately.'}
+        {/* Mandatory B2B + AGB + AVV Consent & 1-Step Provisioning Box (Wave A1) */}
+        {checkoutEnabled && !usage?.hasActiveSubscription && (
+          <section className="space-y-3 rounded-xl border border-emerald-300 bg-emerald-50 p-5 text-xs text-emerald-950">
+            {!token && (
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <strong>
+                    {de
+                      ? '1-Schritt-Checkout (kein separates Konto nötig):'
+                      : '1-Step Checkout (No Separate Account Needed):'}
+                  </strong>
+                  <a href="/dashboard" className="shrink-0 font-semibold text-emerald-900 underline">
+                    {de ? 'Oder kostenlos (0 €) starten →' : 'Or start Community (€0) →'}
+                  </a>
+                </div>
+                <input
+                  value={quickCompany}
+                  onChange={(e) => setQuickCompany(e.target.value)}
+                  placeholder={de ? 'Firmenname (z. B. Musterbau GmbH)' : 'Company name (e.g. Acme GmbH)'}
+                  className="w-full max-w-md rounded-md border border-emerald-400 bg-white px-3 py-2 text-xs text-neutral-900"
+                />
               </div>
-              <a href="/dashboard" className="shrink-0 font-semibold text-emerald-900 underline">
-                {de ? 'Oder kostenlos (0 €) starten →' : 'Or start Free (€0) →'}
-              </a>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
+            )}
+            <label className="flex items-start gap-2.5 pt-1 leading-relaxed">
               <input
-                value={quickCompany}
-                onChange={(e) => setQuickCompany(e.target.value)}
-                placeholder={de ? 'Firmenname (z. B. Musterbau GmbH)' : 'Your company name (e.g. Acme GmbH)'}
-                className="min-w-[260px] flex-1 rounded-md border border-emerald-400 bg-white px-3 py-2 text-xs text-neutral-900"
+                type="checkbox"
+                checked={consentChecked || Boolean(usage?.hasCurrentConsent)}
+                disabled={Boolean(usage?.hasCurrentConsent)}
+                onChange={(e) => setConsentChecked(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-emerald-600 text-emerald-800"
               />
-              <span className="font-mono text-[11px] text-emerald-900">
-                {de ? 'Unten Growth oder Scale wählen.' : 'Choose Growth or Scale below.'}
+              <span>
+                {de ? (
+                  <>
+                    Ich handle als Unternehmer (§ 14 BGB) und akzeptiere die{' '}
+                    <a href="/terms?lang=de" className="font-semibold underline">
+                      AGB ({TERMS_VERSION})
+                    </a>{' '}
+                    und die{' '}
+                    <a href="/dpa?lang=de" className="font-semibold underline">
+                      Auftragsverarbeitungsvereinbarung nach Art. 28 DSGVO ({DPA_VERSION})
+                    </a>
+                    .
+                  </>
+                ) : (
+                  <>
+                    I act as a business (§ 14 BGB) and accept the{' '}
+                    <a href="/terms?lang=en" className="font-semibold underline">
+                      Terms ({TERMS_VERSION})
+                    </a>{' '}
+                    and the{' '}
+                    <a href="/dpa?lang=en" className="font-semibold underline">
+                      Art. 28 GDPR Data Processing Agreement ({DPA_VERSION})
+                    </a>
+                    .
+                  </>
+                )}
               </span>
-            </div>
+            </label>
           </section>
         )}
 
         {usage && (
           <section className="space-y-3 rounded-xl border bg-white p-5 shadow-sm">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <span className="text-xs uppercase text-neutral-500">
                   {de ? 'Aktueller Tarif' : 'Current Plan'}
@@ -442,7 +588,18 @@ export function BillingClient({ initialBrand }: { initialBrand: 'openbeleg' | 'o
                       {de ? 'ZAHLUNG ÜBERFÄLLIG' : 'PAYMENT PAST DUE'}
                     </span>
                   )}
+                  {usage.subscriptionStatus === 'pending_payment' && (
+                    <span className="ml-2 rounded bg-amber-100 px-2 py-0.5 text-xs text-amber-900">
+                      {de ? 'ZAHLUNG AUSSTEHEND' : 'PAYMENT PENDING'}
+                    </span>
+                  )}
                 </p>
+                {usage.consentAcceptedAt && (
+                  <p className="mt-0.5 font-mono text-[11px] text-neutral-500">
+                    {de ? 'AGB/AVV akzeptiert:' : 'Terms/DPA accepted:'} {usage.termsVersion} / {usage.dpaVersion} ·{' '}
+                    {new Date(usage.consentAcceptedAt).toLocaleDateString(de ? 'de-DE' : 'en-GB')}
+                  </p>
+                )}
               </div>
               {usage.hasStripeCustomer && (
                 <button
@@ -459,7 +616,7 @@ export function BillingClient({ initialBrand }: { initialBrand: 'openbeleg' | 'o
               <div className="flex justify-between font-mono text-xs">
                 <span>{de ? 'Bestellungen im Monat' : 'Monthly Purchase Orders'}</span>
                 <span>
-                  {usage.posUsedThisMonth} / {usage.maxPosPerMonth ?? (de ? 'Unbegrenzt' : 'Unlimited')}
+                  {usage.posUsedThisMonth} / {usage.maxPosPerMonth ?? (de ? 'unbegrenzt¹' : 'unlimited¹')}
                 </span>
               </div>
               {usage.maxPosPerMonth && (
@@ -474,6 +631,7 @@ export function BillingClient({ initialBrand }: { initialBrand: 'openbeleg' | 'o
           </section>
         )}
 
+        {/* Currency & billing interval toggles */}
         <div className="flex flex-wrap items-center gap-4 text-xs">
           <div className="inline-flex rounded border bg-white p-0.5">
             {(['eur', 'usd'] as const).map((c) => (
@@ -512,215 +670,259 @@ export function BillingClient({ initialBrand }: { initialBrand: 'openbeleg' | 'o
           </div>
         </div>
 
-        {/* 4-tier aligned grid: Community (0 €), Growth, Scale, Enterprise */}
+        {/* Single-source 4-tier cards */}
         <section className="grid gap-5 md:grid-cols-2">
-          <article className="flex flex-col justify-between space-y-4 rounded-xl border border-emerald-200 bg-emerald-50/40 p-6">
-            <div className="space-y-3">
-              <div className="font-mono text-[11px] font-bold uppercase text-emerald-800">
-                {de ? 'Community · Für 99 % dauerhaft gratis' : 'Community · Free for 99%'}
-              </div>
-              <h2 className="text-lg font-bold text-neutral-950">Free / Community</h2>
-              <p className="text-2xl font-bold text-neutral-950">
-                {fmtCurrency(0)}
-                <span className="text-sm font-normal text-neutral-600">
-                  {' '}
-                  / {de ? 'dauerhaft' : 'forever'}
-                </span>
-              </p>
-              <ul className="space-y-1.5 text-xs text-neutral-700">
-                <li>
-                  ✓{' '}
-                  {de
-                    ? 'Einzel- & Stapelprüfung (bis 15 Belege) ohne Login & ohne Speicherung'
-                    : 'Single & batch inspection (up to 15 files) with zero login or storage'}
-                </li>
-                <li>
-                  ✓{' '}
-                  {de
-                    ? 'Ed25519-Prüfnachweis (.json) & druckbarer PDF-Prüfbericht mit QR-Code'
-                    : 'Ed25519 signed receipt (.json) & printable QR PDF verification report'}
-                </li>
-                <li>
-                  ✓{' '}
-                  {de
-                    ? 'ZUGFeRD-Hybrid-PDF- & XRechnung-3.0-Generator inkl. Skonto (BR-DE-18)'
-                    : 'ZUGFeRD Hybrid PDF & XRechnung 3.0 generator incl. BR-DE-18 Skonto'}
-                </li>
-                <li>
-                  ✓{' '}
-                  {de
-                    ? 'Schlüsselfreier Public MCP (6 Tools inkl. PDF-Bericht & 3-Wege-Match) & CLI (AGPLv3)'
-                    : 'Keyless Public MCP (6 tools incl. PDF report & 3-way match) & local CLI (AGPLv3)'}
-                </li>
-              </ul>
-            </div>
-            <div className="flex flex-wrap gap-2 pt-2">
-              <a
-                href={de ? '/verify?lang=de' : '/verify'}
-                className="rounded-md bg-emerald-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-900"
-              >
-                {de ? 'Jetzt kostenlos prüfen →' : 'Verify for free →'}
-              </a>
-              <a
-                href="/SKILL.md"
-                className="rounded-md border border-emerald-700 bg-white px-3.5 py-2 font-mono text-xs font-semibold text-emerald-900 hover:bg-emerald-50"
-              >
-                /SKILL.md
-              </a>
-            </div>
-          </article>
+          {PLAN_MATRIX_TIERS.map((tier) => {
+            const isFree = tier.id === 'free';
+            const isEnterprise = tier.id === 'enterprise';
+            const isPaidSelfServe = tier.id === 'growth' || tier.id === 'scale';
+            const price =
+              currency === 'eur'
+                ? interval === 'year'
+                  ? tier.annualEur
+                  : tier.monthlyEur
+                : interval === 'year'
+                  ? tier.annualUsd
+                  : tier.monthlyUsd;
 
-          {(['growth', 'scale'] as const).map((tier) => {
-            const growth = tier === 'growth';
-            const title = growth ? 'Growth' : 'Scale';
-            const monthly = currency === 'eur' ? (growth ? 139 : 369) : growth ? 149 : 399;
-            const amount = fmtCurrency(interval === 'year' ? monthly * 10 : monthly);
-            const periodLabel =
-              interval === 'month' ? (de ? 'Monat' : 'month') : de ? 'Jahr' : 'year';
             return (
               <article
-                key={tier}
-                className={`flex flex-col justify-between space-y-4 rounded-xl border bg-white p-6 shadow-sm ${
-                  highlightedPlan === tier || !growth ? 'border-emerald-700' : 'border-neutral-200'
+                key={tier.id}
+                className={`flex flex-col justify-between space-y-4 rounded-xl border p-6 shadow-sm ${
+                  isFree
+                    ? 'border-emerald-200 bg-emerald-50/40'
+                    : highlightedPlan === tier.id || tier.id === 'scale'
+                      ? 'border-emerald-700 bg-white'
+                      : 'border-neutral-200 bg-white'
                 }`}
               >
                 <div className="space-y-3">
-                  <div className="font-mono text-[11px] font-bold uppercase text-neutral-600">
-                    {growth
-                      ? de
-                        ? 'KMU & Kanzleien'
-                        : 'SMBs & Accounting Firms'
-                      : de
-                        ? 'ERPs, Plattformen & AI-Agenten'
-                        : 'ERPs, Platforms & AI Agents'}
+                  <div
+                    className={`font-mono text-[11px] font-bold uppercase ${
+                      isFree ? 'text-emerald-800' : 'text-neutral-600'
+                    }`}
+                  >
+                    {de ? tier.name.de : tier.name.en}
                   </div>
-                  <h2 className="text-lg font-bold text-neutral-950">{title}</h2>
+                  <p className="text-xs text-neutral-600">{de ? tier.tagline.de : tier.tagline.en}</p>
                   <p className="text-2xl font-bold text-neutral-950">
-                    {amount}
-                    <span className="text-sm font-normal text-neutral-600">
-                      {' '}
-                      / {periodLabel} {de ? 'zzgl. USt.' : 'ex. VAT'}
-                    </span>
+                    {fmtCurrency(price)}
+                    {!isFree && (
+                      <span className="text-sm font-normal text-neutral-600">
+                        {' '}
+                        / {periodLabel} {de ? 'zzgl. USt.' : 'ex. VAT'}
+                      </span>
+                    )}
                   </p>
                   <ul className="space-y-1.5 text-xs text-neutral-700">
-                    {growth ? (
-                      <>
-                        <li>
-                          ✓{' '}
-                          {de
-                            ? '150 Bestellungen/Monat & 10 aktive Kostenstellen-Budgets'
-                            : '150 purchase orders/month & 10 active department budgets'}
-                        </li>
-                        <li>
-                          ✓{' '}
-                          {de
-                            ? 'DATEV EXTF v700 Buchungsstapel (SKR03/SKR04, Windows-1252)'
-                            : 'DATEV EXTF v700 accounting export (SKR03/SKR04, Windows-1252)'}
-                        </li>
-                        <li>
-                          ✓{' '}
-                          {de
-                            ? '6-Gate EN-16931 3-Wege-Abgleich & verschlüsselter IBAN-Tresor'
-                            : '6-gate EN 16931 3-way matching & encrypted supplier IBAN vault'}
-                        </li>
-                        <li>
-                          ✓{' '}
-                          {de
-                            ? 'Self-Service-Kündigung & Rechnungen im Stripe-Kundenportal'
-                            : 'Self-serve cancellation & VAT invoices via Stripe portal'}
-                        </li>
-                      </>
-                    ) : (
-                      <>
-                        <li>
-                          ✓{' '}
-                          {de
-                            ? 'Unbegrenzte Bestellungen, Budgets & hohe API-/Prüfkontingente'
-                            : 'Unlimited purchase orders, budgets & high API inspection quotas'}
-                        </li>
-                        <li>
-                          ✓{' '}
-                          {de
-                            ? 'White-Label (entfernt OpenPO-/OpenBeleg-Branding auf Portal & Belegen)'
-                            : 'White-label (removes OpenPO/OpenBeleg branding on portal & documents)'}
-                        </li>
-                        <li>
-                          ✓{' '}
-                          {de
-                            ? '4-Augen-IBAN-Rotation, Backup-Admin-Keys & Audit-Journal'
-                            : '4-eyes IBAN rotation, backup admin keys & append-only audit journal'}
-                        </li>
-                        <li>
-                          ✓{' '}
-                          {de
-                            ? 'Voller 16-Tool-Workspace-MCP (/v1/mcp) & Ed25519 Spend Leases'
-                            : 'Full 16-tool workspace MCP (/v1/mcp) & Ed25519 spend leases'}
-                        </li>
-                      </>
-                    )}
+                    {tier.highlights.map((h) => (
+                      <li key={h.en}>✓ {de ? h.de : h.en}</li>
+                    ))}
                   </ul>
                 </div>
-                {checkoutEnabled && !usage?.hasActiveSubscription ? (
-                  <button
-                    disabled={busy}
-                    onClick={() => startCheckout(tier)}
-                    className="rounded-md bg-neutral-900 px-4 py-2 text-xs font-semibold text-white hover:bg-neutral-700 disabled:opacity-50"
-                  >
-                    {de ? `Weiter zu ${title} Checkout` : `Continue to ${title} checkout`}
-                  </button>
-                ) : (
-                  <div className="font-mono text-[11px] text-neutral-500">
-                    {de
-                      ? 'Checkout pausiert bis zur finalen AGB-/AVV-Freigabe'
-                      : 'Checkout paused pending final Terms & DPA sign-off'}
+
+                {isFree && (
+                  <div className="flex flex-wrap gap-2 pt-2">
+                    <a
+                      href={de ? '/verify?lang=de' : '/verify'}
+                      className="rounded-md bg-emerald-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-900"
+                    >
+                      {de ? 'Jetzt kostenlos prüfen →' : 'Verify for free →'}
+                    </a>
+                    <a
+                      href="/dashboard"
+                      className="rounded-md border border-emerald-700 bg-white px-3.5 py-2 text-xs font-semibold text-emerald-900 hover:bg-emerald-50"
+                    >
+                      {de ? 'Workspace anlegen' : 'Create workspace'}
+                    </a>
+                  </div>
+                )}
+
+                {isPaidSelfServe &&
+                  (checkoutEnabled && !usage?.hasActiveSubscription ? (
+                    <button
+                      disabled={busy || !canStartPaid}
+                      onClick={() => startCheckout(tier.id as 'growth' | 'scale')}
+                      className="rounded-md bg-neutral-900 px-4 py-2 text-xs font-semibold text-white hover:bg-neutral-700 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {de
+                        ? `Weiter zu ${tier.name.de} Checkout`
+                        : `Continue to ${tier.name.en} checkout`}
+                    </button>
+                  ) : (
+                    <div className="font-mono text-[11px] text-neutral-500">
+                      {usage?.hasActiveSubscription
+                        ? de
+                          ? 'Tarifwechsel über das Stripe-Kundenportal'
+                          : 'Manage subscription in the Stripe customer portal'
+                        : de
+                          ? 'Checkout pausiert bis zur finalen AGB-/AVV-Freigabe'
+                          : 'Checkout paused pending final Terms & DPA release'}
+                    </div>
+                  ))}
+
+                {isEnterprise && (
+                  <div className="space-y-3 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setShowEnterpriseForm((v) => !v)}
+                      className="w-full rounded-md border border-neutral-900 bg-neutral-900 px-4 py-2 text-xs font-semibold text-white hover:bg-neutral-700"
+                    >
+                      {showEnterpriseForm
+                        ? de
+                          ? 'Formular schließen'
+                          : 'Close inquiry form'
+                        : de
+                          ? 'Lizenz anfragen'
+                          : 'Request licence'}
+                    </button>
+                    <p className="text-[11px] text-neutral-600">
+                      {de
+                        ? 'Antwort mit Standardangebot und Zahlungslink. Keine individuellen Vertragsverhandlungen.'
+                        : 'Reply with a standard offer and payment link. No individual contract negotiation.'}
+                    </p>
                   </div>
                 )}
               </article>
             );
           })}
+        </section>
 
-          <article className="flex flex-col justify-between space-y-4 rounded-xl border border-neutral-300 bg-white p-6 shadow-sm">
-            <div className="space-y-3">
-              <div className="font-mono text-[11px] font-bold uppercase text-neutral-600">
-                {de ? 'Konzerne & Dedizierter Betrieb' : 'Enterprise & Dedicated Ops'}
-              </div>
-              <h2 className="text-lg font-bold text-neutral-950">Enterprise</h2>
-              <p className="text-2xl font-bold text-neutral-950">
-                {fmtCurrency(interval === 'year' ? enterpriseMonthly * 10 : enterpriseMonthly)}
-                <span className="text-sm font-normal text-neutral-600">
-                  {' '}
-                  / {interval === 'month' ? (de ? 'Monat' : 'month') : de ? 'Jahr' : 'year'}{' '}
-                  {de ? 'zzgl. USt.' : 'ex. VAT'}
+        {/* Structured Enterprise Licence Inquiry Form (no bare mailto) */}
+        {showEnterpriseForm && (
+          <section className="rounded-xl border border-neutral-300 bg-white p-6 shadow-sm">
+            <h2 className="text-base font-bold text-neutral-950">
+              {de ? 'Enterprise · Kommerzielle Lizenz anfragen' : 'Enterprise · Request Commercial Licence'}
+            </h2>
+            <p className="mt-1 text-xs text-neutral-600">
+              {de
+                ? 'Antwort mit Standardangebot (2.490 €/Monat bzw. 24.900 €/Jahr netto zzgl. USt.) und Stripe-Zahlungslink. Kein individueller Support, kein SLA, keine individuellen Vertragsverhandlungen.'
+                : 'Reply with standard offer (€2,490/mo or €24,900/yr net ex. VAT) and Stripe payment link. No personal support, no SLA, no custom contract negotiation.'}
+            </p>
+            <form onSubmit={submitEnterpriseInquiry} className="mt-4 grid gap-3 sm:grid-cols-2">
+              <label className="space-y-1 text-xs">
+                <span className="font-medium text-neutral-700">{de ? 'Firma *' : 'Company *'}</span>
+                <input
+                  required
+                  value={entCompany}
+                  onChange={(e) => setEntCompany(e.target.value)}
+                  placeholder="Acme Software GmbH"
+                  className="w-full rounded border px-3 py-2 text-xs"
+                />
+              </label>
+              <label className="space-y-1 text-xs">
+                <span className="font-medium text-neutral-700">{de ? 'USt-ID (optional)' : 'VAT ID (optional)'}</span>
+                <input
+                  value={entVatId}
+                  onChange={(e) => setEntVatId(e.target.value)}
+                  placeholder="DE123456789"
+                  className="w-full rounded border px-3 py-2 font-mono text-xs"
+                />
+              </label>
+              <label className="space-y-1 text-xs sm:col-span-2">
+                <span className="font-medium text-neutral-700">{de ? 'Geschäftliche E-Mail *' : 'Business email *'}</span>
+                <input
+                  required
+                  type="email"
+                  value={entEmail}
+                  onChange={(e) => setEntEmail(e.target.value)}
+                  placeholder="legal@company.example"
+                  className="w-full rounded border px-3 py-2 text-xs"
+                />
+              </label>
+              <label className="space-y-1 text-xs sm:col-span-2">
+                <span className="font-medium text-neutral-700">
+                  {de ? 'Einsatzzweck (Einbettung / Produkt) *' : 'Use case (product embedding / ee/ modules) *'}
                 </span>
-              </p>
-              <ul className="space-y-1.5 text-xs text-neutral-700">
-                <li>
-                  ✓{' '}
-                  {de
-                    ? 'Dedizierte Ed25519-Signierschlüssel & individuelle Einkaufsrichtlinien'
-                    : 'Dedicated Ed25519 signing keys & custom procurement policies'}
-                </li>
-                <li>
-                  ✓{' '}
-                  {de
-                    ? 'Kommerzielle Nicht-AGPL-Lizenzierung & ee/-Erweiterungsmodule'
-                    : 'Commercial non-AGPL licensing & ee/ enterprise modules'}
-                </li>
-                <li>
-                  ✓{' '}
-                  {de
-                    ? 'Individuelle Art.-28-DSGVO-AVV, SIEM- & S3/R2-WORM-Archiv-Anbindung'
-                    : 'Custom GDPR Art. 28 DPA, SIEM & S3/R2 WORM archive integration'}
-                </li>
-              </ul>
-            </div>
-            <div className="text-xs text-neutral-700">
-              {de ? 'Direkte Geschäftsanfrage: ' : 'Direct enterprise enquiry: '}
-              <a href={`mailto:${contactEmail}`} className="font-mono font-semibold text-emerald-800 underline">
-                {contactEmail}
-              </a>
-            </div>
-          </article>
+                <textarea
+                  required
+                  rows={3}
+                  value={entUseCase}
+                  onChange={(e) => setEntUseCase(e.target.value)}
+                  placeholder={
+                    de
+                      ? 'z. B. Einbettung der EN-16931-Engine und des SIEM-Webhook-Sinks in unsere ERP-SaaS-Plattform.'
+                      : 'e.g. Embedding the EN 16931 engine and SIEM webhook sink inside our proprietary ERP SaaS.'
+                  }
+                  className="w-full rounded border px-3 py-2 text-xs"
+                />
+              </label>
+              <div className="sm:col-span-2 flex flex-wrap items-center gap-3">
+                <button
+                  type="submit"
+                  disabled={entBusy}
+                  className="rounded-md bg-emerald-800 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-900 disabled:opacity-50"
+                >
+                  {entBusy ? (de ? 'Wird gespeichert…' : 'Submitting…') : de ? 'Standardangebot anfragen' : 'Request standard offer'}
+                </button>
+                {entResult?.ok && (
+                  <span className="font-mono text-xs font-semibold text-emerald-800">
+                    ✓ {de ? 'Gespeichert · Referenz:' : 'Recorded · Reference:'} {entResult.ref}
+                  </span>
+                )}
+                {entResult && !entResult.ok && (
+                  <span className="text-xs text-red-700">{entResult.error}</span>
+                )}
+              </div>
+            </form>
+          </section>
+        )}
+
+        {/* Differences Table */}
+        <section className="rounded-xl border border-neutral-200 bg-white p-6 shadow-sm">
+          <h2 className="text-sm font-bold text-neutral-950">
+            {de ? 'Tarifunterschiede im Überblick' : 'Plan differences at a glance'}
+          </h2>
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b text-neutral-500">
+                  <th className="py-2 pr-4 font-semibold">{de ? 'Merkmal' : 'Feature'}</th>
+                  <th className="px-3 py-2 font-semibold">Community</th>
+                  <th className="px-3 py-2 font-semibold">Growth</th>
+                  <th className="px-3 py-2 font-semibold">Scale</th>
+                  <th className="px-3 py-2 font-semibold">Enterprise</th>
+                </tr>
+              </thead>
+              <tbody>
+                {PLAN_MATRIX_DIFF_ROWS.map((row) => {
+                  const fmtCell = (val: (typeof row)['community']) => {
+                    if (typeof val === 'boolean') return val ? '✓' : '–';
+                    return de ? val.de : val.en;
+                  };
+                  return (
+                    <tr key={row.id} className="border-b last:border-0">
+                      <td className="py-2.5 pr-4 text-neutral-800">{de ? row.de : row.en}</td>
+                      <td className="px-3 py-2.5 font-mono">{fmtCell(row.community)}</td>
+                      <td className="px-3 py-2.5 font-mono">{fmtCell(row.growth)}</td>
+                      <td className="px-3 py-2.5 font-mono">{fmtCell(row.scale)}</td>
+                      <td className="px-3 py-2.5 font-mono">{fmtCell(row.enterprise)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          <p className="mt-3 text-[11px] text-neutral-500">
+            {de
+              ? '¹ Unbegrenzt = keine feste Obergrenze; faire Nutzung nach AGB § 6 (bis 50 Anfr./s im 5-Min.-Mittel, bis 5 Mio. Anfr./Monat).'
+              : '¹ Unlimited = no fixed cap; fair use per Terms § 6 (up to 50 req/s 5-min average, up to 5M req/month).'}
+          </p>
+        </section>
+
+        {/* Included in EVERY plan (single block, never duplicated as paid-tier exclusive) */}
+        <section className="rounded-xl border border-emerald-200 bg-white p-6 shadow-sm">
+          <h2 className="text-sm font-bold text-neutral-950">
+            {de ? 'In allen Tarifen enthalten' : 'Included in every plan'}
+          </h2>
+          <ul className="mt-4 grid gap-2.5 text-xs text-neutral-700 sm:grid-cols-2">
+            {PLAN_MATRIX_ALL_TIERS.map((item) => (
+              <li key={item.id} className="flex items-start gap-2">
+                <span className="font-mono font-bold text-emerald-700">✓</span>
+                <span>{de ? item.de : item.en}</span>
+              </li>
+            ))}
+          </ul>
         </section>
 
         {/* Agent-Native Discovery Strip */}
@@ -738,16 +940,21 @@ export function BillingClient({ initialBrand }: { initialBrand: 'openbeleg' | 'o
           ·{' '}
           <a href="/openapi.json" className="font-mono font-semibold text-emerald-800 underline">
             /openapi.json
+          </a>{' '}
+          ·{' '}
+          <a href={de ? '/benchmark?lang=de' : '/benchmark'} className="font-mono font-semibold text-emerald-800 underline">
+            /benchmark
           </a>
         </section>
 
         <p className="text-xs text-neutral-600">
           {de ? (
             <>
-              Ausschließlich B2B-Angebote für Unternehmer (§ 14 BGB). Gesetzliche Steuern werden im Checkout ausgewiesen.
-              Siehe{' '}
+              Nur für Unternehmer (§ 14 BGB). Alle Preise netto zzgl. gesetzlicher USt; Steuern werden im Checkout
+              ausgewiesen. Öffentliche Endpunkte ohne Konto sind zum Schutz vor Missbrauch begrenzt (derzeit{' '}
+              {FAIR_USE.publicPer5MinPerIp} Anfragen je 5 Minuten und IP). Siehe{' '}
               <a href="/terms?lang=de" className="underline">
-                B2B-AGB (Entwurf)
+                AGB ({LEGAL_EFFECTIVE ? 'v1.0' : 'Entwurf v1.0'})
               </a>
               ,{' '}
               <a href="/privacy?lang=de" className="underline">
@@ -755,15 +962,17 @@ export function BillingClient({ initialBrand }: { initialBrand: 'openbeleg' | 'o
               </a>{' '}
               und{' '}
               <a href="/dpa?lang=de" className="underline">
-                AVV nach Art. 28 DSGVO (Entwurf)
+                AVV nach Art. 28 DSGVO ({LEGAL_EFFECTIVE ? 'v1.0' : 'Entwurf v1.0'})
               </a>
               .
             </>
           ) : (
             <>
-              Business-to-business subscriptions only (§ 14 BGB). Applicable taxes are shown at checkout. Read the{' '}
+              Business customers only (§ 14 BGB). All prices net, plus statutory VAT shown at checkout. Public
+              endpoints without an account are rate-limited against abuse (currently {FAIR_USE.publicPer5MinPerIp}{' '}
+              requests per 5 minutes per IP). Read the{' '}
               <a href="/terms?lang=en" className="underline">
-                B2B terms (draft)
+                Terms ({LEGAL_EFFECTIVE ? 'v1.0' : 'Draft v1.0'})
               </a>
               ,{' '}
               <a href="/privacy?lang=en" className="underline">
@@ -771,7 +980,7 @@ export function BillingClient({ initialBrand }: { initialBrand: 'openbeleg' | 'o
               </a>{' '}
               and{' '}
               <a href="/dpa?lang=en" className="underline">
-                GDPR Art. 28 DPA (draft)
+                GDPR Art. 28 DPA ({LEGAL_EFFECTIVE ? 'v1.0' : 'Draft v1.0'})
               </a>
               .
             </>

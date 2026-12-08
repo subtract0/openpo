@@ -7,3 +7,5 @@ export * from './batch';
 export * from './receipt';
 export * from './qr';
 export * from './receipt-pdf';
+export * from './plan-matrix';
+export * from './benchmark';

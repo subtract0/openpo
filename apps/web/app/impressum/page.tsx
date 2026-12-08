@@ -59,7 +59,7 @@ export default async function ImpressumPage() {
         ) : (
           <ul className="space-y-1 font-mono text-xs">
             <li>
-              General &amp; Commercial:{' '}
+              Legal, Contract &amp; Operator Contact:{' '}
               <a href="mailto:contact@openpo.dev" className="underline">
                 contact@openpo.dev
               </a>{' '}
@@ -68,15 +68,10 @@ export default async function ImpressumPage() {
                 kontakt@openpo.dev
               </a>
             </li>
-            <li>
-              Technical Support:{' '}
-              <a href="mailto:support@openpo.dev" className="underline">
-                support@openpo.dev
-              </a>{' '}
-              /{' '}
-              <a href="mailto:help@openpo.dev" className="underline">
-                help@openpo.dev
-              </a>
+            <li className="font-sans text-neutral-600">
+              Note: OpenPO is a self-service product with public documentation. Individual technical
+              email support and SLAs are not offered on any plan (Enterprise included). Existing
+              subscribers manage invoices and cancellations self-service in the Stripe customer portal.
             </li>
           </ul>
         )}

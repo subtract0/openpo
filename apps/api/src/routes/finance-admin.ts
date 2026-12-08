@@ -24,6 +24,7 @@ import {
   sha256Hex,
   recordAuditEvent,
   encodeWindows1252,
+  deleteWorkspaceSelfServe,
 } from '@openpo/core';
 import { generateAdminApiKey, generateAgentApiKey } from '../middleware/auth';
 import { GRANULAR_MCP_SCOPES } from '../mcp/security';
@@ -77,6 +78,7 @@ export function createFinanceAdminRouter(deps: {
       recentAuditEvents,
       recentIbanProposals,
       exportReadyRows,
+      latestConsents,
     ] = await Promise.all([
       db.query.workspaces.findFirst({ where: eq(schema.workspaces.id, workspaceId) }),
       db
@@ -233,6 +235,18 @@ export function createFinanceAdminRouter(deps: {
             isNull(schema.inboundInvoices.accountingExportedAt)
           )
         ),
+      Promise.resolve(
+        db
+          .select({
+            termsVersion: schema.billingConsents.termsVersion,
+            dpaVersion: schema.billingConsents.dpaVersion,
+            acceptedAt: schema.billingConsents.acceptedAt,
+          })
+          .from(schema.billingConsents)
+          .where(eq(schema.billingConsents.workspaceId, workspaceId))
+          .orderBy(desc(schema.billingConsents.acceptedAt))
+          .limit(1)
+      ).catch(() => []),
     ]);
 
     const activeAdminCount = agentKeys.filter(
@@ -310,6 +324,7 @@ export function createFinanceAdminRouter(deps: {
         pendingIbanChanges,
         activeAdminCount,
         readyForAccountingExportCount,
+        legalConsent: latestConsents[0] ?? null,
         currentUserId: userId,
         currentRole,
       })
@@ -1478,6 +1493,59 @@ export function createFinanceAdminRouter(deps: {
       });
     if (!revoked) return c.json({ error: 'API_KEY_NOT_FOUND' }, 404);
     return c.json({ revoked: true, ...revoked });
+  });
+
+  // ── DELETE /api/v1/finance/workspace (Pass 37 Wave A6: Self-Service Erasure) ─
+  router.delete('/api/v1/finance/workspace', async (c) => {
+    const { workspaceId, role } = c.get('admin');
+    if (role !== 'owner') {
+      return c.json({ error: 'OWNER_ROLE_REQUIRED' }, 403);
+    }
+    const body = z
+      .object({
+        confirmWorkspaceName: z.string().trim().min(1).max(200),
+      })
+      .parse(await c.req.json());
+
+    const ws = await db.query.workspaces.findFirst({
+      where: eq(schema.workspaces.id, workspaceId),
+    });
+    if (!ws) return c.json({ error: 'WORKSPACE_NOT_FOUND' }, 404);
+    if (body.confirmWorkspaceName !== ws.name.trim()) {
+      return c.json(
+        {
+          error: 'WORKSPACE_NAME_CONFIRMATION_MISMATCH',
+          message: 'Workspace name confirmation does not match.',
+        },
+        422
+      );
+    }
+
+    try {
+      const res = await deleteWorkspaceSelfServe(db, workspaceId);
+      return c.json({
+        ok: true,
+        deletedWorkspaceId: workspaceId,
+        deletedWorkspaceName: res.workspaceName,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'WORKSPACE_DELETE_FAILED';
+      if (msg === 'ACTIVE_SUBSCRIPTION_CANCEL_FIRST') {
+        return c.json(
+          {
+            error: 'ACTIVE_SUBSCRIPTION_CANCEL_FIRST',
+            message:
+              'Cancel your active Stripe subscription in the billing portal before permanently deleting this workspace.',
+          },
+          409
+        );
+      }
+      if (msg === 'WORKSPACE_NOT_FOUND') {
+        return c.json({ error: 'WORKSPACE_NOT_FOUND' }, 404);
+      }
+      console.error('[openpo-workspace-delete] failed:', err);
+      return c.json({ error: 'WORKSPACE_DELETE_FAILED' }, 500);
+    }
   });
 
   return router;

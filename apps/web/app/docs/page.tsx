@@ -112,7 +112,7 @@ node packages/mcp-cli/dist/index.js --public`}</code>
             <li>
               <strong>DATEV EXTF v700 (produktiv):</strong> Freigegebene Belege lassen sich als echter DATEV-EXTF-v700-Buchungsstapel
               (<code>SKR03</code> oder <code>SKR04</code>, Windows-1252, CRLF, deterministischer SHA-256-Nachweis) oder
-              als allgemeine CSV-Datei exportieren — im Dashboard sowie über das MCP-Tool{' '}
+              als Buchhaltungs-CSV exportieren — im Dashboard sowie über das MCP-Tool{' '}
               <code>voucher_export_approved</code>. Testimport im eigenen DATEV-Mandanten vor Produktiveinsatz prüfen.
             </li>
             <li>

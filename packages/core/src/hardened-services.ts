@@ -530,6 +530,83 @@ export async function scanUpcomingRenewalTraps(
   });
 }
 
+async function eraseWorkspaceRecordsTx(
+  tx: Parameters<Parameters<PostgresJsDatabase<typeof schema>['transaction']>[0]>[0],
+  workspaceId: string
+): Promise<void> {
+  const periods = await tx
+    .select({ id: schema.budgetPeriods.id })
+    .from(schema.budgetPeriods)
+    .where(eq(schema.budgetPeriods.workspaceId, workspaceId));
+  const periodIds = periods.map((p) => p.id);
+
+  await tx.delete(schema.billingConsents).where(eq(schema.billingConsents.workspaceId, workspaceId));
+  await tx.delete(schema.auditEvents).where(eq(schema.auditEvents.workspaceId, workspaceId));
+  await tx.delete(schema.threeWayMatches).where(eq(schema.threeWayMatches.workspaceId, workspaceId));
+  await tx.delete(schema.exportBatchItems).where(eq(schema.exportBatchItems.workspaceId, workspaceId));
+  await tx.delete(schema.exportBatches).where(eq(schema.exportBatches.workspaceId, workspaceId));
+  await tx.delete(schema.inboundInvoices).where(eq(schema.inboundInvoices.workspaceId, workspaceId));
+  await tx.delete(schema.receipts).where(eq(schema.receipts.workspaceId, workspaceId));
+  await tx.delete(schema.spendLeases).where(eq(schema.spendLeases.workspaceId, workspaceId));
+  await tx.delete(schema.purchaseOrders).where(eq(schema.purchaseOrders.workspaceId, workspaceId));
+  await tx.delete(schema.requisitions).where(eq(schema.requisitions.workspaceId, workspaceId));
+  if (periodIds.length > 0) {
+    await tx
+      .delete(schema.budgetLedgerLines)
+      .where(inArray(schema.budgetLedgerLines.budgetPeriodId, periodIds));
+  }
+  await tx
+    .delete(schema.budgetJournalBatches)
+    .where(eq(schema.budgetJournalBatches.workspaceId, workspaceId));
+  await tx.delete(schema.budgetPeriods).where(eq(schema.budgetPeriods.workspaceId, workspaceId));
+  await tx.delete(schema.vendorContracts).where(eq(schema.vendorContracts.workspaceId, workspaceId));
+  await tx.delete(schema.vendors).where(eq(schema.vendors.workspaceId, workspaceId));
+  await tx.delete(schema.workspaces).where(eq(schema.workspaces.id, workspaceId));
+}
+
+/**
+ * Owner-initiated self-service workspace erasure (AGB § 7(4) / AVV § 7(2)).
+ * Marks deletion_requested_at inside an atomic transaction so trigger guards allow full erasure
+ * without ever unlocking deletions on active workspaces. Refuses deletion while a paid Stripe
+ * subscription is still active/trialing so customers are never billed for a deleted workspace.
+ */
+export async function deleteWorkspaceSelfServe(
+  db: PostgresJsDatabase<typeof schema>,
+  workspaceId: string
+): Promise<{ deleted: true; workspaceName: string }> {
+  return db.transaction(async (tx) => {
+    const [ws] = await tx
+      .select({
+        id: schema.workspaces.id,
+        name: schema.workspaces.name,
+        stripeSubscriptionId: schema.workspaces.stripeSubscriptionId,
+        subscriptionStatus: schema.workspaces.subscriptionStatus,
+      })
+      .from(schema.workspaces)
+      .where(eq(schema.workspaces.id, workspaceId))
+      .for('update');
+
+    if (!ws) {
+      throw new Error('WORKSPACE_NOT_FOUND');
+    }
+
+    if (
+      ws.stripeSubscriptionId &&
+      (ws.subscriptionStatus === 'active' || ws.subscriptionStatus === 'trialing')
+    ) {
+      throw new Error('ACTIVE_SUBSCRIPTION_CANCEL_FIRST');
+    }
+
+    await tx
+      .update(schema.workspaces)
+      .set({ deletionRequestedAt: new Date() })
+      .where(eq(schema.workspaces.id, workspaceId));
+
+    await eraseWorkspaceRecordsTx(tx, workspaceId);
+    return { deleted: true, workspaceName: ws.name };
+  });
+}
+
 /** Safely purges expired demo sandbox workspaces (is_demo = true AND expires_at < NOW()). Never touches real tenants. */
 export async function purgeExpiredDemoWorkspaces(
   db: PostgresJsDatabase<typeof schema>,
@@ -558,33 +635,7 @@ export async function purgeExpiredDemoWorkspaces(
           .for('update', { skipLocked: true });
         if (!eligible) return false;
         // Explicit FK-safe teardown for expired demo sandboxes (production workspaces remain trigger-locked)
-        const periods = await tx
-          .select({ id: schema.budgetPeriods.id })
-          .from(schema.budgetPeriods)
-          .where(eq(schema.budgetPeriods.workspaceId, ws.id));
-        const periodIds = periods.map((p) => p.id);
-
-        await tx.delete(schema.auditEvents).where(eq(schema.auditEvents.workspaceId, ws.id));
-        await tx.delete(schema.threeWayMatches).where(eq(schema.threeWayMatches.workspaceId, ws.id));
-        await tx.delete(schema.exportBatchItems).where(eq(schema.exportBatchItems.workspaceId, ws.id));
-        await tx.delete(schema.exportBatches).where(eq(schema.exportBatches.workspaceId, ws.id));
-        await tx.delete(schema.inboundInvoices).where(eq(schema.inboundInvoices.workspaceId, ws.id));
-        await tx.delete(schema.receipts).where(eq(schema.receipts.workspaceId, ws.id));
-        await tx.delete(schema.spendLeases).where(eq(schema.spendLeases.workspaceId, ws.id));
-        await tx.delete(schema.purchaseOrders).where(eq(schema.purchaseOrders.workspaceId, ws.id));
-        await tx.delete(schema.requisitions).where(eq(schema.requisitions.workspaceId, ws.id));
-        if (periodIds.length > 0) {
-          await tx
-            .delete(schema.budgetLedgerLines)
-            .where(inArray(schema.budgetLedgerLines.budgetPeriodId, periodIds));
-        }
-        await tx
-          .delete(schema.budgetJournalBatches)
-          .where(eq(schema.budgetJournalBatches.workspaceId, ws.id));
-        await tx.delete(schema.budgetPeriods).where(eq(schema.budgetPeriods.workspaceId, ws.id));
-        await tx.delete(schema.vendorContracts).where(eq(schema.vendorContracts.workspaceId, ws.id));
-        await tx.delete(schema.vendors).where(eq(schema.vendors.workspaceId, ws.id));
-        await tx.delete(schema.workspaces).where(eq(schema.workspaces.id, ws.id));
+        await eraseWorkspaceRecordsTx(tx, ws.id);
         return true;
       });
       if (removed) purged += 1;

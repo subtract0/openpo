@@ -31,20 +31,35 @@ export function SiteNav({
           {isBeleg ? 'Beleg' : 'PO'}
         </a>
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-neutral-700">
-          <a className="hover:underline" href={de ? '/verify?lang=de' : '/verify'}>
-            {de ? 'Prüfnachweis' : 'Verify receipt'}
-          </a>
+          {!isBeleg && (
+            <a className="font-medium text-neutral-900 hover:underline" href={de ? '/developers?lang=de' : '/developers'}>
+              {de ? 'Entwickler' : 'Developers'}
+            </a>
+          )}
           <a className="hover:underline" href={de ? '/check?lang=de' : '/check'}>
             {de ? 'Rechnung prüfen' : 'Check invoice'}
           </a>
           <a className="hover:underline" href={de ? '/generate?lang=de' : '/generate'}>
-            {de ? 'ZUGFeRD erstellen' : 'Create XRechnung'}
+            {de ? 'E-Rechnung erstellen' : 'Create e-invoice'}
           </a>
-          <a className="hover:underline" href={isBeleg ? '/kriterien' : de ? '/trust?lang=de' : '/trust'}>
-            {isBeleg ? 'Prüfkriterien' : de ? 'Siegel & Normen' : 'Trust & Standards'}
+          <a className="hover:underline" href={de ? '/verify?lang=de' : '/verify'}>
+            {de ? 'Prüfnachweis' : 'Verify receipt'}
           </a>
-          <a className="hover:underline" href="/billing">
-            {de ? 'Tarife & API' : 'Plans'}
+          <a className="hover:underline" href={de ? '/benchmark?lang=de' : '/benchmark'}>
+            Benchmark
+          </a>
+          {isBeleg && (
+            <>
+              <a className="hover:underline" href="/kriterien">
+                Prüfkriterien
+              </a>
+              <a className="hover:underline" href="/developers">
+                Entwickler
+              </a>
+            </>
+          )}
+          <a className="hover:underline" href={de ? '/billing?lang=de' : '/billing'}>
+            {de ? 'Preise' : 'Pricing'}
           </a>
           {isBeleg ? (
             <a

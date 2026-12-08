@@ -62,6 +62,7 @@ export {
   markRenewalContractsAlerted,
   recordAuditEvent,
   purgeExpiredDemoWorkspaces,
+  deleteWorkspaceSelfServe,
 } from './hardened-services';
 
 // 7. Single-use Ed25519 Spend Leases
@@ -110,3 +111,21 @@ export {
   type DatevExtfOptions,
   type DatevExtfVoucherRow,
 } from './datev-extf';
+
+// 12. Single-source plan matrix, legal versions & MCP tool counts (Pass 37)
+export {
+  TERMS_VERSION,
+  DPA_VERSION,
+  LEGAL_EFFECTIVE,
+  FAIR_USE,
+  MCP_TOOL_COUNTS,
+  PLAN_MATRIX_DIFF_ROWS,
+  PLAN_MATRIX_ALL_TIERS,
+  PLAN_MATRIX_TIERS,
+  STRIPE_PRODUCT_CATALOG,
+  type BillingPlanTierId,
+  type BilingualText,
+  type PlanMatrixTierSpec,
+  type PlanMatrixDiffRow,
+  type PlanMatrixIncludedItem,
+} from '@openpo/einvoice';

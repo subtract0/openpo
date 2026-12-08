@@ -17,10 +17,11 @@ jobs:
           cache: pnpm
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
-      - name: Build, typecheck & unit test full monorepo (with ee/)
+      - name: Build, typecheck, benchmark & unit test full monorepo (with ee/)
         run: |
           pnpm -r build
           pnpm -r typecheck
+          pnpm benchmark --check
           pnpm vitest run
       - name: Enforce AGPLv3 Clean Deletion Rule (rm -rf ee/)
         run: |
@@ -116,6 +117,7 @@ jobs:
             test -f migrations/0004_pass16_hardening.sql &&
             test -f migrations/0005_datev_extf_export_kind.sql &&
             test -f migrations/0006_invoice_tax_category_and_skonto.sql &&
+            test -f migrations/0007_billing_consents.sql &&
             test ! -d src &&
             echo 'API image layout verified'
           "

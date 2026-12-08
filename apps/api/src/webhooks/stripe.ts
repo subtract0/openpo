@@ -36,12 +36,17 @@ export function verifyStripeSignature(rawBody: string, sigHeader: string, secret
   });
 }
 
-export function resolveTierFromSubscription(subObj: any): PlanTier {
-  const price = subObj?.items?.data?.[0]?.price;
-  const metaTier = price?.metadata?.plan_tier ?? subObj?.metadata?.plan_tier;
-  if (metaTier === 'growth' || metaTier === 'scale' || metaTier === 'enterprise') {
-    return metaTier;
+export function resolveKnownPaidTier(raw: unknown): Exclude<PlanTier, 'free'> | null {
+  if (raw === 'growth' || raw === 'scale' || raw === 'enterprise') {
+    return raw;
   }
+  return null;
+}
+
+export function resolvePaidTierFromSubscription(subObj: any): Exclude<PlanTier, 'free'> | null {
+  const price = subObj?.items?.data?.[0]?.price;
+  const metaTier = resolveKnownPaidTier(price?.metadata?.plan_tier ?? subObj?.metadata?.plan_tier);
+  if (metaTier) return metaTier;
 
   const id = price?.id as string | undefined;
   const scaleIds = new Set(
@@ -60,7 +65,6 @@ export function resolveTierFromSubscription(subObj: any): PlanTier {
       process.env.STRIPE_PRICE_GROWTH_ANNUAL_EUR,
     ].filter(Boolean)
   );
-
   const enterpriseIds = new Set(
     [
       process.env.STRIPE_PRICE_ENTERPRISE,
@@ -73,7 +77,11 @@ export function resolveTierFromSubscription(subObj: any): PlanTier {
   if (id && enterpriseIds.has(id)) return 'enterprise';
   if (id && scaleIds.has(id)) return 'scale';
   if (id && growthIds.has(id)) return 'growth';
-  return 'free';
+  return null;
+}
+
+export function resolveTierFromSubscription(subObj: any): PlanTier {
+  return resolvePaidTierFromSubscription(subObj) ?? 'free';
 }
 
 export function createStripeWebhookRouter(db: PostgresJsDatabase<typeof schema>) {
@@ -115,7 +123,7 @@ export function createStripeWebhookRouter(db: PostgresJsDatabase<typeof schema>)
           .onConflictDoNothing()
           .returning({ eventId: schema.stripeWebhookEvents.eventId });
         if (inserted.length === 0) {
-          return { received: true, duplicate: true };
+          return { received: true, duplicate: true as const };
         }
       }
 
@@ -124,16 +132,47 @@ export function createStripeWebhookRouter(db: PostgresJsDatabase<typeof schema>)
         lte(schema.workspaces.stripeLastEventAt, eventCreatedAt)
       );
 
+      // Wave A3: checkout.session.completed checks payment_status strictly & never falls back to 'growth'
       if (event.type === 'checkout.session.completed' && obj.metadata?.workspace_id) {
-        const rawTier = obj.metadata.plan_tier;
-        const tier: PlanTier =
-          rawTier === 'free' || rawTier === 'growth' || rawTier === 'scale' || rawTier === 'enterprise'
-            ? rawTier
-            : 'growth';
+        const tier = resolveKnownPaidTier(obj.metadata.plan_tier);
+        if (!tier) {
+          console.error('[openpo-stripe] unknown plan_tier on checkout.session.completed:', {
+            eventId: event.id,
+            workspaceId: obj.metadata.workspace_id,
+            rawTier: obj.metadata.plan_tier,
+          });
+          return { received: true, duplicate: false as const, error: 'UNKNOWN_PLAN_TIER' };
+        }
+
+        const paymentStatus = String(obj.payment_status ?? '');
+        const isSettled = paymentStatus === 'paid' || paymentStatus === 'no_payment_required';
+
         await tx
           .update(schema.workspaces)
           .set({
-            stripeCustomerId: obj.customer,
+            stripeCustomerId: obj.customer ?? null,
+            stripeSubscriptionId: obj.subscription ?? null,
+            ...(isSettled ? { planTier: tier, subscriptionStatus: 'active' } : { subscriptionStatus: 'pending_payment' }),
+            stripeLastEventAt: eventCreatedAt,
+          })
+          .where(and(eq(schema.workspaces.id, obj.metadata.workspace_id), freshGuard));
+      }
+
+      // Wave A3: Async payment settlement (e.g. SEPA Direct Debit)
+      if (event.type === 'checkout.session.async_payment_succeeded' && obj.metadata?.workspace_id) {
+        const tier = resolveKnownPaidTier(obj.metadata.plan_tier);
+        if (!tier) {
+          console.error('[openpo-stripe] unknown plan_tier on async_payment_succeeded:', {
+            eventId: event.id,
+            workspaceId: obj.metadata.workspace_id,
+            rawTier: obj.metadata.plan_tier,
+          });
+          return { received: true, duplicate: false as const, error: 'UNKNOWN_PLAN_TIER' };
+        }
+        await tx
+          .update(schema.workspaces)
+          .set({
+            stripeCustomerId: obj.customer ?? null,
             stripeSubscriptionId: obj.subscription ?? null,
             planTier: tier,
             subscriptionStatus: 'active',
@@ -142,20 +181,63 @@ export function createStripeWebhookRouter(db: PostgresJsDatabase<typeof schema>)
           .where(and(eq(schema.workspaces.id, obj.metadata.workspace_id), freshGuard));
       }
 
-      if (event.type === 'customer.subscription.updated' && obj.customer) {
-        const status = String(obj.status ?? 'active');
-        // Keep paid tier active during `active`, `trialing`, and `past_due` Smart Retries; downgrade only on terminal states
-        const keepPaidTier = status === 'active' || status === 'trialing' || status === 'past_due';
-        const tier: PlanTier = keepPaidTier ? resolveTierFromSubscription(obj) : 'free';
+      if (event.type === 'checkout.session.async_payment_failed' && obj.metadata?.workspace_id) {
         await tx
           .update(schema.workspaces)
           .set({
+            planTier: 'free',
+            subscriptionStatus: 'payment_failed',
+            stripeLastEventAt: eventCreatedAt,
+          })
+          .where(and(eq(schema.workspaces.id, obj.metadata.workspace_id), freshGuard));
+      }
+
+      // Wave A3: Handle both customer.subscription.created and customer.subscription.updated
+      // Match by stripeCustomerId OR metadata.workspace_id to survive out-of-order delivery
+      if (
+        (event.type === 'customer.subscription.created' ||
+          event.type === 'customer.subscription.updated') &&
+        (obj.customer || obj.metadata?.workspace_id)
+      ) {
+        const status = String(obj.status ?? 'incomplete');
+        const keepPaidTier = status === 'active' || status === 'trialing' || status === 'past_due';
+        const isTerminalDowngrade =
+          status === 'canceled' || status === 'unpaid' || status === 'incomplete_expired';
+        const resolvedPaidTier = keepPaidTier ? resolvePaidTierFromSubscription(obj) : null;
+
+        if (keepPaidTier && !resolvedPaidTier) {
+          console.error('[openpo-stripe] unknown subscription price/tier — leaving plan unchanged:', {
+            eventId: event.id,
+            subscriptionId: obj.id,
+            priceId: obj?.items?.data?.[0]?.price?.id,
+          });
+          return { received: true, duplicate: false as const, error: 'UNKNOWN_SUBSCRIPTION_TIER' };
+        }
+
+        const wsMatch =
+          obj.customer && obj.metadata?.workspace_id
+            ? or(
+                eq(schema.workspaces.stripeCustomerId, obj.customer),
+                eq(schema.workspaces.id, obj.metadata.workspace_id)
+              )
+            : obj.customer
+              ? eq(schema.workspaces.stripeCustomerId, obj.customer)
+              : eq(schema.workspaces.id, obj.metadata.workspace_id);
+
+        await tx
+          .update(schema.workspaces)
+          .set({
+            ...(obj.customer ? { stripeCustomerId: obj.customer } : {}),
             stripeSubscriptionId: obj.id,
-            planTier: tier,
+            ...(resolvedPaidTier
+              ? { planTier: resolvedPaidTier }
+              : isTerminalDowngrade
+                ? { planTier: 'free' as PlanTier }
+                : {}),
             subscriptionStatus: status,
             stripeLastEventAt: eventCreatedAt,
           })
-          .where(and(eq(schema.workspaces.stripeCustomerId, obj.customer), freshGuard));
+          .where(and(wsMatch, freshGuard));
       }
 
       if (event.type === 'invoice.payment_failed' && obj.customer) {
@@ -176,9 +258,12 @@ export function createStripeWebhookRouter(db: PostgresJsDatabase<typeof schema>)
           .where(and(eq(schema.workspaces.stripeCustomerId, obj.customer), freshGuard));
       }
 
-      return { received: true, duplicate: false };
+      return { received: true, duplicate: false as const };
     });
 
+    if ('error' in outcome && outcome.error) {
+      return c.json(outcome, 422);
+    }
     return c.json(outcome);
   });
 
