@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
+import { PDFDocument, PDFString, StandardFonts, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
 import {
   buildXRechnungCiiXml,
   computeSkontoAmounts,
@@ -12,13 +12,15 @@ import {
   type XRechnungPoFlipInput,
   type XRechnungPoFlipResult,
 } from './generator';
+import { INVOICE_SEAL } from './invoice-seal';
+import type { VerificationBrand } from './receipt';
 
 export interface ZugferdHybridPdfOptions {
   locale?: 'de' | 'en';
-  /** Stamps the round golden "Made with OpenPO / OpenBeleg · EN 16931 Checked" mark + SHA-256 verify block (default true for free tier; false for white-label). */
+  /** Include the gold seal and verification links. White-label PDFs retain the full XML digest. */
   includeOpenPoMark?: boolean;
   /** Selects the seal brand stamped on the PDF ('openpo' default; 'openbeleg' for openbeleg.de). */
-  brand?: 'openpo' | 'openbeleg';
+  brand?: VerificationBrand;
 }
 
 export interface ZugferdHybridPdfResult {
@@ -50,16 +52,23 @@ function docTitle(typeCode: OutgoingDocumentType, de: boolean): string {
   return de ? 'RECHNUNG' : 'INVOICE';
 }
 
+// Standard PDF text runs draw glyphs without the kerning that pdf-lib includes
+// when estimating the width of a whole word.
+function printedWidth(text: string, font: PDFFont, size: number): number {
+  let width = 0;
+  for (const char of text) width += font.widthOfTextAtSize(char, size);
+  return width;
+}
+
 function wrapTextLines(
   raw: string,
-  font: PDFFont,
-  size: number,
   maxWidth: number,
+  measure: (text: string, line: number) => number,
   maxLines = 2
 ): string[] {
   const safe = toWinAnsiSafe(raw.trim()).replace(/\s+/g, ' ');
   if (!safe) return [''];
-  if (font.widthOfTextAtSize(safe, size) <= maxWidth) return [safe];
+  if (measure(safe, 0) <= maxWidth) return [safe];
 
   const words = safe.split(' ');
   const lines: string[] = [];
@@ -67,7 +76,7 @@ function wrapTextLines(
 
   const clipToWidth = (text: string, suffix = ''): string => {
     let out = text;
-    while (out.length > 1 && font.widthOfTextAtSize(out + suffix, size) > maxWidth) {
+    while (out.length > 1 && measure(out + suffix, lines.length) > maxWidth) {
       out = out.slice(0, -1);
     }
     return out.trimEnd() + suffix;
@@ -76,7 +85,7 @@ function wrapTextLines(
   for (let i = 0; i < words.length; i++) {
     const word = words[i];
     const candidate = current ? `${current} ${word}` : word;
-    if (font.widthOfTextAtSize(candidate, size) <= maxWidth) {
+    if (measure(candidate, lines.length) <= maxWidth) {
       current = candidate;
       continue;
     }
@@ -87,7 +96,7 @@ function wrapTextLines(
     }
     if (current) {
       lines.push(current);
-      current = font.widthOfTextAtSize(word, size) <= maxWidth ? word : clipToWidth(word);
+      current = measure(word, lines.length) <= maxWidth ? word : clipToWidth(word);
     } else {
       lines.push(clipToWidth(word));
       current = '';
@@ -97,79 +106,70 @@ function wrapTextLines(
   return lines.slice(0, maxLines);
 }
 
-/**
- * Draws a crisp vector round golden "Made with OpenPO" technical verification emblem
- * onto the PDF footer with zero external image assets.
- */
-function drawGoldenOpenPoSeal(
+/** Final-page imprint. Keep the checksum in one text run for selection and copying. */
+function drawInvoiceFooter(
   page: PDFPage,
-  cx: number,
-  cy: number,
+  right: number,
   font: PDFFont,
   bold: PDFFont,
+  mono: PDFFont,
   de: boolean,
   xmlSha256: string,
-  brand: 'openpo' | 'openbeleg' = 'openpo'
+  brand: VerificationBrand
 ): void {
-  const isOpenBeleg = brand === 'openbeleg';
-  const brandTitle = isOpenBeleg ? 'OpenBeleg' : 'OpenPO';
-  const brandUpper = isOpenBeleg ? 'OPENBELEG' : 'OPENPO';
-  const brandFontSize = isOpenBeleg ? 6.2 : 8.0;
-  const domain = isOpenBeleg ? 'openbeleg.de' : 'openpo.dev';
-  const criteriaPath = isOpenBeleg ? 'kriterien' : 'trust';
-  const goldDark = rgb(0.62, 0.46, 0.1);
-  const goldMid = rgb(0.83, 0.67, 0.22);
-  const goldLight = rgb(0.96, 0.88, 0.58);
-  const emerald = rgb(0.05, 0.25, 0.19);
-  const white = rgb(0.99, 0.99, 0.98);
-  const muted = rgb(0.35, 0.42, 0.39);
+  const isBeleg = brand === 'openbeleg';
+  const verify = isBeleg ? 'openbeleg.de/verify' : 'openpo.dev/verify';
+  const criteria = isBeleg ? 'openbeleg.de/kriterien' : 'openpo.dev/trust';
+  const notice = de
+    ? 'Automatisierte Eigenprüfung · kein amtliches Drittzertifikat'
+    : 'Automated self-check · no third-party certification';
+  const [r, g, b] = INVOICE_SEAL.gold;
+  const color = rgb(r / 255, g / 255, b / 255);
+  const radius = 34; // 24 mm diameter on A4
+  const cy = 63;
+  page.drawSvgPath(INVOICE_SEAL.path[brand], {
+    x: right - radius,
+    y: cy,
+    scale: radius / INVOICE_SEAL.radius,
+    color,
+  });
 
-  // Scalloped starburst dots around outer perimeter (Nintendo-style round golden silhouette)
-  const teeth = 24;
-  for (let i = 0; i < teeth; i++) {
-    const angle = (i / teeth) * Math.PI * 2;
-    page.drawCircle({
-      x: cx + Math.cos(angle) * 28.5,
-      y: cy + Math.sin(angle) * 28.5,
-      size: 4.1,
-      color: goldMid,
-      borderColor: goldDark,
-      borderWidth: 0.4,
+  const textRight = right - 2 * radius - 15;
+  const hashSize = 9;
+  const x = textRight - mono.widthOfTextAtSize(xmlSha256, hashSize);
+  const title = 'ZUGFeRD   ·   XML SHA-256';
+  const titleSize = 8.4;
+  const noteSize = 7.35;
+
+  const drawLink = (label: string, url: string, y: number, face: PDFFont, size: number) => {
+    const start = textRight - printedWidth(label, face, size);
+    page.drawText(label, { x: start, y, size, font: face, color });
+    const ctx = page.doc.context;
+    const link = ctx.obj({
+      Type: 'Annot',
+      Subtype: 'Link',
+      Rect: [start, y - 2, textRight, y + size],
+      Border: [0, 0, 0],
+      Contents: PDFString.of(label),
+      A: { S: 'URI', URI: PDFString.of(url) },
     });
-  }
-
-  // Concentric metallic gold rings + emerald core
-  page.drawCircle({ x: cx, y: cy, size: 28, color: goldLight, borderColor: goldDark, borderWidth: 1.2 });
-  page.drawCircle({ x: cx, y: cy, size: 24.5, color: goldMid, borderColor: goldDark, borderWidth: 0.6 });
-  page.drawCircle({ x: cx, y: cy, size: 21, color: emerald, borderColor: goldLight, borderWidth: 0.9 });
-
-  const drawCentered = (text: string, yOff: number, size: number, f: PDFFont, color: ReturnType<typeof rgb>) => {
-    const w = f.widthOfTextAtSize(text, size);
-    page.drawText(text, { x: cx - w / 2, y: cy + yOff, size, font: f, color });
+    page.node.addAnnot(ctx.register(link));
+    return start;
   };
 
-  drawCentered('MADE WITH', 9.5, 4.7, bold, goldLight);
-  drawCentered(brandUpper, 1.2, brandFontSize, bold, white);
-  drawCentered('EN 16931', -6.8, 5.2, bold, goldLight);
-  drawCentered('XR 3.0 / ZF', -13.2, 4.3, font, white);
-
-  // Transparent SHA-256 verification caption to the left of the seal (UWG-compliant self-check notice)
-  const textRight = cx - 38;
-  const line1 = de
-    ? `Made with ${brandTitle} · EN 16931 / ZUGFeRD-XML geprüft`
-    : `Made with ${brandTitle} · EN 16931 / ZUGFeRD XML checked`;
-  const line2 = `XML SHA-256: ${xmlSha256.slice(0, 16)}...  |  ${domain}/verify`;
-  const line3 = de
-    ? `Automatisierte Eigenprüfung (${domain}/${criteriaPath}) · kein amtliches Drittzertifikat`
-    : `Automated self-check (${domain}/${criteriaPath}) · not an external third-party certificate`;
-
-  const w1 = bold.widthOfTextAtSize(toWinAnsiSafe(line1), 7.8);
-  const w2 = font.widthOfTextAtSize(toWinAnsiSafe(line2), 7.2);
-  const w3 = font.widthOfTextAtSize(toWinAnsiSafe(line3), 6.4);
-
-  page.drawText(toWinAnsiSafe(line1), { x: textRight - w1, y: cy + 8, size: 7.8, font: bold, color: emerald });
-  page.drawText(toWinAnsiSafe(line2), { x: textRight - w2, y: cy - 2, size: 7.2, font, color: goldDark });
-  page.drawText(toWinAnsiSafe(line3), { x: textRight - w3, y: cy - 11.5, size: 6.4, font, color: muted });
+  page.drawText(title, { x, y: cy + 11, size: titleSize, font: bold, color });
+  // Put the expected checksum in the browser fragment, outside the HTTP request.
+  const language = de ? '' : '?lang=en';
+  const verifyX = drawLink(verify, `https://${verify}${language}#sha256=${xmlSha256}`, cy + 11, bold, titleSize);
+  page.drawLine({
+    start: { x: x + printedWidth(title, bold, titleSize) + 9, y: cy + 14 },
+    end: { x: verifyX - 9, y: cy + 14 },
+    thickness: 0.6,
+    color,
+  });
+  page.drawText(xmlSha256, { x, y: cy - 3, size: hashSize, font: mono, color });
+  page.drawText(notice, { x, y: cy - 16, size: noteSize, font, color });
+  drawLink(criteria, `https://${criteria}${language}`, cy - 16, font, noteSize);
 }
 
 /**
@@ -333,7 +333,7 @@ export async function buildZugferdHybridPdf(
   const lineBottomFloor = 72;
   for (let i = 0; i < input.lines.length; i++) {
     const line = input.lines[i];
-    const descLines = wrapTextLines(line.description, font, 9, descMaxWidth, 2);
+    const descLines = wrapTextLines(line.description, descMaxWidth, (text) => font.widthOfTextAtSize(text, 9));
     const rowHeight = descLines.length > 1 ? 26 : 15;
     if (y - rowHeight < lineBottomFloor) {
       addContinuationPage(true);
@@ -435,26 +435,34 @@ export async function buildZugferdHybridPdf(
     nextPayLineY -= 14;
   }
   if (hasTaxNotice) {
-    const noticeLines = wrapTextLines(taxNoticeText, font, 8.2, right - left, 2);
+    // Avoid a lone word on a second line for short overflows such as "(EU B2B)".
+    // Longer notices keep the regular size and use the reserved second line.
+    const fit = Math.floor((10 * (right - left)) / printedWidth(toWinAnsiSafe(taxNoticeText), bold, 1)) / 10;
+    const noticeSize = fit >= 7.8 ? Math.min(8.2, fit) : 8.2;
+    const noticeFont = (index: number) => (index === 0 ? bold : font);
+    const noticeLines = wrapTextLines(taxNoticeText, right - left, (text, index) =>
+      printedWidth(text, noticeFont(index), noticeSize)
+    );
     noticeLines.forEach((nl, idx) => {
       page.drawText(nl, {
         x: left,
         y: nextPayLineY - idx * 10.5,
-        size: 8.2,
-        font: idx === 0 ? bold : font,
+        size: noticeSize,
+        font: noticeFont(idx),
         color: accent,
       });
     });
   }
 
-  // Golden "Made with OpenPO / OpenBeleg" seal in bottom-right footer of the final page
+  const mono = await pdf.embedFont(StandardFonts.Courier);
   if (includeOpenPoMark) {
-    drawGoldenOpenPoSeal(page, right - 32, 62, font, bold, de, xmlSha256, brand);
+    drawInvoiceFooter(page, right, font, bold, mono, de, xmlSha256, brand);
   } else {
-    page.drawText(
-      toWinAnsiSafe(`EN 16931 CII XML embedded (factur-x.xml) | SHA-256: ${xmlSha256.slice(0, 16)}...`),
-      { x: left, y: 54, size: 7.5, font, color: muted }
-    );
+    const prefix = 'factur-x.xml · XML SHA-256';
+    const size = 8.5;
+    page.drawText(prefix, { x: left, y: 54, size, font, color: muted });
+    const hashX = left + printedWidth(prefix, font, size) + 8;
+    page.drawText(xmlSha256, { x: hashX, y: 54, size, font: mono, color: muted });
   }
 
   // Stamp clean page numbers across multi-page PDFs (clear of right-aligned seal caption)

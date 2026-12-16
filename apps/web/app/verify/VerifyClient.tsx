@@ -84,7 +84,6 @@ export function VerifyClient({ initialBrand }: { initialBrand: 'openbeleg' | 'op
   const [pdfError, setPdfError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [report, setReport] = useState<VerifyReport | null>(null);
-  const [computedXmlHash, setComputedXmlHash] = useState<string | null>(null);
   const [receiptVerifyResult, setReceiptVerifyResult] = useState<ReceiptCheckResult | null>(null);
   const [pastedReceipt, setPastedReceipt] = useState('');
   const [pastedCheckResult, setPastedCheckResult] = useState<ReceiptCheckResult | null>(null);
@@ -100,10 +99,17 @@ export function VerifyClient({ initialBrand }: { initialBrand: 'openbeleg' | 'op
       const lang = params.get('lang');
       if (lang === 'en') setLocale('en');
       else if (lang === 'de') setLocale('de');
-      const sha = params.get('sha256');
-      if (sha) setExpectedHashPrefix(sha.trim());
+      // Invoice links use a full digest in the fragment. Older receipt QR codes carry a prefix.
       const rcpt = params.get('receipt');
       if (rcpt) setQrReceiptId(rcpt.trim());
+      const readHash = () => {
+        const fragment = new URLSearchParams(window.location.hash.slice(1));
+        const sha = fragment.get('sha256') ?? params.get('sha256') ?? '';
+        setExpectedHashPrefix(sha.trim());
+      };
+      readHash();
+      window.addEventListener('hashchange', readHash);
+      return () => window.removeEventListener('hashchange', readHash);
     }
   }, []);
 
@@ -122,7 +128,6 @@ export function VerifyClient({ initialBrand }: { initialBrand: 'openbeleg' | 'op
     setError(null);
     setPdfError(null);
     setReport(null);
-    setComputedXmlHash(null);
     setReceiptVerifyResult(null);
 
     try {
@@ -136,7 +141,6 @@ export function VerifyClient({ initialBrand }: { initialBrand: 'openbeleg' | 'op
         setError(`${data.error ?? 'VERIFY_FAILED'}${data.code ? `: ${data.code}` : ''}`);
       } else {
         setReport(data as VerifyReport);
-        setComputedXmlHash(data.embeddedXmlSha256 ?? data.rawXmlSha256 ?? null);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Network error');
@@ -226,14 +230,18 @@ export function VerifyClient({ initialBrand }: { initialBrand: 'openbeleg' | 'op
     }
   }
 
-  const cleanPrefix = expectedHashPrefix.replace(/[^a-fA-F0-9]/g, '').toLowerCase();
+  // A copied legacy imprint can include the ellipsis after its 16 hex characters.
+  const cleanPrefix = expectedHashPrefix
+    .replace(/\s/g, '')
+    .toLowerCase()
+    .replace(/^([a-f0-9]{16})(?:\.{3}|…)$/, '$1');
   const hashChecked = Boolean(cleanPrefix && report);
-  const hashMatches =
-    hashChecked &&
-    Boolean(
-      report!.embeddedXmlSha256?.toLowerCase().startsWith(cleanPrefix) ||
-        report!.rawXmlSha256.toLowerCase().startsWith(cleanPrefix)
-    );
+  const separateXml = report?.embeddedXmlSha256 && report.embeddedXmlSha256 !== report.rawXmlSha256;
+  const hashMatches = Boolean(
+    report && /^[a-f0-9]{1,64}$/.test(cleanPrefix) &&
+      (report.embeddedXmlSha256?.toLowerCase().startsWith(cleanPrefix) ||
+        report.rawXmlSha256.toLowerCase().startsWith(cleanPrefix))
+  );
 
   return (
     <div lang={locale} className="min-h-screen bg-neutral-50 text-neutral-900">
@@ -247,13 +255,13 @@ export function VerifyClient({ initialBrand }: { initialBrand: 'openbeleg' | 'op
             </h1>
             <p className="max-w-2xl text-sm text-neutral-600">
               {de
-                ? `Haben Sie eine ZUGFeRD-PDF oder XRechnung mit dem „Made with ${brandName}“-Zeichen erhalten? Prüfen Sie hier in Sekunden, ob das eingebettete XML unverändert ist, alle Rechenregeln stimmen und die IBAN zu Ihrem Lieferanten passt — inklusive Ed25519-Prüfnachweis und PDF-Prüfbericht.`
-                : `Received a ZUGFeRD PDF or XRechnung stamped “Made with ${brandName}”? Verify in seconds that the embedded XML is intact, EN 16931 arithmetic reconciles, and the payment IBAN matches your supplier — including an Ed25519 receipt and printable PDF report.`}
+                ? `Vergleichen Sie die Prüfsumme neben dem ${brandName}-Siegel mit der eingebetteten XML-Datei. Sie können auch eine XRechnung hochladen, die Beträge prüfen und die IBAN mit der Ihres Lieferanten abgleichen.`
+                : `Compare the hash next to the ${brandName} seal with the embedded XML. You can also upload an XRechnung, check the totals and compare the IBAN with your supplier’s details.`}
             </p>
           </div>
           <img
-            src={`/api/badge?style=seal&lang=${locale}&brand=${brand}`}
-            alt={`Made with ${brandName}`}
+            src={`/api/badge?style=seal&v=2&lang=${locale}&brand=${brand}`}
+            alt={`${brandName} · EN 16931`}
             width={108}
             height={108}
             className="shrink-0"
@@ -264,8 +272,8 @@ export function VerifyClient({ initialBrand }: { initialBrand: 'openbeleg' | 'op
           <div className="rounded-xl border border-emerald-300 bg-emerald-50/70 px-4 py-3 text-xs text-emerald-950">
             <span className="font-mono font-bold">{qrReceiptId}</span>{' '}
             {de
-              ? '— QR-Verifikationsdaten übernommen (SHA-256-Präfix unten vorausgefüllt). Laden Sie die Originalrechnung hoch oder prüfen Sie den PDF-Prüfbericht direkt im Abschnitt unten.'
-              : '— QR verification reference loaded (SHA-256 prefix prefilled below). Upload the original invoice or verify the PDF report in the section below.'}
+              ? '— Prüfdaten übernommen. Laden Sie die Originalrechnung hoch oder prüfen Sie den PDF-Prüfbericht direkt im Abschnitt unten.'
+              : '— Verification reference loaded. Upload the original invoice or verify the PDF report in the section below.'}
           </div>
         )}
 
@@ -298,14 +306,15 @@ export function VerifyClient({ initialBrand }: { initialBrand: 'openbeleg' | 'op
 
             <label className="block space-y-1.5">
               <span className="text-xs font-medium text-neutral-700">
-                {de ? 'SHA-256-Prüfsumme aus dem Beleg (optional)' : 'SHA-256 fingerprint prefix (optional)'}
+                {de ? 'SHA-256-Prüfsumme aus dem Beleg (optional)' : 'SHA-256 from the invoice (optional)'}
               </span>
-              <input
-                type="text"
+              <textarea
+                rows={2}
+                spellCheck={false}
                 value={expectedHashPrefix}
                 onChange={(e) => setExpectedHashPrefix(e.target.value)}
-                placeholder="z. B. 28d31c087e3e3b74"
-                className="w-full rounded-md border border-neutral-300 px-3 py-2 font-mono text-xs"
+                placeholder={de ? '64 Zeichen oder früheres Präfix' : '64 characters or legacy prefix'}
+                className="min-h-[4.5rem] w-full break-all rounded-md border border-neutral-300 px-3 py-2 font-mono text-xs min-[370px]:min-h-0"
               />
             </label>
           </div>
@@ -364,14 +373,32 @@ export function VerifyClient({ initialBrand }: { initialBrand: 'openbeleg' | 'op
                 </div>
               </div>
               <div className="mt-4 rounded bg-white/70 p-3 font-mono text-[11px] text-neutral-800 space-y-1">
-                {computedXmlHash && <div>XML SHA-256 (factur-x.xml): {computedXmlHash}</div>}
-                <div>SHA-256 ({de ? 'Datei' : 'File'}): {report.rawXmlSha256}</div>
-                {hashChecked && (
-                  <div className={hashMatches ? 'font-bold text-emerald-800' : 'font-bold text-red-800'}>
-                    {hashMatches
-                      ? de ? '✓ Prüfsumme stimmt mit dem Beleg-Fingerabdruck überein' : '✓ Fingerprint matches the invoice hash'
-                      : de ? '✗ Prüfsumme weicht vom angegebenen Fingerabdruck ab' : '✗ Fingerprint does NOT match'}
+                <div>
+                  XML SHA-256{separateXml ? ' (factur-x.xml)' : ''}:{' '}
+                  <span className="select-all break-all">{report.embeddedXmlSha256 ?? report.rawXmlSha256}</span>
+                </div>
+                {separateXml && (
+                  <div>
+                    SHA-256 ({de ? 'Datei' : 'File'}):{' '}
+                    <span className="select-all break-all">{report.rawXmlSha256}</span>
                   </div>
+                )}
+                {hashChecked && (
+                  !hashMatches ? (
+                    <div className="font-bold text-red-800">
+                      {de ? '✗ Prüfsumme weicht vom angegebenen Fingerabdruck ab' : '✗ Fingerprint mismatch'}
+                    </div>
+                  ) : cleanPrefix.length === 64 ? (
+                    <div className="font-bold text-emerald-800">
+                      {de ? '✓ Alle 64 Zeichen der Prüfsumme stimmen überein' : '✓ All 64 characters of the hash match'}
+                    </div>
+                  ) : (
+                    <div className="font-bold text-amber-900">
+                      {de
+                        ? `Verglichenes Präfix stimmt überein (${cleanPrefix.length} von 64 Zeichen)`
+                        : `Prefix matches (${cleanPrefix.length} of 64 characters compared)`}
+                    </div>
+                  )
                 )}
                 {report.sellerVatId && (
                   <div>{de ? 'Verkäufer USt-IdNr. (BT-31):' : 'Seller VAT ID (BT-31):'} {report.sellerVatId}</div>

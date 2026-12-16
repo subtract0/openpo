@@ -28,7 +28,7 @@ export function TrustClient({ initialBrand }: { initialBrand: 'openbeleg' | 'ope
   const domain = isBeleg ? 'openbeleg.de' : 'openpo.dev';
   const criteriaPath = isBeleg ? '/kriterien' : '/trust';
   const criteriaUrl = `${origin}${criteriaPath}`;
-  const verifyDisplay = isBeleg ? 'verify.openbeleg.de' : 'openpo.dev/verify';
+  const verifyDisplay = `${domain}/verify`;
   const badgeQueryBrand = isBeleg ? '&brand=openbeleg' : '';
   const compactWidth = isBeleg ? 232 : 214;
 
@@ -36,9 +36,9 @@ export function TrustClient({ initialBrand }: { initialBrand: 'openbeleg' | 'ope
     {
       id: 'seal',
       title: de ? 'Rundes Gold-Siegel (180×180)' : 'Round Golden Seal (180×180)',
-      src: `/api/badge?style=seal&lang=${locale}${badgeQueryBrand}`,
-      html: `<a href="${criteriaUrl}" target="_blank" rel="noopener"><img src="${origin}/api/badge?style=seal&lang=${locale}${badgeQueryBrand}" alt="Made with ${brandName} — EN 16931 / XRechnung 3.0 & ZUGFeRD" width="140" height="140" /></a>`,
-      md: `[![Made with ${brandName} — EN 16931](${origin}/api/badge?style=seal&lang=${locale}${badgeQueryBrand})](${criteriaUrl})`,
+      src: `/api/badge?style=seal&v=2&lang=${locale}${badgeQueryBrand}`,
+      html: `<a href="${criteriaUrl}" target="_blank" rel="noopener"><img src="${origin}/api/badge?style=seal&v=2&lang=${locale}${badgeQueryBrand}" alt="${brandName} · EN 16931" width="140" height="140" /></a>`,
+      md: `[![${brandName} · EN 16931](${origin}/api/badge?style=seal&v=2&lang=${locale}${badgeQueryBrand})](${criteriaUrl})`,
     },
     {
       id: 'pill',
@@ -94,13 +94,13 @@ export function TrustClient({ initialBrand }: { initialBrand: 'openbeleg' | 'ope
               </div>
               <h1 className="text-3xl font-bold tracking-tight sm:text-4xl">
                 {de
-                  ? `„Made with ${brandName}“ — nachprüfbare E-Rechnung statt leerer Siegel.`
-                  : `“Made with ${brandName}” — verifiable e-invoicing instead of empty badges.`}
+                  ? `So prüfen Sie eine Rechnung mit dem ${brandName}-Siegel`
+                  : `How to verify an invoice bearing the ${brandName} seal`}
               </h1>
               <p className="text-sm leading-relaxed text-emerald-100/90">
                 {de
-                  ? `Jede kostenlose ${brandName}-ZUGFeRD-Rechnung trägt unser goldenes Herkunfts- und Eigenprüfzeichen samt SHA-256-Prüfsumme. Empfänger und Steuerberater können Echtheit, Rechenregeln und IBAN in Sekunden unter ${verifyDisplay} gegenprüfen und einen signierten Ed25519-Prüfnachweis samt PDF-Prüfbericht abrufen — kostenlos, quelloffen und ohne Anmeldung.`
-                  : `Every free ${brandName} ZUGFeRD invoice carries our golden origin & self-check emblem with its SHA-256 XML fingerprint. Recipients and accountants can verify integrity, arithmetic, and supplier IBAN in seconds at ${verifyDisplay} and download a signed Ed25519 receipt and PDF report — free, open-source, and with zero login.`}
+                  ? `Auf der letzten Seite steht neben dem Siegel die SHA-256-Prüfsumme der eingebetteten XML-Datei. Der Link zu ${verifyDisplay} füllt die 64 Zeichen für Sie aus. Laden Sie dort die Rechnung hoch, um den Wert, die Beträge und bei Bedarf die IBAN abzugleichen.`
+                  : `The SHA-256 hash of the embedded XML appears next to the seal on the last page. The link to ${verifyDisplay} fills in all 64 characters. Upload the invoice there to check the hash, totals and, optionally, the IBAN.`}
               </p>
               <div className="flex flex-wrap gap-3 pt-1">
                 <a
@@ -119,11 +119,10 @@ export function TrustClient({ initialBrand }: { initialBrand: 'openbeleg' | 'ope
             </div>
             <div className="shrink-0 self-center">
               <img
-                src={`/api/badge?style=seal&lang=${locale}${badgeQueryBrand}`}
-                alt={`Made with ${brandName} — EN 16931 / XRechnung 3.0 & ZUGFeRD`}
+                src={`/api/badge?style=seal&v=2&lang=${locale}${badgeQueryBrand}`}
+                alt={`${brandName} · EN 16931`}
                 width={176}
                 height={176}
-                className="drop-shadow-[0_12px_28px_rgba(212,167,56,0.35)]"
               />
             </div>
           </div>
@@ -133,8 +132,8 @@ export function TrustClient({ initialBrand }: { initialBrand: 'openbeleg' | 'ope
         <section className="rounded-xl border border-emerald-200 bg-white p-6 shadow-sm">
           <h2 className="text-base font-bold text-neutral-950">
             {de
-              ? `Klare Abgrenzung: Was das „Made with ${brandName}“-Zeichen bedeutet (und was nicht)`
-              : `Plain scope: What the “Made with ${brandName}” mark means (and what it does not)`}
+              ? `Was das ${brandName}-Siegel bedeutet`
+              : `What the ${brandName} seal means`}
           </h2>
           <div className="mt-3 grid gap-4 text-sm text-neutral-700 md:grid-cols-2">
             <div className="rounded-lg border border-emerald-100 bg-emerald-50/50 p-4">
@@ -176,8 +175,13 @@ export function TrustClient({ initialBrand }: { initialBrand: 'openbeleg' | 'ope
               <ul className="mt-2 list-disc space-y-1.5 pl-5 text-xs leading-relaxed">
                 <li>
                   {de
-                    ? `„Made with ${brandName}“ ist ein eigenes Herkunfts- und Eigenprüfzeichen von ${brandName} — keine Zertifizierung durch DIN, ISO, TÜV, FeRD, DAkkS oder die KoSIT und kein qualifiziertes eIDAS-Siegel.`
-                    : `“Made with ${brandName}” is ${brandName}’s own origin and automated self-check mark — not an accredited certification from DIN, ISO, TÜV, FeRD, DAkkS, or KoSIT, and not a qualified eIDAS seal.`}
+                    ? `Das Siegel kennzeichnet die Herkunft und die automatisierte Eigenprüfung durch ${brandName}. Es ist keine Zertifizierung durch DIN, ISO, TÜV, FeRD, DAkkS oder die KoSIT und kein qualifiziertes eIDAS-Siegel.`
+                    : `The seal identifies ${brandName} as the issuer of the automated self-check. It is neither an accredited certification from DIN, ISO, TÜV, FeRD, DAkkS, or KoSIT nor a qualified eIDAS seal.`}
+                </li>
+                <li>
+                  {de
+                    ? 'Die Prüfsumme bezieht sich auf die eingebettete XML-Datei. Änderungen an der sichtbaren PDF-Seite oder die Identität des Absenders lassen sich daraus allein nicht erkennen.'
+                    : 'The hash covers the embedded XML. The hash alone cannot identify the sender or detect changes to the visible PDF page.'}
                 </li>
                 <li>
                   {de
@@ -265,7 +269,7 @@ export function TrustClient({ initialBrand }: { initialBrand: 'openbeleg' | 'ope
                 <li>✓ {de ? 'Unbegrenzte lokale Open-Source-CLI & Bibliothek (@openpo/einvoice)' : 'Unlimited local open-source CLI & library (@openpo/einvoice)'}</li>
                 <li>✓ {de ? 'Live-Generator für XRechnung 3.0 XML & ZUGFeRD-Hybrid-PDF (/generate)' : 'Live XRechnung 3.0 XML & ZUGFeRD Hybrid PDF generator (/generate)'}</li>
                 <li>✓ {de ? 'Live-Einzel-, Empfänger- und Stapelprüfung (/check, /verify) inkl. PDF-Prüfbericht' : 'Live single, recipient, and multi-file batch checks (/check, /verify) incl. PDF report'}</li>
-                <li>✓ {de ? `Trägt das goldene „Made with ${brandName}“-Zeichen samt SHA-256-Prüfvermerk` : `Carries the golden “Made with ${brandName}” mark & SHA-256 verification stamp`}</li>
+                <li>✓ {de ? `Goldenes ${brandName}-Siegel mit vollständiger XML-Prüfsumme` : `Gold ${brandName} seal with the full XML hash`}</li>
               </ul>
             </div>
             <div className="rounded-xl border border-emerald-700 bg-emerald-50/40 p-5">
@@ -293,7 +297,7 @@ export function TrustClient({ initialBrand }: { initialBrand: 'openbeleg' | 'ope
         {/* Embeddable Golden Badge Gallery */}
         <section className="rounded-xl border bg-white p-6 shadow-sm">
           <h2 className="text-base font-bold text-neutral-950">
-            {de ? `„Made with ${brandName}“-Siegel für Website, ERP-Doku & GitHub einbetten` : `Embed the “Made with ${brandName}” seal on your site, ERP docs & GitHub`}
+            {de ? `${brandName}-Siegel für Website, ERP-Doku & GitHub einbetten` : `Embed the ${brandName} seal on your site, ERP docs & GitHub`}
           </h2>
           <p className="mt-1 text-xs text-neutral-600">
             {de

@@ -492,7 +492,10 @@ export function GenerateClient({ initialBrand }: { initialBrand: 'openbeleg' | '
   const isBeleg = brand === 'openbeleg';
   const brandName = isBeleg ? 'OpenBeleg' : 'OpenPO';
   const criteriaHref = isBeleg ? '/kriterien' : de ? '/trust?lang=de' : '/trust';
-  const verifyDisplay = isBeleg ? 'verify.openbeleg.de' : 'openpo.dev/verify';
+  const verifyDisplay = isBeleg ? 'openbeleg.de/verify' : 'openpo.dev/verify';
+  const xmlHash = result?.xmlSha256 ?? result?.receipt?.document.embeddedXmlSha256 ?? result?.receipt?.document.fileSha256;
+  const receiptQuery = result?.receipt ? `&receipt=${encodeURIComponent(result.receipt.receiptId)}` : '';
+  const verifyHref = `/verify?lang=${locale}${receiptQuery}${xmlHash ? `#sha256=${xmlHash}` : ''}`;
 
   function updateField<K extends keyof FormState>(key: K, value: FormState[K]) {
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -791,19 +794,19 @@ export function GenerateClient({ initialBrand }: { initialBrand: 'openbeleg' | '
               ? 'Erzeuge eine strukturierte XRechnung 3.0 (CII-XML) oder ein lesbares ZUGFeRD-Hybrid-PDF für Standardrechnungen (380), Schlussrechnungen mit Anzahlung (BT-113/BT-115), Gutschriften (381) oder Rechnungskorrekturen (384). Fehlende Pflichtfelder werden direkt auf das Eingabefeld zurückgeführt. Nichts wird gespeichert.'
               : 'Generate structured XRechnung 3.0 CII XML or a readable ZUGFeRD Hybrid PDF for standard invoices (380), final invoices after prepayment (BT-113/BT-115), credit notes (381), or corrected invoices (384). Missing mandatory fields map directly back to the exact input field. Nothing is stored.'}
           </p>
-          <div className="flex flex-wrap items-center gap-4 rounded-xl border border-amber-300/80 bg-amber-50/60 px-4 py-3 text-xs text-neutral-800">
+          <div className="flex flex-wrap items-center gap-4 rounded-xl border border-neutral-200 bg-white px-4 py-3 text-xs text-neutral-800">
             <a href={criteriaHref} className="shrink-0">
               <img
-                src={`/api/badge?style=pill&lang=${locale}&brand=${brand}`}
-                alt={`Made with ${brandName} — EN 16931 / XRechnung 3.0.2 & ZUGFeRD`}
-                width={255}
-                height={39}
+                src={`/api/badge?style=seal&v=2&lang=${locale}&brand=${brand}`}
+                alt={`${brandName} · EN 16931`}
+                width={68}
+                height={68}
               />
             </a>
             <p className="flex-1 leading-relaxed">
               {de
-                ? `Kostenlose ZUGFeRD-PDFs tragen das goldene „Made with ${brandName}“-Zeichen samt XML-SHA-256-Prüfsumme für die Empfängerprüfung unter ${verifyDisplay}. `
-                : `Free ZUGFeRD PDFs carry the golden “Made with ${brandName}” mark and XML SHA-256 fingerprint for instant recipient verification at ${verifyDisplay}. `}
+                ? `Neben dem goldenen ${brandName}-Siegel steht die vollständige SHA-256-Prüfsumme der eingebetteten XML-Datei. Empfänger können sie unter ${verifyDisplay} abgleichen. `
+                : `The gold ${brandName} seal appears alongside the full SHA-256 hash of the embedded XML. Recipients can compare it at ${verifyDisplay}. `}
               <a href={criteriaHref} className="font-semibold text-emerald-800 underline">
                 {de ? 'Prüfkriterien & White-Label →' : 'Criteria & white-label →'}
               </a>
@@ -994,14 +997,14 @@ export function GenerateClient({ initialBrand }: { initialBrand: 'openbeleg' | '
             </p>
             {result.receipt && (
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300/80 bg-white px-4 py-3 text-xs">
-                <div className="space-y-0.5">
+                <div className="min-w-0 max-w-full space-y-0.5 break-all">
                   <div className="font-mono text-[11px] font-bold uppercase text-emerald-900">
                     {de ? 'Signierter Ed25519-Prüfnachweis' : 'Signed Ed25519 Verification Receipt'} ·{' '}
                     {result.receipt.receiptId}
                   </div>
                   <div className="font-mono text-[11px] text-neutral-600">
-                    Key ID: {result.receipt.signature.kid} · XML SHA-256:{' '}
-                    <strong>{(result.xmlSha256 ?? '').slice(0, 16)}…</strong>
+                    Key ID: {result.receipt.signature.kid}
+                    <div>XML SHA-256: <strong className="select-all">{xmlHash}</strong></div>
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -1023,7 +1026,7 @@ export function GenerateClient({ initialBrand }: { initialBrand: 'openbeleg' | '
                     {de ? 'Prüfnachweis (.json) ↓' : 'Receipt (.json) ↓'}
                   </button>
                   <a
-                    href={`/verify?lang=${locale}&sha256=${(result.xmlSha256 ?? '').slice(0, 16)}&receipt=${encodeURIComponent(result.receipt.receiptId)}`}
+                    href={verifyHref}
                     className="font-semibold text-emerald-800 underline"
                   >
                     {de ? 'Auf /verify öffnen →' : 'Open on /verify →'}
@@ -1031,13 +1034,13 @@ export function GenerateClient({ initialBrand }: { initialBrand: 'openbeleg' | '
                 </div>
               </div>
             )}
-            {!result.receipt && result.xmlSha256 && (
+            {!result.receipt && xmlHash && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-white/80 px-3 py-2 text-xs">
-                <span className="font-mono text-[11px] text-neutral-700">
-                  XML SHA-256: <strong>{result.xmlSha256.slice(0, 16)}…</strong>
+                <span className="min-w-0 max-w-full font-mono text-[11px] text-neutral-700">
+                  XML SHA-256: <strong className="select-all break-all">{xmlHash}</strong>
                 </span>
                 <a
-                  href={`/verify?lang=${locale}&sha256=${result.xmlSha256.slice(0, 16)}`}
+                  href={verifyHref}
                   className="font-semibold text-emerald-800 underline"
                 >
                   {de ? 'Empfänger-Prüflink (/verify) öffnen →' : 'Open recipient verify link (/verify) →'}

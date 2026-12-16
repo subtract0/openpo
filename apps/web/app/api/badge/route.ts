@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import type { VerificationBrand } from '@openpo/einvoice';
+import { INVOICE_SEAL, type VerificationBrand } from '@openpo/einvoice';
 import { detectBrandFromHost, getHeaderHost } from '../../_lib/brand';
 
 export const runtime = 'nodejs';
@@ -17,52 +17,13 @@ function buildStarburstPath(cx: number, cy: number, outerR: number, innerR: numb
 }
 
 function renderRoundGoldenSealSvg(de: boolean, brand: VerificationBrand): string {
-  const isBeleg = brand === 'openbeleg';
-  const name = isBeleg ? 'OpenBeleg' : 'OpenPO';
-  const upper = isBeleg ? 'OPENBELEG' : 'OPENPO';
-  const star = buildStarburstPath(90, 90, 86, 77, 28);
-  const topArcText = `MADE WITH ${upper} · EN 16931`;
-  const bottomArcText = 'XRECHNUNG 3.0 · ZUGFERD';
-  const subLabel = de ? 'EIGENPRÜFUNG' : 'SELF-CHECKED';
-  const topFont = isBeleg ? '7.2' : '8.0';
-  const topTrack = isBeleg ? '0.65' : '1.05';
-  const nameFont = isBeleg ? '14.8' : '18.5';
-
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="180" height="180" viewBox="0 0 180 180" role="img" aria-label="Made with ${name} — EN 16931, XRechnung 3.0 &amp; ZUGFeRD">
-  <defs>
-    <linearGradient id="goldOuter" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#f7e59d"/>
-      <stop offset="32%" stop-color="#d4a738"/>
-      <stop offset="68%" stop-color="#b2821c"/>
-      <stop offset="100%" stop-color="#f3dc89"/>
-    </linearGradient>
-    <linearGradient id="goldRing" x1="100%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#8b6211"/>
-      <stop offset="45%" stop-color="#f5e192"/>
-      <stop offset="100%" stop-color="#9e7118"/>
-    </linearGradient>
-    <radialGradient id="emeraldCore" cx="35%" cy="30%" r="72%">
-      <stop offset="0%" stop-color="#145643"/>
-      <stop offset="100%" stop-color="#0a2b22"/>
-    </radialGradient>
-    <path id="topArc" d="M 30,90 A 60,60 0 1,1 150,90"/>
-    <path id="botArc" d="M 24,90 A 66,66 0 0,0 156,90"/>
-  </defs>
-  <path d="${star}" fill="url(#goldOuter)" stroke="#8b6211" stroke-width="1.4"/>
-  <circle cx="90" cy="90" r="73" fill="url(#goldRing)" stroke="#7a540d" stroke-width="1"/>
-  <circle cx="90" cy="90" r="53" fill="url(#emeraldCore)" stroke="#f6e49b" stroke-width="2"/>
-  <circle cx="90" cy="90" r="49" fill="none" stroke="#d4a738" stroke-width="0.8" stroke-dasharray="2.5 2"/>
-  <text fill="#2a1d04" font-family="system-ui,-apple-system,sans-serif" font-size="${topFont}" font-weight="800" letter-spacing="${topTrack}">
-    <textPath href="#topArc" startOffset="50%" text-anchor="middle">${topArcText}</textPath>
-  </text>
-  <text fill="#2a1d04" font-family="system-ui,-apple-system,sans-serif" font-size="7.8" font-weight="800" letter-spacing="1.0">
-    <textPath href="#botArc" startOffset="50%" text-anchor="middle">${bottomArcText}</textPath>
-  </text>
-  <text x="90" y="72" text-anchor="middle" fill="#f6e49b" font-family="system-ui,-apple-system,sans-serif" font-size="7.5" font-weight="700" letter-spacing="1.4">MADE WITH</text>
-  <text x="90" y="94" text-anchor="middle" fill="#ffffff" font-family="system-ui,-apple-system,sans-serif" font-size="${nameFont}" font-weight="800" letter-spacing="-0.4">${name}</text>
-  <rect x="55" y="101" width="70" height="14" rx="7" fill="url(#goldOuter)"/>
-  <text x="90" y="111" text-anchor="middle" fill="#172a23" font-family="ui-monospace,SFMono-Regular,monospace" font-size="7.5" font-weight="800">EN 16931</text>
-  <text x="90" y="126" text-anchor="middle" fill="#d9ecdf" font-family="system-ui,-apple-system,sans-serif" font-size="6.2" font-weight="600" letter-spacing="0.8">${subLabel}</text>
+  const name = brand === 'openbeleg' ? 'OpenBeleg' : 'OpenPO';
+  const label = de ? 'Automatisierte Eigenprüfung' : 'Automated self-check';
+  const { radius, gold, path } = INVOICE_SEAL;
+  // White paper under the lettering and check on dark backgrounds.
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="180" height="180" viewBox="${-radius} ${-radius} ${2 * radius} ${2 * radius}" role="img" aria-label="${name} · EN 16931 · ${label}">
+  <circle r="820" fill="#fff"/>
+  <path fill="rgb(${gold.join(',')})" d="${path[brand]}"/>
 </svg>`;
 }
 

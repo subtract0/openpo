@@ -59,11 +59,11 @@ export default function OpenBelegHomePage() {
 
             <div className="shrink-0 self-center text-center">
               <img
-                src="/api/badge?style=seal&lang=de&brand=openbeleg"
-                alt="Made with OpenBeleg — EN 16931, XRechnung 3.0 & ZUGFeRD"
+                src="/api/badge?style=seal&v=2&lang=de&brand=openbeleg"
+                alt="OpenBeleg · EN 16931 · Automatisierte Eigenprüfung"
                 width={176}
                 height={176}
-                className="mx-auto drop-shadow-[0_12px_28px_rgba(212,167,56,0.35)]"
+                className="mx-auto"
               />
               <div className="mt-2 font-mono text-[11px] text-amber-200/90">
                 openbeleg.de/verify

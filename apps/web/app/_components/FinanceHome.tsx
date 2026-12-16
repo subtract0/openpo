@@ -252,8 +252,8 @@ export function FinanceHome({ locale = 'en' }: { locale?: 'en' | 'de' }) {
             <div className="flex items-center gap-5">
               <a href={de ? '/trust?lang=de' : '/trust'} className="shrink-0">
                 <img
-                  src={`/api/badge?style=seal&lang=${locale}`}
-                  alt="Made with OpenPO — EN 16931 / XRechnung 3.0 & ZUGFeRD"
+                  src={`/api/badge?style=seal&v=2&lang=${locale}`}
+                  alt="OpenPO · EN 16931"
                   width={92}
                   height={92}
                 />
@@ -261,8 +261,8 @@ export function FinanceHome({ locale = 'en' }: { locale?: 'en' | 'de' }) {
               <div className="space-y-1.5">
                 <h2 className="text-lg font-semibold text-amber-200">
                   {de
-                    ? '„Made with OpenPO“ — offen nachprüfbare E-Rechnungen'
-                    : '“Made with OpenPO” — openly verifiable e-invoices'}
+                    ? 'E-Rechnungen mit dem OpenPO-Siegel prüfen'
+                    : 'Verify invoices bearing the OpenPO seal'}
                 </h2>
                 <p className="max-w-2xl text-sm text-emerald-100/90">
                   {de

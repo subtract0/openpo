@@ -392,7 +392,7 @@ curl -sS -X POST https://openbeleg.de/api/generate-xrechnung \\
       {
         heading: 'Kostenlose Vorlage, PDF-Prüfbericht & ehrliche Abgrenzung (§ 5a UWG)',
         paragraphs: [
-          'Im Generator (/generate?lang=de&preset=kleinunternehmer) ist die §-19-Vorlage mit Steuernummer (BT-32) bereits vorbefüllt. Mit einem Klick entstehen sowohl das XRechnung-3.0.2-XML als auch ein mehrseitiges ZUGFeRD-Hybrid-PDF samt rundem „Made with OpenBeleg“-Goldsiegel und druckbarem Ed25519-Prüfbericht.',
+          'Im Generator (/generate?lang=de&preset=kleinunternehmer) ist die §-19-Vorlage mit Steuernummer (BT-32) bereits vorbefüllt. Sie können eine XRechnung 3.0.2 als XML oder ein ZUGFeRD-PDF herunterladen. Auf der letzten PDF-Seite steht neben dem goldenen OpenBeleg-Siegel die vollständige SHA-256-Prüfsumme der XML-Datei.',
           'Hinweis: OpenBeleg ist eine offene technische Prüfstelle und ersetzt keine individuelle Steuerberatung und kein amtliches DAkkS-/KoSIT-Zertifikat (§ 5a UWG).',
         ],
       },

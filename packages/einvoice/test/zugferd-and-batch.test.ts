@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { PDFDocument } from 'pdf-lib';
+import {
+  decodePDFRawStream,
+  PDFArray,
+  PDFDict,
+  PDFDocument,
+  PDFName,
+  type PDFPage,
+  PDFRawStream,
+  PDFString,
+  StandardFonts,
+} from 'pdf-lib';
 import {
   buildXRechnungCiiXml,
   computeSkontoAmounts,
@@ -38,6 +48,79 @@ const sampleBase = {
     },
   ],
 };
+
+// Read actual page text, independent of the digest in metadata, URLs or the XML attachment.
+function pageText(page: PDFPage): string[] {
+  const streams = page.node.Contents();
+  if (!(streams instanceof PDFArray)) throw new Error('Expected page content streams');
+  return streams.asArray().flatMap((_, index) => {
+    const raw = streams.lookup(index, PDFRawStream);
+    const content = Buffer.from(decodePDFRawStream(raw).decode()).toString('latin1');
+    return Array.from(content.matchAll(/<([a-f0-9]+)> Tj/gi), ([, hex]) => Buffer.from(hex, 'hex').toString('latin1'));
+  });
+}
+
+function pageLinks(page: PDFPage): string[] {
+  const links = page.node.Annots();
+  if (!links) return [];
+  return links.asArray().map((_, index) => {
+    const action = links.lookup(index, PDFDict).lookup(PDFName.of('A'), PDFDict);
+    return action.lookup(PDFName.of('URI'), PDFString).decodeText();
+  });
+}
+
+describe('ZUGFeRD invoice imprint', () => {
+  it.each([
+    { brand: 'openbeleg', locale: 'de', host: 'openbeleg.de', path: 'kriterien', query: '' },
+    { brand: 'openpo', locale: 'en', host: 'openpo.dev', path: 'trust', query: '?lang=en' },
+  ] as const)('prints the full embedded digest as one text run for $brand', async ({ brand, locale, host, path, query }) => {
+    const pdf = await buildZugferdHybridPdf(sampleBase, { brand, locale });
+    const [page] = (await PDFDocument.load(pdf.pdfBytes)).getPages();
+    const report = await inspectEn16931Invoice(pdf.pdfBytes, 'application/pdf');
+    const text = pageText(page);
+    expect(text.filter((line) => /^[0-9a-f]{64}$/.test(line))).toEqual([report.embeddedXmlSha256]);
+    expect(text.join(' ')).not.toContain('Made with');
+    expect(pageLinks(page)).toEqual([
+      `https://${host}/verify${query}#sha256=${report.embeddedXmlSha256}`,
+      `https://${host}/${path}${query}`,
+    ]);
+  });
+
+  it('keeps both lines of a long tax notice inside the payment rule above the seal', async () => {
+    const reason =
+      'Umsatzsteuerbefreit gemäß § 19 UStG. Dies ist ein Test der mehrzeiligen Hinweise im Fußbereich der ' +
+      'Rechnung mit besonders langer Beschreibung über zwei vollständige Textzeilen.';
+    const pdf = await buildZugferdHybridPdf({
+      ...sampleBase,
+      sellerVatId: undefined,
+      sellerTaxNumber: '12/345/67890',
+      taxRegime: 'kleinunternehmer',
+      vatExemptionReason: reason,
+      lines: [{ ...sampleBase.lines[0], vatRateBps: 0 }],
+    });
+    const doc = await PDFDocument.load(pdf.pdfBytes);
+    const text = pageText(doc.getPage(0));
+    const label = 'Steuerhinweis (Kat. E / BT-120):';
+    const start = text.findIndex((line) => line.startsWith(label));
+    const lines = text.slice(start, start + 2);
+    expect(lines.join(' ')).toBe(`${label} ${reason}`);
+    for (const [index, line] of lines.entries()) {
+      const face = await doc.embedFont(index === 0 ? StandardFonts.HelveticaBold : StandardFonts.Helvetica);
+      const width = Array.from(line).reduce((sum, char) => sum + face.widthOfTextAtSize(char, 8.2), 0);
+      expect(width).toBeLessThanOrEqual(547 - 48);
+    }
+  });
+
+  it('keeps the complete checksum without branding or links in white-label PDFs', async () => {
+    const pdf = await buildZugferdHybridPdf(sampleBase, { includeOpenPoMark: false });
+    const [page] = (await PDFDocument.load(pdf.pdfBytes)).getPages();
+    const text = pageText(page);
+    expect(text).toContain(pdf.xmlSha256);
+    expect(text.join(' ')).not.toMatch(/OpenPO|OpenBeleg/i);
+    expect(pageLinks(page)).toEqual([]);
+  });
+});
+
 
 describe('Pass 18: Type 384 Rechnungskorrektur, ZUGFeRD Hybrid PDF & Batch Verifier', () => {
   it('generates and round-trips Type 384 corrected invoice with mandatory BT-25 reference', async () => {
@@ -189,6 +272,10 @@ describe('Pass 18: Type 384 Rechnungskorrektur, ZUGFeRD Hybrid PDF & Batch Verif
     expect(hybrid.pageCount).toBeGreaterThanOrEqual(2);
     const loadedPdf = await PDFDocument.load(hybrid.pdfBytes);
     expect(loadedPdf.getPageCount()).toBe(hybrid.pageCount);
+    const pages = loadedPdf.getPages();
+    expect(pages.slice(0, -1).flatMap(pageText)).not.toContain(hybrid.xmlSha256);
+    expect(pages.slice(0, -1).flatMap(pageLinks)).toEqual([]);
+    expect(pageText(pages[pages.length - 1])).toContain(hybrid.xmlSha256);
     expect(Buffer.from(hybrid.pdfBytes).toString('latin1')).not.toContain('weitere Positionen');
 
     const report = await inspectEn16931Invoice(hybrid.pdfBytes, 'application/pdf', {
